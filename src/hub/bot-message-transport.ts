@@ -5,7 +5,7 @@ import { botReplyProof, type SignedBotPassport } from "../client-protocol/bot-me
 import { isEdgeTlsRoute, orderedRoutes, type Route } from "../client-protocol/routes.js";
 import { networkHostRoutes, type NetworkHost } from "../client-protocol/private-network.js";
 import { parsePublicKey } from "./auth.js";
-import { forgetPeerPin, observePeerCertificate, peerPin, peerTlsOptions, TlsPinMismatch, type PeerTls } from "./peer-tls.js";
+import { acquirePeerPin, observePeerCertificate, peerRouteKey, peerTlsOptions, TlsPinMismatch, type PeerTls } from "./peer-tls.js";
 import { certificateAuthority, loopback } from "./network-peer.js";
 import { HubError } from "./store.js";
 
@@ -24,6 +24,41 @@ async function pacePeer(key: string): Promise<void> {
   peerSlots.set(key, next + 300);
   if (next > now) await new Promise(resolve => setTimeout(resolve, next - now));
 }
+// A peer can return arbitrary HubError codes, including our own timeout code.
+class TransportTimeout extends HubError {}
+class InterruptedReply extends Error {}
+const connectionErrors = new Set(["ETIMEDOUT", "ECONNRESET", "ECONNREFUSED", "EPIPE", "ENETUNREACH", "EHOSTUNREACH", "ENETDOWN", "EHOSTDOWN"]);
+function lostConnection(error: unknown): boolean {
+  if (error instanceof HubError) return error instanceof TransportTimeout;
+  return error instanceof InterruptedReply || (error instanceof Error && connectionErrors.has((error as NodeJS.ErrnoException).code ?? ""));
+}
+
+// A successful identity probe says nothing about delivery of a signed request.
+// Keep this preference local to Bot messages and always retain every candidate.
+const ROUTE_DELAY_MS = 30_000, MAX_DELAYED_ROUTES = 256;
+const delayedUntil = new Map<string, number>();
+function deferRoute(key: string): void {
+  // Reinsert so the oldest entry always expires first.
+  delayedUntil.delete(key);
+  if (delayedUntil.size >= MAX_DELAYED_ROUTES) delayedUntil.delete(delayedUntil.keys().next().value!);
+  delayedUntil.set(key, performance.now() + ROUTE_DELAY_MS);
+}
+function messageRoutes(host: NetworkHost): Route[] {
+  const routes = orderedRoutes(networkHostRoutes(host)), now = performance.now();
+  for (const [key, until] of delayedUntil) {
+    if (until > now) break;
+    delayedUntil.delete(key);
+  }
+  if (!delayedUntil.size) return routes;
+  const preferred: Route[] = [], delayed: Route[] = [];
+  for (const route of routes) {
+    try {
+      (delayedUntil.has(peerRouteKey(host.publicKey, route)) ? delayed : preferred).push(route);
+    } catch { /* Ignore malformed origins just as the probe loop would. */ }
+  }
+  return preferred.concat(delayed);
+}
+
 function exchange(route: Route, path: string, method: string, body?: Buffer, passport?: SignedBotPassport, tls: PeerTls = {}): Promise<any> {
   const base = new URL(route.url);
   if (base.protocol !== "https:" || loopback(base.hostname)) throw new HubError("network_route_must_be_remote", 400);
@@ -43,14 +78,19 @@ function exchange(route: Route, path: string, method: string, body?: Buffer, pas
       if (unobserved) { reject(unobserved); res.destroy(); return; }
       const chunks: Buffer[] = []; let size = 0;
       res.on("data", (c: Buffer) => { size += c.length; if (size > BOT_TRANSFER_BYTES) res.destroy(new Error("bot_message_reply_too_large")); else chunks.push(c); });
-      res.on("error", reject); res.on("aborted", () => reject(new Error("bot_message_reply_interrupted")));
+      res.on("error", reject);
+      res.on("aborted", () => {
+        // The local size limit also emits aborted. Only mark a remote interruption.
+        const Reason = size > BOT_TRANSFER_BYTES ? Error : InterruptedReply;
+        reject(new Reason("bot_message_reply_interrupted"));
+      });
       res.on("end", () => { try {
         const data = JSON.parse(Buffer.concat(chunks).toString("utf8"));
         if (res.statusCode !== 200) throw new HubError(data.error ?? "bot_message_peer_rejected", res.statusCode ?? 502);
         resolve(data);
       } catch (e) { reject(e); } });
     });
-    const timeout = () => req.destroy(new HubError("bot_message_transport_timeout", 504));
+    const timeout = () => req.destroy(new TransportTimeout("bot_message_transport_timeout", 504));
     // Probes stay short. Signed transfers get a size-based, bounded deadline;
     // a slow but progressing chunk must not inherit the five-second probe cap.
     const totalMs = passport ? Math.min(60_000, Math.max(15_000, 10_000 + Math.ceil((body?.length ?? 0) / (128 * 1024)) * 1000)) : 5000;
@@ -68,20 +108,30 @@ function exchange(route: Route, path: string, method: string, body?: Buffer, pas
 export async function exchangeBotMessage(host: NetworkHost, signed: SignedBotPassport, body: Buffer, beforeSend?: () => Promise<void>): Promise<unknown> {
   await pacePeer(host.publicKey);
   for (let attempt = 0; ; attempt++) {
-    let chosen: Route | undefined, pin: string | undefined, cached = false;
-    for (const route of orderedRoutes(networkHostRoutes(host))) {
-      try { ({ pin, cached } = await peerPin(host.publicKey, route, (path, tls) => exchange(route, path, "GET", undefined, undefined, tls))); chosen = route; break; }
-      catch { /* Probes contain no messages, credentials or files. */ }
+    let chosen: { route: Route; proof: Awaited<ReturnType<typeof acquirePeerPin>> } | undefined;
+    for (const route of messageRoutes(host)) {
+      try {
+        const proof = await acquirePeerPin(host.publicKey, route, (path, tls) => exchange(route, path, "GET", undefined, undefined, tls));
+        chosen = { route, proof };
+        break;
+      } catch { /* Probes contain no messages, credentials or files. */ }
     }
     if (!chosen) throw new HubError("bot_message_peer_unavailable_or_upgrade_required", 503);
     await beforeSend?.();
     if (signed.passport.expiresAt <= Date.now()) throw new HubError("bot_message_passport_expired", 401);
+    const { route, proof } = chosen;
     let reply: any;
-    try { reply = await exchange(chosen, signed.passport.path, signed.passport.method, body, signed, pin ? { pin } : {}); }
+    try { reply = await exchange(route, signed.passport.path, signed.passport.method, body, signed, proof.pin ? { pin: proof.pin } : {}); }
     catch (error) {
       // The handshake failed before anything was written. A rotated certificate
       // is re-proved once; a fresh pin that already mismatches is not retried.
-      if (error instanceof TlsPinMismatch) { forgetPeerPin(host.publicKey, chosen); if (cached && attempt === 0) continue; }
+      if (error instanceof TlsPinMismatch) {
+        proof.forgetIfCurrent();
+        if (proof.cached && attempt === 0) continue;
+      } else if (lostConnection(error) && proof.forgetIfCurrent()) {
+        // The delivery is ambiguous. Only change the order for future operations.
+        deferRoute(proof.routeKey);
+      }
       throw error;
     }
     if (!verify(null, Buffer.from(botReplyProof(signed.passport.nonce, reply.result)), parsePublicKey(host.publicKey), Buffer.from(reply.signature ?? "", "base64"))) throw new HubError("bot_message_reply_signature_invalid", 403);

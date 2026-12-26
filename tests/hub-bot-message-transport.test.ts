@@ -5,12 +5,14 @@ import type { PeerCertificate, TLSSocket } from "node:tls";
 import { copyFile, mkdir, mkdtemp, rm } from "node:fs/promises";
 import { networkInterfaces, tmpdir } from "node:os";
 import path from "node:path";
-import { afterEach, beforeEach, expect, it } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { HubServer } from "../src/hub/server.js";
 import { desktopTls } from "../src/hub/desktop-tls.js";
 import { loadHubTls } from "../src/hub/tls.js";
 import { messageHostId } from "../src/hub/bot-messages.js";
-import { exchangeBotMessage } from "../src/hub/bot-message-transport.js";
+import { BOT_TRANSFER_BYTES, exchangeBotMessage } from "../src/hub/bot-message-transport.js";
+import { forgetPeerPin } from "../src/hub/peer-tls.js";
+import { deferred } from "./helpers/deferred.js";
 import { networkId } from "../src/hub/private-network.js";
 import type { NetworkHost, NetworkManifest } from "../src/client-protocol/private-network.js";
 import type { BotPassport } from "../src/client-protocol/bot-messages.js";
@@ -35,9 +37,9 @@ beforeEach(async () => {
 afterEach(async () => { await Promise.all(servers.splice(0).map(s => new Promise<void>(r => s.close(() => r())))); await a?.close(); await b?.close(); await rm(root, { recursive: true, force: true }); });
 const host = (url = b.url): NetworkHost => ({ publicKey: b.auth.publicKey, name: "B", state: "active", revoked: false, routes: [{ name: "Direct", url, certificateAuthority: ca }] });
 /** A fixture peer answering as Hub B for the certificate on this connection. */
-const identity = (req: IncomingMessage, res: ServerResponse) => {
+const identity = (req: IncomingMessage, res: ServerResponse, auth = b.auth) => {
   const nonce = new URL(req.url!, "https://fixture").searchParams.get("nonce")!;
-  res.end(JSON.stringify(b.auth.tlsIdentity(nonce, ((req.socket as TLSSocket).getCertificate() as PeerCertificate).raw, "127.0.0.1")));
+  res.end(JSON.stringify(auth.tlsIdentity(nonce, ((req.socket as TLSSocket).getCertificate() as PeerCertificate).raw, "127.0.0.1")));
 };
 const caPem = () => `-----BEGIN CERTIFICATE-----\n${ca.match(/.{1,64}/g)!.join("\n")}\n-----END CERTIFICATE-----\n`;
 const passport = (body: Buffer): BotPassport => ({ v: 1, sourceKey: a.auth.publicKey, targetKey: b.auth.publicKey, source: { hostId: messageHostId(a.auth.publicKey), hostName: "A", botId: "sender", botName: "Sender", hops: 1, requestId: randomUUID() }, targetBot: "receiver", method: "POST", path: "/api/bot-messages/conversations", digest: createHash("sha256").update(body).digest("hex"), expiresAt: Date.now() + 60_000, nonce: randomUUID() });
@@ -129,6 +131,141 @@ it("never retries or falls back after a valid peer receives the POST and drops t
   expect(posts).toBe(1); expect(fallbackRequests).toBe(0);
 });
 
+async function fixtureRoute(handle: (req: IncomingMessage, res: ServerResponse) => void) {
+  const server = createServer(tls, handle);
+  servers.push(server);
+  return new Promise<string>(resolve => server.listen(0, address, () => resolve(`https://${address}:${(server.address() as any).port}`)));
+}
+function operation(h: NetworkHost, beforeSend?: () => Promise<void>) {
+  const body = Buffer.from("{}"), p = passport(body);
+  p.targetKey = h.publicKey;
+  return exchangeBotMessage(h, { passport: p, signature: a.auth.signBotPassport(p) }, body, beforeSend);
+}
+function reply(req: IncomingMessage, res: ServerResponse, auth = b.auth) {
+  const { passport: p } = JSON.parse(Buffer.from(String(req.headers["x-tarobot-message-passport"]), "base64url").toString());
+  const result = { ok: true };
+  res.end(JSON.stringify({ result, signature: auth.signBotReply(p.nonce, result) }));
+}
+
+it.each(["timeout", "reset", "interrupted reply"])("prefers another route only on the next operation after %s even when identity still works", async failure => {
+  const trace: string[] = [];
+  let failPosts = false;
+  const h = host(await fixtureRoute((req, res) => {
+    trace.push(`first ${req.method}`);
+    if (req.method === "GET") { identity(req, res); return; }
+    req.resume(); req.on("end", () => {
+      if (!failPosts) { reply(req, res); return; }
+      if (failure === "reset") res.destroy();
+      if (failure === "interrupted reply") res.write("{", () => res.destroy());
+      // For a timeout, leave the request unanswered until the real deadline.
+    });
+  }));
+  const fallback = await fixtureRoute((req, res) => {
+    trace.push(`second ${req.method}`);
+    if (req.method === "GET") identity(req, res); else reply(req, res);
+  });
+  h.routes.push({ name: "VPS", url: fallback, certificateAuthority: ca });
+  await expect(operation(h)).resolves.toEqual({ ok: true });
+  failPosts = true;
+  const failed = operation(h);
+  if (failure === "timeout") await expect(failed).rejects.toThrow("bot_message_transport_timeout");
+  else if (failure === "interrupted reply") await expect(failed).rejects.toThrow("bot_message_reply_interrupted");
+  else await expect(failed).rejects.toMatchObject({ code: "ECONNRESET" });
+  expect(trace).toEqual(["first GET", "first POST", "first POST"]);
+  await expect(operation(h)).resolves.toEqual({ ok: true });
+  expect(trace.slice(3)).toEqual(["second GET", "second POST"]);
+  // A demoted route is still eligible if it is the only option, with a fresh proof.
+  failPosts = false;
+  await expect(operation(host(h.routes[0]!.url))).resolves.toEqual({ ok: true });
+  expect(trace.slice(5)).toEqual(["first GET", "first POST"]);
+}, 45_000);
+
+it("scopes a failed route to one peer and restores normal order after the short delay", async () => {
+  const trace: string[] = [];
+  let auth = b.auth, fail = true;
+  const serve = (name: string) => fixtureRoute((req, res) => {
+    trace.push(`${name} ${req.method}`);
+    if (req.method === "GET") identity(req, res, auth);
+    else if (fail) res.destroy();
+    else reply(req, res, auth);
+  });
+  const h = host(await serve("A"));
+  h.routes.push({ name: "VPS", url: await serve("B"), certificateAuthority: ca });
+  await expect(operation(h)).rejects.toMatchObject({ code: "ECONNRESET" });
+  fail = false;
+  auth = a.auth;
+  await expect(operation({ ...h, publicKey: auth.publicKey })).resolves.toEqual({ ok: true });
+  auth = b.auth;
+  await expect(operation(h)).resolves.toEqual({ ok: true });
+  expect(trace).toEqual(["A GET", "A POST", "A GET", "A POST", "B GET", "B POST"]);
+  const now = performance.now.bind(performance);
+  const clock = vi.spyOn(performance, "now").mockImplementation(() => now() + 31_000);
+  try { await expect(operation(h)).resolves.toEqual({ ok: true }); }
+  finally { clock.mockRestore(); }
+  expect(trace.slice(6)).toEqual(["A GET", "A POST"]);
+});
+
+it("tries the deferred route if an alternate fails its identity check, without disclosing a passport to it", async () => {
+  const trace: string[] = [];
+  let fail = true;
+  const h = host(await fixtureRoute((req, res) => {
+    trace.push(`A ${req.method}`);
+    if (req.method === "GET") identity(req, res);
+    else if (fail) res.destroy();
+    else reply(req, res);
+  }));
+  const other = await fixtureRoute((req, res) => {
+    trace.push(req.headers["x-tarobot-message-passport"] ? "unexpected passport" : `B ${req.method}`);
+    identity(req, res, a.auth);
+  });
+  h.routes.push({ name: "VPS", url: other, certificateAuthority: ca });
+  await expect(operation(h)).rejects.toMatchObject({ code: "ECONNRESET" });
+  fail = false;
+  await expect(operation(h)).resolves.toEqual({ ok: true });
+  expect(trace).toEqual(["A GET", "A POST", "B GET", "A GET", "A POST"]);
+});
+
+it("keeps the proof and priority for caller cancellation, peer errors and local reply validation failures", async () => {
+  let proofs = 0, posts = 0;
+  const h = host(await fixtureRoute((req, res) => {
+    if (req.method === "GET") { proofs++; identity(req, res); return; }
+    posts++;
+    if (posts === 1) res.writeHead(403).end(JSON.stringify({ error: "bot_message_not_authorized_or_revoked" }));
+    else if (posts === 2) res.writeHead(504).end(JSON.stringify({ error: "bot_message_transport_timeout" }));
+    else if (posts === 3) res.end(JSON.stringify({ result: {}, signature: "" }));
+    else if (posts === 4) res.end(Buffer.alloc(BOT_TRANSFER_BYTES + 1));
+    else if (posts === 5) res.writeHead(503).end(JSON.stringify({ error: "ECONNRESET" }));
+    else reply(req, res);
+  }));
+  h.routes.push({ name: "VPS", url: b.url, certificateAuthority: ca });
+  await expect(operation(h, async () => { throw Object.assign(new Error("cancelled"), { code: "ECONNRESET" }); })).rejects.toThrow("cancelled");
+  await expect(operation(h)).rejects.toThrow("bot_message_not_authorized_or_revoked");
+  await expect(operation(h)).rejects.toThrow("bot_message_transport_timeout");
+  await expect(operation(h)).rejects.toThrow("bot_message_reply_signature_invalid");
+  await expect(operation(h)).rejects.toThrow(/bot_message_reply_(interrupted|too_large)/);
+  await expect(operation(h)).rejects.toThrow("ECONNRESET");
+  await expect(operation(h)).resolves.toEqual({ ok: true });
+  expect({ proofs, posts }).toEqual({ proofs: 1, posts: 6 });
+});
+
+it("keeps a newer proof and its priority when an older request fails late on the same certificate", async () => {
+  const pending = deferred<ServerResponse>();
+  let proofs = 0;
+  const h = host(await fixtureRoute((req, res) => {
+    if (req.method === "GET") { proofs++; identity(req, res); return; }
+    if (proofs === 1) pending.resolve(res); else reply(req, res);
+  }));
+  h.routes.push({ name: "VPS", url: b.url, certificateAuthority: ca });
+  const first = operation(h);
+  const response = await pending.promise;
+  forgetPeerPin(h.publicKey, h.routes[0]!);
+  await expect(operation(h)).resolves.toEqual({ ok: true });
+  response.destroy();
+  await expect(first).rejects.toThrow();
+  await expect(operation(h)).resolves.toEqual({ ok: true });
+  expect(proofs).toBe(2);
+});
+
 // Another leaf for the same address from the same private CA: as valid for TLS
 // as the Hub's own, like a relay that obtains its own public certificate.
 async function siblingTls() {
@@ -182,10 +319,10 @@ it("re-proves a rotated certificate once and still sends exactly once", async ()
 it("rejects an intermediary that replaces a previously proved endpoint, without transmitting", async () => {
   const body = Buffer.from(JSON.stringify({ secret: "cached route task" })), p = passport(body);
   // Prove Hub B on this origin first, so a pin is cached for it.
-  const real = createServer(tls, (req, res) => { if (req.method === "GET") identity(req, res); else res.destroy(); }); servers.push(real);
+  const real = createServer(tls, (req, res) => { if (req.method === "GET") identity(req, res); else reply(req, res); }); servers.push(real);
   const port = await new Promise<number>(r => real.listen(0, address, () => r((real.address() as any).port)));
   const h = host(`https://${address}:${port}`);
-  await expect(exchangeBotMessage(h, { passport: p, signature: a.auth.signBotPassport(p) }, body)).rejects.toThrow();
+  await expect(operation(h)).resolves.toEqual({ ok: true });
   real.closeAllConnections(); await new Promise<void>(r => real.close(() => r()));
   const mitm = intermediary(await siblingTls(), port); await mitm.listening;
   await expect(exchangeBotMessage(h, { passport: p, signature: a.auth.signBotPassport(p) }, body)).rejects.toThrow("unavailable_or_upgrade_required");
