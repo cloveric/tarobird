@@ -64,3 +64,26 @@ fn a_stop_in_one_session_does_not_fail_another_ones_wait() {
         assert_eq!(waiting.unwrap().provider.as_deref(), Some("alpha"));
     });
 }
+
+#[test]
+fn client_zone_uses_worker_tz_but_not_the_cron_override() {
+    use tb_engine_kit::env::{Env, install_worker_environment};
+
+    // Installing a worker environment is process-wide and irreversible.
+    const CHILD: &str = "TB_TEST_DEEPSEEK_ZONE";
+    if std::env::var_os(CHILD).is_none() {
+        let mut child = std::process::Command::new(std::env::current_exe().unwrap());
+        child.args(["--exact", "deepseek_harness_adapter::tests::default_model::client_zone_uses_worker_tz_but_not_the_cron_override", "--nocapture"]);
+        assert!(child.env(CHILD, "1").env_remove("TZ").env("CCTB_TIMEZONE", "Asia/Tokyo").status().unwrap().success());
+        return;
+    }
+
+    let mut env = Env::current();
+    env.set("TZ", "Pacific/Honolulu");
+    install_worker_environment(env).unwrap();
+    assert_eq!(tb_state::cron_timezone::resolve_default_cron_timezone(), "Asia/Tokyo");
+    let mut options = DeepSeekHarnessAdapterOptions::new(Rc::new(Gateway::default()), "/workspace");
+    assert_eq!(DeepSeekHarnessAdapter::new(options.clone()).0.client_time_zone, "Pacific/Honolulu");
+    options.client_time_zone = Some("Europe/London".into());
+    assert_eq!(DeepSeekHarnessAdapter::new(options).0.client_time_zone, "Europe/London");
+}

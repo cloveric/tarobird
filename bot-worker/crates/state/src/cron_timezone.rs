@@ -146,7 +146,7 @@ fn system_timezone(tz: Option<&str>) -> Option<String> {
 }
 
 pub fn resolve_default_cron_timezone() -> String {
-    resolve_default_cron_timezone_from(|name| std::env::var(name).ok())
+    resolve_default_cron_timezone_from(tb_engine_kit::env::var)
 }
 
 pub fn resolve_default_cron_timezone_from(env: impl Fn(&str) -> Option<String>) -> String {
