@@ -110,9 +110,9 @@ describe("steering and ask-card continuation timeline ordering (#381)", () => {
     const sent = await hub.store.sendMessage("owner", {
       conversationId: chat.id, clientMsgId: "segment_start", text: "Start", attachments: [], mentions: ["alpha"],
     });
-    const card = (index: number, text: string, phase = "working") => [{
+    const card = (index: number, text: string, phase = "working", continued = false) => [{
       type: "card" as const, elements: [{ type: "markdown" as const, text }],
-      extra: { nativeRunSegment: { index }, nativeRun: {
+      extra: { nativeRunSegment: { index, ...(continued ? { continued: true } : {}) }, nativeRun: {
         version: 1, id: "run_fixture", revision: 1, phase, startedAt: 1, updatedAt: 1,
         count: 0, completed: 0, failed: 0, truncated: false,
       } },
@@ -129,7 +129,7 @@ describe("steering and ask-card continuation timeline ordering (#381)", () => {
     const rolledBack = await hub.store.db.get("SELECT status, version, auto_sealed_version FROM messages WHERE id=?", [segment(0).id]);
     expect(rolledBack).toEqual({ status: "streaming", version: 1, auto_sealed_version: null });
     for (let index = 1; index < 4; index++) await hub.store.publishBotMessage("alpha", segment(index));
-    const late = { ...segment(0), version: 2, status: "complete" as const, blocks: card(0, "Final", "done") };
+    const late = { ...segment(0), version: 2, status: "complete" as const, blocks: card(0, "Final", "done", true) };
     const reopened = await HubStore.open(path.join(root, "hub"));
     try {
       // A rejected transaction must retain the exception for the next attempt.
@@ -142,6 +142,7 @@ describe("steering and ask-card continuation timeline ordering (#381)", () => {
       expect(blocksText(stale.blocks)).not.toContain("Final");
       const accepted = await reopened.publishBotMessage("alpha", late);
       expect(accepted.version).toBe(3);
+      expect(accepted.blocks[0]).toMatchObject({ extra: { nativeRunSegment: { index: 0, continued: true } } });
       expect(blocksText(accepted.blocks)).toContain("Final");
       expect(await reopened.publishBotMessage("alpha", { ...late, blocks: card(0, "Duplicate", "done") })).toEqual(accepted);
       expect(await reopened.publishBotMessage("alpha", { ...segment(1), version: 2, status: "deleted", blocks: [] }))

@@ -2075,6 +2075,7 @@ export class HubStore {
   }
   private extractNativeRunSegment(blocks: Block[]): {
     index: number;
+    continued?: boolean;
     fileMessageIds?: string[];
     afterMessageId?: string;
     afterActionId?: string;
@@ -2097,6 +2098,7 @@ export class HubStore {
         : undefined;
       return {
         index: rec.index,
+        ...(rec.continued === true ? { continued: true } : {}),
         ...(Array.isArray(rec.fileMessageIds)
           ? { fileMessageIds: rec.fileMessageIds.filter((id): id is string => typeof id === "string") } : {}),
         ...(own ?? {}),
@@ -2403,6 +2405,7 @@ export class HubStore {
       if (hasSegAnchor) {
         if (incomingSegment) extra.nativeRunSegment = {
           index: incomingSegment.index,
+          ...(incomingSegment.continued ? { continued: true } : {}),
           ...(fileMessageIds.length && nativeRun(block)?.phase === "done" ? { fileMessageIds } : {}),
         };
         else delete extra.nativeRunSegment;

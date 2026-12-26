@@ -600,7 +600,8 @@ fn the_output_between_two_splits_is_kept_and_cut_from_the_answer() {
             let shown: Vec<Vec<String>> = fake.visible().iter().map(|card| texts(card).into_iter().map(|(_, text)| text).collect()).collect();
             assert_eq!(shown, [["BEFORE-FIRST"], ["BETWEEN-STEERS"], ["AFTER-SECOND"]]);
             let anchors: Vec<Value> = fake.visible().iter().map(|card| card.body["appRunSegment"].clone()).collect();
-            assert_eq!(anchors[1], json!({ "index": 1, "afterMessageId": "steer-one" }));
+            assert_eq!(anchors[0], json!({ "index": 0, "continued": true }));
+            assert_eq!(anchors[1], json!({ "index": 1, "afterMessageId": "steer-one", "continued": true }));
             assert_eq!(anchors[2], json!({ "index": 2, "afterMessageId": "steer-two", "priorAnchors": [{ "afterMessageId": "steer-one" }] }));
         });
     }

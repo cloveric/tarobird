@@ -15,7 +15,22 @@ use tb_js::json::{Value, ValueExt, json, parse, stringify};
 use tb_js::{AbortController, JsError, Promise, Res, time};
 use tokio::time::Instant;
 
-use crate::common::{Call, Fake, card_text, digest, event, paused, settle, sleep};
+use crate::common::{Call, Card, Fake, card_text, digest, event, paused, settle, sleep};
+
+/// The reference predates the frozen-segment marker. Validate it separately
+/// before comparing every original property and the complete call sequence.
+fn reference_digest(card: &Card, started: i64, wall: i64) -> String {
+    if card.body.get("appRunSegment").and_then(|meta| meta.get("continued")).is_none() {
+        return digest(&card_text(card, started, wall));
+    }
+    let mut original = card.clone();
+    let meta = original.body["appRunSegment"].as_object_mut().unwrap();
+    assert_eq!(meta.remove("continued"), Some(json!(true)));
+    if let Some(run) = &original.run {
+        assert_eq!(run.summary.phase, tb_protocol::run::RunPhase::Done);
+    }
+    digest(&card_text(&original, started, wall))
+}
 
 fn text(value: &Value, key: &str) -> Option<String> {
     value.str_prop(key).map(str::to_owned)
@@ -125,13 +140,13 @@ async fn replay(run: &Value, wall: i64) -> Replay {
             Call::Send { to, input, options, .. } => {
                 let options = format!("{to} {} {}", options.reply_to.as_deref().unwrap_or("-"), if options.reply_in_thread { "thread" } else { "-" });
                 match input {
-                    SendInput::Card(card) => json!([now(), "send", options, "card", digest(&card_text(card, started, wall))]),
+                    SendInput::Card(card) => json!([now(), "send", options, "card", reference_digest(card, started, wall)]),
                     SendInput::Markdown(text) => json!([now(), "send", options, "markdown", text]),
                     SendInput::Text(text) => json!([now(), "send", options, "text", text]),
                     other => panic!("unexpected {other:?}"),
                 }
             }
-            Call::Update { id, card, plan } => json!([now(), "update", id, if *plan { "plan" } else { "-" }, digest(&card_text(card, started, wall))]),
+            Call::Update { id, card, plan } => json!([now(), "update", id, if *plan { "plan" } else { "-" }, reference_digest(card, started, wall)]),
             Call::Recall(id) => json!([now(), "recall", id]),
         };
         log.borrow_mut().push(entry);

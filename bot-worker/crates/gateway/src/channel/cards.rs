@@ -39,6 +39,7 @@ schema! {
     fn run_segment_schema() = run_segment_anchor()
         .extend([
             ("index", z::number().int().nonnegative()),
+            ("continued", z::boolean().optional()),
             ("priorAnchors", z::array(run_segment_anchor()).max(64).optional()),
             ("fileMessageIds", z::array(id_schema()).optional()),
         ])
@@ -94,11 +95,15 @@ impl GatewayChannel {
             }
         }
         let known = |key: &str, schema: &z::Schema| producer.get(key).and_then(|value| schema.ok(value));
-        let mut block = translate_card(&Value::Object(fallback), |_| {
-            if let Some(warn) = &transport.options().on_warning {
-                warn("card_property_preserved");
-            }
-        })?;
+        // One diagnostic per card, not one stderr write for each nested property.
+        let mut preserved = 0usize;
+        let translated = translate_card(&Value::Object(fallback), |_| preserved += 1);
+        if preserved > 0
+            && let Some(warn) = &transport.options().on_warning
+        {
+            warn(&format!("card_property_preserved count={preserved}"));
+        }
+        let mut block = translated?;
         let mut extra = Map::new();
         if let Some(queue) = producer.get("appQueue") {
             // Do not reinterpret an unknown version as a historical queue notice.

@@ -56,6 +56,11 @@ pub fn timing_safe_equal(a: &[u8], b: &[u8]) -> bool {
     a.len() == b.len() && a.iter().zip(b).fold(0u8, |difference, (x, y)| difference | (x ^ y)) == 0
 }
 
+/// Strict standard encoding, including padding and unused bits.
+pub fn strict_base64_length(text: &str) -> Option<usize> {
+    STANDARD.decode(text).ok().map(|bytes| bytes.len())
+}
+
 pub fn base64(data: impl AsRef<[u8]>) -> String {
     STANDARD.encode(data)
 }
