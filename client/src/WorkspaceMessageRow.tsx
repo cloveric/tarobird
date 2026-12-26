@@ -4,8 +4,6 @@ import type { Message } from "../../src/client-protocol/index.js";
 import type { RemoteGroupAvatarMember } from "../../src/client-protocol/group-members.js";
 import type { HubConnection } from "./connection.js";
 import { Avatar, RemoteGroupPortrait } from "./Avatar.js";
-import { AvatarProp } from "./AvatarProp.js";
-import { avatarPropKind } from "./avatar-prop.js";
 import { groupReplyPortrait } from "./group-member-portrait.js";
 import { BackgroundTaskGroup } from "./BackgroundTaskGroup.js";
 import type { BackgroundTaskGroup as BackgroundTaskGroupModel } from "./background-task-groups.js";
@@ -189,7 +187,6 @@ export const WorkspaceMessageRow = memo(function WorkspaceMessageRow({
     if (item && target) onOpenSheet(item, target.element);
   };
   const hasBackgroundGroup = !!backgroundGroup;
-  const avatarPresence = live ? presence(message) : "";
   // An outbox bubble is not a stored message yet: no selection, sheet, or actions.
   const selecting = !pending && deletionActive;
 
@@ -251,10 +248,9 @@ export const WorkspaceMessageRow = memo(function WorkspaceMessageRow({
     >
       {selecting && renderDeletionCheck?.(message.id)}
       <div className="message-selection-content" inert={selecting || undefined}>
-        <div className={`message-avatar ${message.authorType}${avatarPresence}`}>
+        <div className={`message-avatar ${message.authorType}${live ? presence(message) : ""}`}>
           {peerPortrait ? <RemoteGroupPortrait member={peerPortrait} size={32}/> :
             <Avatar kind={message.authorType === "bot" ? "bot" : "user"} id={message.authorId} name={authorLabel} size={32}/>}
-          {avatarPresence === " is-working" && <AvatarProp kind={avatarPropKind(message.blocks)}/>}
         </div>
         <div className="message-body">
           <div className="message-meta">
