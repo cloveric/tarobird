@@ -28,8 +28,8 @@ schema! {
     ])
     .strict();
     pub fn steer_request_schema() = steer_base_schema().extend([
-        ("attachments", z::array(id_schema()).min(1).max(64).optional()),
         ("receiptOnly", z::literal(true).optional()),
+        ("attachments", z::array(id_schema()).min(1).max(64).optional()),
     ]).strict().refine_with(&[], "empty_message", |call| call.arr_prop("attachments").is_some()
         || call.prop("receiptOnly").is_none() && !trim(call.str_prop("text").unwrap_or("")).is_empty());
     /// Hub → Gateway. The Hub adds `backgroundReview` only for a client that asked
@@ -41,12 +41,12 @@ schema! {
     pub fn steer_call_schema() = steer_base_schema()
         .omit(&["botId"])
         .extend([
-            ("conversationId", id_schema()),
-            ("userId", id_schema()),
             ("media", z::array(z::object([
                 ("mime", z::choice(["image/png", "image/jpeg", "image/webp", "image/gif", "application/pdf"])),
                 ("data", z::string().min(4).max(5_592_408)),
             ]).strict()).min(1).max(64).optional()),
+            ("conversationId", id_schema()),
+            ("userId", id_schema()),
             ("queueAttemptId", id_schema().optional()),
             ("messageId", id_schema().optional()),
         ])

@@ -571,8 +571,8 @@ impl GatewaySteering {
         Ok(obj! {
             "supported": true,
             "targetId": self.token(&run),
-            "sourceMessageId" ?: source,
             "attachmentMode" ?: attachment_mode,
+            "sourceMessageId" ?: source,
             "sendBehavior" ?: behavior,
             "nativeInput" ?: run_input,
         })

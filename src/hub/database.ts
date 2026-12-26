@@ -659,6 +659,8 @@ CREATE TABLE IF NOT EXISTS cross_host_forward_uploads (attachment_id TEXT PRIMAR
 CREATE INDEX IF NOT EXISTS idx_cross_host_forward_uploads_request ON cross_host_forward_uploads(client_msg_id);
 CREATE TABLE IF NOT EXISTS cancelled_cross_host_forwards (owner_id TEXT NOT NULL, conversation_id TEXT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE, client_msg_id TEXT NOT NULL, cancelled_at INTEGER NOT NULL, PRIMARY KEY(owner_id, conversation_id, client_msg_id));
 CREATE TABLE IF NOT EXISTS retired_attachments (attachment_id TEXT PRIMARY KEY REFERENCES attachments(id) ON DELETE CASCADE);
+-- A failed repair must fence old PUTs while preserving the published attachment ID.
+CREATE TABLE IF NOT EXISTS failed_attachment_repairs (attachment_id TEXT PRIMARY KEY REFERENCES attachments(id) ON DELETE CASCADE);
 CREATE TABLE IF NOT EXISTS upload_chunks (attachment_id TEXT NOT NULL REFERENCES attachments(id), chunk_index INTEGER NOT NULL, sha256 TEXT NOT NULL, size INTEGER NOT NULL, PRIMARY KEY(attachment_id,chunk_index));
 CREATE TABLE IF NOT EXISTS message_deletions (user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE, message_id TEXT NOT NULL REFERENCES messages(id) ON DELETE CASCADE, deleted_at INTEGER NOT NULL, PRIMARY KEY(user_id,message_id));
 CREATE INDEX IF NOT EXISTS message_deletions_message ON message_deletions(message_id,user_id);

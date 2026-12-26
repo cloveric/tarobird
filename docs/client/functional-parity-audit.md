@@ -21,7 +21,7 @@
 
 ## 全部正式命令
 
-源清单为 [`slash-command-registry.ts`](../../src/lark/slash-command-registry.ts)，共 42 项。每项在 [`gateway/commands.ts`](../../src/gateway/commands.ts) 明确标记。`gateway-command-parity` 会检查清单集合，新增命令未分类时失败。也核对了 `src/service.ts` 的 Telegram 菜单和 `src/telegram/*commands.ts`：菜单的 24 项均落在下表中，群授权按 Hub 原生方式处理，Telegram 的内联选择交互由 App 卡片承接。该检查防止遗漏入口，不代表每个子命令已经真机验收。
+源清单为 [`slash-command-registry.ts`](../../src/core/slash-command-registry.ts)，共 42 项。每项在 [`gateway/commands.ts`](../../src/gateway/commands.ts) 明确标记。`gateway-command-parity` 会检查清单集合，新增命令未分类时失败。也核对了 `src/service.ts` 的 Telegram 菜单和 `src/telegram/*commands.ts`：菜单的 24 项均落在下表中，群授权按 Hub 原生方式处理，Telegram 的内联选择交互由 App 卡片承接。该检查防止遗漏入口，不代表每个子命令已经真机验收。
 
 | 命令 | App 语义与关键边界 | 主要执行者／本地证据 |
 |---|---|---|

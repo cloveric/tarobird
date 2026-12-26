@@ -17,7 +17,7 @@ const identity = z.object({ requestId: z.string(), targetId: z.string(), native:
 // Upload IDs are stable across retries and scoped to this owner and chat.
 // Pin the actual batch, not just the caption (which may be empty).
 export async function steerUploadedFiles(connection: HubConnection, conversationId: string, botId: string, text: string,
-  attachments: string[], targetId: string | undefined, native: boolean, current: () => boolean) {
+  attachments: string[], targetId: string | undefined, native: boolean, current: () => boolean, queueChosen = false) {
   const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(JSON.stringify([text, attachments])));
   const key = `steer-files:${conversationId}:${botId}:${base64(digest)}`;
   const cache = connection.cache;
@@ -35,11 +35,12 @@ export async function steerUploadedFiles(connection: HubConnection, conversation
   }
   const request = queueRequest([], 30_000);
   const rejected = () => new Error(t("未能补充到原任务，附件已保留。可选择排队发送。"));
+  const convert = !!prior && !targetId && queueChosen;
   let receipt: Message;
   try {
     const body = { botId, text, attachments, targetId: record.targetId, requestId: record.requestId,
       ...(record.native ? { mode: "message" } : {}), ...(prior && targetId !== record.targetId ? { receiptOnly: true } : {}) };
-    receipt = messageSchema.parse(await request.wait(connection.http(`/api/conversations/${conversationId}/steer`,
+    receipt = messageSchema.parse(await request.wait(connection.http(`/api/conversations/${conversationId}/steer${convert ? "?queueIfMissing=1" : ""}`,
       { method: "POST", body: JSON.stringify(body), signal: request.signal })));
   } catch (error) {
     // Only an explicit refusal before the first write permits a different delivery.
@@ -50,15 +51,21 @@ export async function steerUploadedFiles(connection: HubConnection, conversation
     throw uncertain();
   } finally { request.dispose(); }
   const control = receipt.blocks.find(b => b.type === "steering");
-  if (receipt.clientMsgId !== record.requestId || receipt.conversationId !== conversationId || !control ||
-      control.targetId !== record.targetId || control.botId !== botId ||
-      JSON.stringify(steeringContent(receipt).attachments) !== JSON.stringify(attachments)) throw uncertain();
+  const content = steeringContent(receipt);
+  if (receipt.clientMsgId !== record.requestId || receipt.conversationId !== conversationId || receipt.authorType !== "user" ||
+      content.text !== text || JSON.stringify(content.attachments) !== JSON.stringify(attachments)) throw uncertain();
+  if (!control) {
+    if (!prior || targetId === record.targetId || receipt.authorId !== connection.state.user?.id || receipt.status !== "complete" || receipt.botSource || receipt.historyContext)
+      throw uncertain();
+    return { receipt, clear, queued: true };
+  }
+  if (control.targetId !== record.targetId || control.botId !== botId || (control.mode === "message") !== record.native) throw uncertain();
   if (control.outcome === "rejected") {
     await clear();
     throw rejected();
   }
   if (control.outcome !== "accepted") throw uncertain();
-  return { receipt, clear };
+  return { receipt, clear, queued: false };
 }
 
 export async function restoredSteerFiles(connection: HubConnection, messages: Message[]) {

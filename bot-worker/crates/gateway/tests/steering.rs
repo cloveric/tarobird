@@ -845,7 +845,11 @@ fn admission_is_not_the_models_receipt_and_happens_once() {
         let fixture = Fixture::native(&[NATIVE_INPUT, OUTCOME]).await;
         let status = fixture.status().await;
         let keys: Vec<&String> = status.as_object().unwrap().keys().collect();
-        assert_eq!(keys, ["supported", "targetId", "sendBehavior", "nativeInput"]);
+        assert_eq!(keys, ["supported", "targetId", "attachmentMode", "sendBehavior", "nativeInput"]);
+        assert_eq!(status["supported"], true);
+        assert!(status["targetId"].as_str().is_some_and(|id| !id.is_empty()));
+        assert_eq!(status["attachmentMode"], "images_pdf");
+        assert_eq!(status["sendBehavior"], "steer");
         same(&status["nativeInput"], &json!({ "sendNow": true, "cancel": true, "modelReceipt": true }), "capability");
         let input = fixture.input().await;
         fixture.native_queued();
@@ -860,6 +864,19 @@ fn admission_is_not_the_models_receipt_and_happens_once() {
         let changed = with(input, json!({ "text": "Changed" }));
         assert_eq!(fixture.restarted().call("steer", changed).await.unwrap(), rejected("stale"));
         assert_eq!(fixture.runtime.chat_queue.pending_count(KEY), 0);
+    });
+}
+
+#[test]
+fn native_status_with_a_source_keeps_gateway_field_order() {
+    run(async {
+        let fixture = Fixture::native(&[NATIVE_INPUT]).await;
+        fixture.begin(Some("msg_turn"));
+        let status = fixture.status().await;
+        let keys: Vec<&String> = status.as_object().unwrap().keys().collect();
+        assert_eq!(keys, ["supported", "targetId", "attachmentMode", "sourceMessageId", "sendBehavior", "nativeInput"]);
+        assert_eq!(status["attachmentMode"], "images_pdf");
+        assert_eq!(status["sourceMessageId"], "msg_turn");
     });
 }
 

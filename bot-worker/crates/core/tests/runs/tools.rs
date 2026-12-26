@@ -171,6 +171,7 @@ fn lists_the_jobs_of_the_current_conversation_with_their_failures() {
         bot.job(999, "theirs").await;
         let failed = CronRunResult {
             success: false,
+            budget_blocked: false,
             error: Some("boom".to_owned()),
             ran_at: "2026-04-29T05:00:00.000Z".to_owned(),
             claim_id: None,
@@ -181,6 +182,11 @@ fn lists_the_jobs_of_the_current_conversation_with_their_failures() {
         assert!(result.ok && result.message.contains("mine") && !result.message.contains("theirs"), "{}", result.message);
         assert!(result.message.contains("failures: 1/3"), "{}", result.message);
         assert!(result.message.contains("recent: 2026-04-29T05:00:00.000Z failed: boom"), "{}", result.message);
+        let blocked = CronRunResult { budget_blocked: true, ran_at: "2026-04-29T06:00:00.000Z".to_owned(), ..CronRunResult::default() };
+        bot.store.record_run(&mine.id, blocked, None).await.unwrap();
+        let result = bot.call("cron.list", json!({})).await;
+        assert!(result.ok && result.message.contains("budget is used up"), "{}", result.message);
+        assert!(result.message.contains("failures: 1/3") && !result.message.contains("budget_exhausted"), "{}", result.message);
     });
 }
 

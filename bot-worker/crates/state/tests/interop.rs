@@ -857,3 +857,40 @@ fn both_sides_leave_and_read_the_same_files() {
         }
     });
 }
+
+#[test]
+fn usage_survives_missing_primary_between_workers() {
+    local(async {
+        let peer = Peer::start();
+        for rust_first in [true, false] {
+            let dir = Temp::new("usage");
+            let main = Path::new(&dir.0).join("usage.json");
+            let backup = Path::new(&dir.0).join("usage.last-good.json");
+            for (rust, cost, date) in [(rust_first, 12.0, "2026-11-30T23:59:59Z"), (!rust_first, 0.25, "2026-12-01T00:00:01Z")] {
+                let input =
+                    json!({ "turn": { "inputTokens": 5, "outputTokens": 1, "cachedTokens": 2, "costUsd": cost }, "now": tb_js::time::parse(date).unwrap() });
+                if rust {
+                    step(&dir.0, "usage.record", &input).await.unwrap();
+                } else {
+                    peer.ask(&dir.0, "usage.record", &input).await.unwrap();
+                }
+                assert_eq!(std::fs::read(&main).unwrap(), std::fs::read(&backup).unwrap());
+                std::fs::remove_file(&main).unwrap();
+                // The compatibility peer only reads intact ledgers. Rust owns
+                // recovery, including when the other writer left the snapshot.
+                if rust && rust_first {
+                    let loaded = UsageStore::new(&dir.0).load().await.unwrap();
+                    assert_eq!(loaded.totals.total_cost_usd, 12.0);
+                    assert_eq!(std::fs::read(&main).unwrap(), std::fs::read(&backup).unwrap());
+                }
+            }
+            let ours = serde_json::to_value(UsageStore::new(&dir.0).load().await.unwrap()).unwrap();
+            assert_eq!(std::fs::read(&main).unwrap(), std::fs::read(&backup).unwrap());
+            let theirs = peer.ask(&dir.0, "read", &Value::Null).await.unwrap();
+            assert_eq!(canonical(&ours), canonical(&theirs["usage"]));
+            assert_eq!((ours["totalCostUsd"].as_f64(), ours["requestCount"].as_f64(), ours["totalCachedTokens"].as_f64()), (Some(12.25), Some(2.0), Some(4.0)));
+            assert_eq!(ours["monthly"]["2026-11"]["totalCostUsd"].as_f64(), Some(12.0));
+            assert_eq!(ours["daily"]["2026-12-01"]["totalCostUsd"].as_f64(), Some(0.25));
+        }
+    });
+}

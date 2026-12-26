@@ -52,6 +52,8 @@ export function installRendererRecovery(window, { app, dialog, entry, quitting =
       // A completed update replaces paths that this old main process uses.
       // It must relaunch, never load a renderer from the new bundle.
       if (recoveryRequired()) { await showRecovery().catch(() => {}); return; }
+      // Installation may have started while the crash dialog was open.
+      if (updating()) { pending = true; return; }
       if (restartRequired()) { restart?.(); return; }
       attempts.push(now());
       await window.loadURL(entry);

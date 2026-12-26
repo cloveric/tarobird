@@ -113,6 +113,11 @@ const botBridgeAttachmentSchema = z.object({
 }).strict();
 const canvasRequest = { protocol: z.literal(PLUGIN_HOST_PROTOCOL), id: z.string().min(1).max(64) };
 const canvasDataKey = z.string().min(1).max(256);
+// Blob handles are immutable and structured-cloneable. Bound the entire
+// archive as well as individual values before admitting a storage operation.
+const canvasCreation = z.array(z.object({
+  key: canvasDataKey, value: z.instanceof(Blob).refine(value => value.size <= 32 * 1024 * 1024),
+}).strict()).min(1).max(512).refine(entries => entries.reduce((n, item) => n + item.value.size, 0) <= 256 * 1024 * 1024);
 export const pluginHostRequestSchema = z.discriminatedUnion("method", [
   z.object({ ...canvasRequest, method: z.literal("canvas.nodes.list") }).strict(),
   z.object({ ...canvasRequest, method: z.literal("canvas.nodes.enable"), enabled: z.boolean() }).strict(),
@@ -121,6 +126,7 @@ export const pluginHostRequestSchema = z.discriminatedUnion("method", [
   z.object({ ...canvasRequest, method: z.literal("canvas.nodes.render"), pluginId: z.string().min(1).max(128),
     node: z.object({ text: z.string().max(16384), title: z.string().max(160).optional() }).strict() }).strict(),
   z.object({ ...canvasRequest, method: z.literal("canvas.data.get"), key: canvasDataKey }).strict(),
+  z.object({ ...canvasRequest, method: z.literal("canvas.data.create"), entries: canvasCreation }).strict(),
   z.object({ ...canvasRequest, method: z.literal("canvas.data.put"), key: canvasDataKey, value: binaryPayload }).strict(),
   z.object({ ...canvasRequest, method: z.literal("canvas.data.remove"), key: canvasDataKey }).strict(),
   z.object({ ...canvasRequest, method: z.literal("canvas.data.keys") }).strict(),
@@ -184,6 +190,7 @@ export function requiredCapabilityForMethod(method: PluginHostRequest["method"])
     case "canvas.nodes.remove":
     case "canvas.nodes.render":
     case "canvas.data.get":
+    case "canvas.data.create":
     case "canvas.data.put":
     case "canvas.data.keys":
     case "canvas.data.remove":

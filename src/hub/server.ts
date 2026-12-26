@@ -4518,6 +4518,14 @@ export class HubServer {
           if (input.mode === "message" && (!workbenchOpenerOnly(context) || Object.keys(context).length !== 2)) throw new HubError("invalid_workbench_context", 400);
           await this.workbench.validateContext(userId, conversationId, context, session.deviceId);
         }
+        // An explicit conversion is receipt-only on older Hubs. Never infer it
+        // from a lost response, a changed live target, or an ordinary poll.
+        if (url.searchParams.get("queueIfMissing") === "1") {
+          if (!input.receiptOnly || !input.attachments || context) throw new HubError("invalid_steer_reconciliation", 400);
+          const { message } = await this.store.beginSteeringRecord(userId, { ...input, conversationId }, validateInQueue, "queueIfMissing");
+          await reply(200, message);
+          return;
+        }
         const mediaWorker = input.attachments ? this.bots.get(botId) : undefined;
         // Only the live target can opt in. A retry of an existing record must
         // still be able to read its result after the original run ended.
@@ -4533,6 +4541,7 @@ export class HubServer {
           }
         }
         const { message, created } = await this.store.beginSteeringRecord(userId, { ...input, conversationId }, async created => { await validateInQueue(); if (created && context) this.workbench.assertContextActive(userId, conversationId, context); });
+        if (input.receiptOnly && !created) { await reply(200, message); return; }
         const prior = message.blocks.find((block) => block.type === "steering")!;
         if (prior.outcome === "accepted" || prior.outcome === "rejected") { await reply(200, message); return; }
         // A media retry is a receipt read, never a second delivery (including

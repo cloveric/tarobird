@@ -3,6 +3,12 @@ import { observeHostDirectory } from "../src/host-directory-reader.js";
 import type { HostDirectory } from "../src/HostApp.js";
 import type { HubConnection } from "../src/connection.js";
 
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  const promise = new Promise<T>(done => { resolve = done; });
+  return { promise, resolve };
+}
+
 function fixture(tray = false) {
   const chat = { id: "chat", type: "group", title: "Chat", botIds: ["bot"], archived: false };
   const row = { at: 1, lastMessageAt: 1, preview: "first", unread: {}, lastContentSeq: 1, workingReplies: { reply: 1 } };
@@ -65,7 +71,7 @@ it("falls back on incomplete rows, new sessions, bot changes and an interrupted 
 it("does not swallow a sort repair in flight or publish to a removed host", async () => {
   const { cache, reader, read, repair, views, connection, row } = fixture();
   await read();
-  const pending = Promise.withResolvers<typeof row>();
+  const pending = deferred<typeof row>();
   cache.streamActivity.mockReturnValueOnce(pending.promise);
   connection.state.cacheRevision++; reader.request();
   repair(); row.at = 99; pending.resolve({ ...row, at: 2 });
@@ -80,7 +86,7 @@ it("does not swallow a sort repair in flight or publish to a removed host", asyn
 it("does not combine fresh activity with old pins if a sibling writes during the read", async () => {
   const { cache, reader, read, row } = fixture();
   expect((await read()).globalPins).toEqual(["chat"]);
-  const pending = Promise.withResolvers<typeof row>();
+  const pending = deferred<typeof row>();
   cache.streamActivity.mockReturnValueOnce(pending.promise);
   const next = read();
   await vi.waitFor(() => expect(cache.streamActivity).toHaveBeenCalledTimes(1), { interval: 2 });

@@ -16,6 +16,7 @@ function createWorkStore() {
   const listeners = new Set<() => void>();
   let snapshot: WorkSnapshot = {};
   return {
+    latest: new Map<string, symbol>(),
     answered: new Map<string, string>(),
     read: () => snapshot,
     subscribe(listener: () => void) { listeners.add(listener); return () => { listeners.delete(listener); }; },
@@ -32,11 +33,12 @@ export function resetWork(): void { shared = createWorkStore(); }
 
 /** A Host that can ask GitHub but got no answer says more than one that cannot ask. */
 const weight = (code: string) => code === 'github_cli_missing' ? 0 : code === 'github_cli_signed_out' ? 1 : 2;
-async function refreshRepository(repository: string, hosts: readonly WorkHost[], store: ReturnType<typeof createWorkStore>): Promise<void> {
+async function refreshRepository(repository: string, hosts: readonly WorkHost[], store: ReturnType<typeof createWorkStore>, current: () => boolean): Promise<void> {
   const { answered, change } = store;
   const key = repository.toLowerCase(), first = answered.get(key);
   let error: RepositoryWork['error'];
   for (const host of [...hosts].sort((a, b) => Number(b.publicKey === first) - Number(a.publicKey === first))) {
+    if (!current()) return;
     let work: ProjectWork;
     try { work = await host.connection.projectWork(repository); }
     catch (reason) {
@@ -44,23 +46,30 @@ async function refreshRepository(repository: string, hosts: readonly WorkHost[],
       if (!error || weight(code) > weight(error.code)) error = { code, host: host.name, publicKey: host.publicKey };
       continue;
     }
+    if (!current()) return;
     answered.set(key, host.publicKey);
     change(key, { work, error: undefined, at: Date.now() });
     const numbers = { pulls: work.pulls.map(pull => pull.number), issues: work.issues.map(issue => issue.number) };
     if (numbers.pulls.length || numbers.issues.length) await Promise.all(hosts.map(async ({ connection, publicKey }) => {
       // A Host that does not answer keeps what it said before.
       const links = await connection.projectLinks(repository, numbers).catch(() => undefined);
-      if (links) change(key, { links: { ...store.read()[key]!.links, [publicKey]: links } });
+      if (links && current()) change(key, { links: { ...store.read()[key]!.links, [publicKey]: links } });
     }));
     return;
   }
-  if (error) change(key, { error, at: Date.now() });
+  if (error && current()) change(key, { error, at: Date.now() });
 }
 /** Resolves to whether GitHub is still working out if something can be merged. */
-export async function refreshWork(repositories: readonly string[], hosts: readonly WorkHost[], store = shared): Promise<boolean> {
-  const queue = [...repositories];
+export async function refreshWork(repositories: readonly string[], hosts: readonly WorkHost[], store = shared, active = () => true): Promise<boolean> {
+  // Claim every repository now. A worker may reach the fourth item only
+  // after a newer refresh has already finished it.
+  const queue = repositories.map(repository => {
+    const key = repository.toLowerCase(), request = Symbol();
+    store.latest.set(key, request);
+    return () => refreshRepository(repository, hosts, store, () => active() && store.latest.get(key) === request);
+  });
   await Promise.all(Array.from({ length: WORKERS }, async () => {
-    for (let repository = queue.shift(); repository !== undefined; repository = queue.shift()) await refreshRepository(repository, hosts, store);
+    for (let run = queue.shift(); run; run = queue.shift()) await run();
   }));
   return repositories.some(name => store.read()[name.toLowerCase()]?.work?.pulls.some(pull => pull.state === 'checking'));
 }
@@ -85,7 +94,7 @@ export function useProjectWork(repositories: readonly string[], hosts: readonly 
       let checking = false;
       if (document.visibilityState === 'visible') {
         busy = true; setLoading(true);
-        checking = await refreshWork(latest.current.repositories, latest.current.available(), store);
+        checking = await refreshWork(latest.current.repositories, latest.current.available(), store, () => alive);
         busy = false; at = Date.now();
         if (!alive) return;
         setLoading(false);

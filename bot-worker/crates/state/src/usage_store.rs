@@ -9,6 +9,7 @@ use tb_js::{JsError, Map, Promise, Res, Value, warn};
 use crate::file_mutex::{FileMutexOptions, with_file_mutex};
 use crate::files::{self, join};
 use crate::json_store::{JsonStore, typed, validated};
+use crate::schema_version::check_schema_compatibility;
 use crate::usage_state_schema::usage_record_schema;
 
 /// Counters are JavaScript numbers. Fields are in their order on disk.
@@ -126,6 +127,10 @@ fn add_to_bucket(buckets: &mut Option<Map<String, Value>>, key: &str, turn: Opti
 const INVALID: &str = "invalid usage state";
 
 fn parse_usage_record(value: Value) -> Res<UsageRecord> {
+    if let Some(raw) = value.get("schemaVersion") {
+        let version = raw.as_f64().filter(|v| v.fract() == 0.0 && *v >= 0.0).ok_or_else(|| JsError::new("invalid usage schema version"))?;
+        check_schema_compatibility(Some(version)).map_err(JsError::new)?;
+    }
     validated(usage_record_schema, INVALID)(value)
 }
 
@@ -161,22 +166,43 @@ impl UsageStore {
     }
 
     async fn load_unlocked(&self) -> Res<UsageRecord> {
-        let error = match self.store.read(UsageRecord::default()).await {
-            Err(error) if is_repairable(&error) => error,
-            // A passing read error keeps the intact file for the next attempt.
-            other => return other,
+        // JsonStore::read(default) cannot distinguish a lost primary from first use.
+        async fn snapshot(path: &str) -> Res<UsageRecord> {
+            parse_usage_record(tb_js::json::parse(&files::read_text(path).await?)?)
+        }
+        let path = self.store.file_path();
+        let missing = match snapshot(path).await {
+            Ok(primary) => return Ok(primary),
+            Err(error) if tb_js::fs::is_missing(&error) => true,
+            Err(error) if is_repairable(&error) => false,
+            Err(error) => return Err(error),
         };
-        // Never reset a corrupt budget ledger to zero: that silently re-opens
-        // spend. Recover from the last-good snapshot when possible; otherwise
-        // keep the corrupt file in place and fail closed on every request.
-        let recover = async {
-            let recovered = parse_usage_record(tb_js::json::parse(&files::read_text(self.backup.file_path()).await?)?)?;
-            warn!("Corrupt {}; restoring the last-good usage snapshot: {}", self.store.file_path(), error.message());
+        let recovered = match snapshot(self.backup.file_path()).await {
+            Ok(backup) => backup,
+            Err(error) if tb_js::fs::is_missing(&error) => {
+                if missing {
+                    // A crash may leave only a quarantine or an unfinished replacement.
+                    let names = tb_js::fs::names(tb_js::path::dirname(path)).await?;
+                    let evidence = names.iter().any(|name| {
+                        matches!(name.as_str(), "usage.json" | "usage.last-good.json")
+                            || (name.starts_with("usage.json.") || name.starts_with("usage.last-good.json."))
+                                && (name.ends_with(".bak") || name.ends_with(".tmp"))
+                    });
+                    if !evidence {
+                        return Ok(UsageRecord::default());
+                    }
+                }
+                return Err(corrupt_error(path, error));
+            }
+            Err(error) if is_repairable(&error) => return Err(corrupt_error(path, error)),
+            Err(error) => return Err(error),
+        };
+        warn!("Restoring the last-good usage snapshot: {path}");
+        if !missing {
             self.store.quarantine_current_file("corrupt").await?;
-            self.store.write(&recovered).await?;
-            Ok(recovered)
-        };
-        recover.await.map_err(|error| corrupt_error(self.store.file_path(), error))
+        }
+        self.store.write(&recovered).await?;
+        Ok(recovered)
     }
 
     /// Adds a turn now.
@@ -297,8 +323,10 @@ mod tests {
             let before = store.load().await.unwrap();
             for value in [-5.0, f64::NAN, f64::INFINITY] {
                 for bad in [
-                    TurnUsage { input_tokens: value, ..good }, TurnUsage { output_tokens: value, ..good },
-                    TurnUsage { cached_tokens: Some(value), ..good }, TurnUsage { cost_usd: Some(value), ..good },
+                    TurnUsage { input_tokens: value, ..good },
+                    TurnUsage { output_tokens: value, ..good },
+                    TurnUsage { cached_tokens: Some(value), ..good },
+                    TurnUsage { cost_usd: Some(value), ..good },
                     TurnUsage { estimated_cost_usd: Some(value), ..good },
                 ] {
                     assert!(store.record(bad).await.is_err());
@@ -333,6 +361,84 @@ mod tests {
                 }
                 assert!(list(root.path()).contains(&"usage.json".to_owned()));
             }
+        });
+    }
+
+    #[test]
+    fn missing_primary_preserves_cost_and_buckets() {
+        local(async {
+            let root = temp("usage-missing");
+            let store = UsageStore::new(root.path());
+            let main = root.join("usage.json");
+            let backup = root.join("usage.last-good.json");
+            let first = TurnUsage { cached_tokens: Some(3.0), ..turn(8.0, 2.0, Some(12.0)) };
+            store.record_at(first, tb_js::time::parse("2026-11-30T23:59:59Z").unwrap()).await.unwrap();
+            std::fs::remove_file(&main).unwrap();
+            assert_eq!(store.load().await.unwrap().totals.total_cost_usd, 12.0);
+            assert_eq!(std::fs::read(&main).unwrap(), std::fs::read(&backup).unwrap());
+            std::fs::remove_file(&main).unwrap();
+            store.record_at(turn(1.0, 1.0, Some(0.25)), tb_js::time::parse("2026-12-01T00:00:01Z").unwrap()).await.unwrap();
+            let saved = UsageStore::new(root.path()).load().await.unwrap();
+            assert_eq!((saved.totals.total_cost_usd, saved.totals.total_cached_tokens, saved.totals.request_count), (12.25, 3.0, 2.0));
+            for (day, cost) in [("2026-11-30", 12.0), ("2026-12-01", 0.25)] {
+                assert_eq!(usage_bucket(saved.daily.as_ref(), day).unwrap().totals.request_count, 1.0);
+                assert_eq!(usage_bucket(saved.monthly.as_ref(), &day[..7]).unwrap().totals.total_cost_usd, cost);
+            }
+            assert_eq!(std::fs::read(main).unwrap(), std::fs::read(backup).unwrap());
+        });
+    }
+
+    #[test]
+    fn missing_or_corrupt_primary_requires_a_compatible_snapshot_when_history_exists() {
+        local(async {
+            let root = temp("usage-evidence");
+            let store = UsageStore::new(root.path());
+            let main = root.join("usage.json");
+            let backup = root.join("usage.last-good.json");
+            let mut future = serde_json::to_value(UsageRecord::default()).unwrap();
+            future["schemaVersion"] = json!(999);
+            for data in ["{", "{}", &future.to_string()] {
+                std::fs::write(&backup, data).unwrap();
+                assert!(store.load().await.is_err());
+                std::fs::write(&main, "{").unwrap();
+                assert!(store.record_unmetered().await.is_err());
+                assert_eq!(std::fs::read_to_string(&main).unwrap(), "{");
+                assert_eq!(std::fs::read_to_string(&backup).unwrap(), data);
+                std::fs::remove_file(&main).unwrap();
+            }
+            std::fs::remove_file(backup).unwrap();
+            std::fs::write(root.join("usage.json.corrupt.test.bak"), "{").unwrap();
+            assert!(store.record_unmetered().await.unwrap_err().is("UsageStateCorruptError"));
+            assert!(!std::path::Path::new(&main).exists());
+        });
+    }
+
+    #[test]
+    fn retries_interrupted_restore_and_preserves_a_newer_primary() {
+        use crate::files::faults;
+        local(async {
+            let root = temp("usage-interrupted");
+            let store = UsageStore::new(root.path());
+            store.record(turn(2.0, 1.0, Some(12.0))).await.unwrap();
+            let main = root.join("usage.json");
+            let backup = std::fs::read_to_string(root.join("usage.last-good.json")).unwrap();
+            std::fs::write(&main, "{").unwrap();
+            let hook = faults::install(|op, path| match op {
+                Op::Write if tb_js::path::basename(path).starts_with("usage.json.") && path.ends_with(".tmp") => {
+                    faults::fail(JsError::new("disk full").with_code("ENOSPC"))
+                }
+                _ => None,
+            });
+            assert!(store.load().await.unwrap_err().has_code("ENOSPC"));
+            drop(hook);
+            assert!(!std::path::Path::new(&main).exists());
+            assert_eq!(UsageStore::new(root.path()).load().await.unwrap().totals.total_cost_usd, 12.0);
+            let mut newer = tb_js::json::parse(&backup).unwrap();
+            newer["schemaVersion"] = json!(999);
+            std::fs::write(&main, newer.to_string()).unwrap();
+            assert!(store.record_unmetered().await.unwrap_err().message().contains("newer"));
+            assert_eq!(std::fs::read_to_string(main).unwrap(), newer.to_string());
+            assert_eq!(std::fs::read_to_string(root.join("usage.last-good.json")).unwrap(), backup);
         });
     }
 

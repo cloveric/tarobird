@@ -48,7 +48,7 @@ afterEach(async () => {
   vi.unstubAllGlobals();
 });
 
-function avatar(state: AgentState, key = state) {
+function avatar(state: AgentState, key: string = state) {
   return <AgentAvatar key={key} signal={{ state, at: Date.now() }} size={32} className={key} dispatcher>
     <span className="profile-avatar" role="img" aria-label="Example Bot"/>
   </AgentAvatar>;

@@ -78,6 +78,8 @@ pub struct CronJobUpdate {
 #[derive(Clone, Debug, Default)]
 pub struct CronRunResult {
     pub success: bool,
+    /// Stable reason in history, without changing the failure streak.
+    pub budget_blocked: bool,
     pub error: Option<String>,
     pub ran_at: String,
     pub claim_id: Option<String>,
@@ -332,7 +334,11 @@ impl CronStore {
             let change = |_: &[CronJobRecord], existing: Option<&CronJobRecord>| {
                 let Some(existing) = existing else { return Ok(None) };
                 *current = expected.is_none_or(|expected| existing.updated_at == expected);
-                let error = (!result.success).then(|| result.error.unwrap_or_else(|| "unknown error".to_owned()));
+                let error = if result.budget_blocked {
+                    Some("budget_exhausted".to_owned())
+                } else {
+                    (!result.success).then(|| result.error.unwrap_or_else(|| "unknown error".to_owned()))
+                };
                 let mut next = existing.clone();
                 // Persist failure and disable atomically, so a refresh or restart
                 // cannot turn an expired one-shot preparation failure into an
@@ -350,7 +356,7 @@ impl CronStore {
                     next.last_success_at = Some(result.ran_at.clone());
                 }
                 next.last_error = error.clone();
-                if *current {
+                if *current && !result.budget_blocked {
                     next.failure_count = if result.success { 0 } else { existing.failure_count + 1 };
                 }
                 next.run_history = with_run(next.run_history, CronRunHistoryEntry { ran_at: result.ran_at, success: result.success, error });

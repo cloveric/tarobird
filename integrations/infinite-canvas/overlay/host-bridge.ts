@@ -92,6 +92,7 @@ export function subscribeHostContextEvents(listener: (event: HostContextEvent) =
 }
 
 export const hostBridge = {
+  dataCreate: (entries: { key: string; value: Blob }[]) => callHost<boolean>("canvas.data.create", { entries }),
   dataGet: (key: string) => callHost<Uint8Array | null>("canvas.data.get", { key }),
   dataPut: (key: string, value: Uint8Array) => callHost<true>("canvas.data.put", { key, value }),
   dataRemove: (key: string) => callHost<true>("canvas.data.remove", { key }),

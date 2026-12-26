@@ -64,6 +64,29 @@ it("leaves out what was cancelled in a series and shows moved meetings once", ()
   expect(show(trip, "2026-12-06T00:00Z", "2026-12-09T00:00Z")).toEqual(["trip 2026-12-01..2026-12-07"]);
 });
 
+it.each(["UNTIL=20260102", "COUNT=2"])("merges explicit days independently of %s and applies exclusions last", cutoff => {
+  const calendar = (...more: string[]) => series("FREQ=DAILY;" + cutoff, "DTSTART;VALUE=DATE:20260101",
+    "RDATE;VALUE=DATE:20260102,20260105,20260105,20260106", "EXDATE;VALUE=DATE:20260106", ...more);
+  const dates = ["2026-01-01", "2026-01-02", "2026-01-05"];
+  for (const end of ["2026-01-08", "2026-01-30"]) {
+    expect(days(calendar(), "2026-01-01", end)).toEqual(dates);
+    expect(days(calendar("EXDATE;VALUE=DATE:20260105"), "2026-01-01", end)).toEqual(dates.slice(0, 2));
+    expect(calendar().list(at("2026-01-01"), at(end), 2).truncated).toBe(true);
+    expect(calendar().list(at("2026-01-01"), at(end), 3).truncated).toBe(false);
+  }
+  expect(days(calendar(), "2026-01-05", "2026-01-06")).toEqual(["2026-01-05"]);
+});
+
+it.each(["20260307T170000Z", "20260307T090000"])("keeps the inclusive cutoff %s and explicit meetings across DST and query boundaries", until => {
+  const calendar = read(...vevent("w", "DTSTART;TZID=America/Los_Angeles:20260306T090000", "DURATION:PT1H",
+    "RRULE:FREQ=DAILY;UNTIL=" + until, "RDATE;TZID=America/Los_Angeles:20260309T090000,20260310T090000",
+    "RDATE:20260309T160000Z,20260311T160000Z", "EXDATE:20260310T160000Z", "SUMMARY:w"));
+  expect(show(calendar, "2026-03-06", "2026-03-09T16:00Z")).toEqual(["w 2026-03-06T17:00+60", "w 2026-03-07T17:00+60"]);
+  expect(show(calendar, "2026-03-09T16:00Z", "2026-03-11T16:00Z")).toEqual(["w 2026-03-09T16:00+60"]);
+  expect(show(calendar, "2026-03-09T17:00Z", "2026-03-11T16:00Z")).toEqual([]);
+  expect(show(calendar, "2026-03-11T16:30Z", "2026-03-12")).toEqual(["w 2026-03-11T16:00+60"]);
+});
+
 it("gets through damaged and hostile files quickly", () => {
   for (const text of ["", "hello", "<html></html>", "BEGIN:VCALENDAR", "END:VCALENDAR", "BEGIN:VEVENT\nDTSTART:20260101\nEND:VEVENT", `${"BEGIN:VCALENDAR\n".repeat(50)}`]) expect(IcsCalendar.read(text, "UTC")).toBeUndefined();
   const broken = read("X", ":::", "DTSTART", ...vevent("1", "SUMMARY:no start"), ...vevent("2", "DTSTART:20260231T990000", "SUMMARY:no such day"), ...vevent("3", "DTSTART;TZID=Nowhere/City:20260105T090000", "DTEND:19990101T000000Z", "SUMMARY:backwards"), "END:VTODO", "BEGIN:VEVENT", "DTSTART;VALUE=DATE:20260106", "SUMMARY:\\");

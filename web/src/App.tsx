@@ -350,22 +350,27 @@ function ConfigPanel({
     setBudget(cfg.budgetUsd != null ? String(cfg.budgetUsd) : "");
   }, []);
 
+  const loadRevision = useRef(0);
   const load = useCallback(async () => {
+    const revision = ++loadRevision.current;
     setLoaded(null);
     setError(null);
     try {
       const data = await api<{ instance: string; config: InstanceConfig }>(
         `/api/instances/${encodeURIComponent(name)}/config`,
       );
+      if (revision !== loadRevision.current) return;
       setLoaded(data.config);
       hydrate(data.config);
     } catch (err) {
+      if (revision !== loadRevision.current) return;
       setError(err instanceof Error ? err.message : String(err));
     }
   }, [name, hydrate]);
 
   useEffect(() => {
     void load();
+    return () => { loadRevision.current++; };
   }, [load]);
 
   const patch: ConfigPatch = useMemo(() => {
@@ -388,15 +393,23 @@ function ConfigPanel({
 
   const onSubmit = async (e: FormEvent) => {
     e.preventDefault();
-    if (dirtyKeys.length === 0 || budgetInvalid) return;
+    if (saving || dirtyKeys.length === 0 || budgetInvalid) return;
     setSaving(true);
     try {
       const res = await api<{ config: InstanceConfig; appliesOn: string }>(
         `/api/instances/${encodeURIComponent(name)}/config`,
         { method: "POST", body: JSON.stringify(patch) },
       );
-      setLoaded(res.config);
-      hydrate(res.config);
+      // The response advances the saved baseline. Only hydrate fields
+      // whose current input still matches this submit's snapshot.
+      const { config } = res;
+      setLoaded(config);
+      setEngine(value => value === engine ? config.engine : value);
+      setModel(value => value === model ? config.model ?? "" : value);
+      setEffort(value => value === effort ? config.effort ?? "" : value);
+      setLocale(value => value === locale ? config.locale : value);
+      setVerbosity(value => value === verbosity ? String(config.verbosity) : value);
+      setBudget(value => value === budget ? String(config.budgetUsd ?? "") : value);
       onSaved(`Saved ${name}. Applies on the instance's next restart.`);
     } catch (err) {
       onError(err instanceof Error ? err.message : String(err));

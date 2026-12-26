@@ -228,7 +228,12 @@ fn an_exhausted_budget_blocks_the_run_without_failing_the_job() {
         assert!(text.contains("Budget exhausted") && options == SendOptions::default(), "{text}");
         assert_eq!((bot.engine.turns(), bot.failures.borrow().len()), (0, 0));
         let after = bot.get(&job).await;
-        assert!(after.enabled && after.failure_count == 0 && after.last_error.is_none() && after.last_success_at.is_some(), "{after:?}");
+        assert!(
+            after.enabled && after.failure_count == 0 && after.last_error.as_deref() == Some("budget_exhausted") && after.last_success_at.is_none(),
+            "{after:?}"
+        );
+        assert_eq!(after.run_history.len(), 1);
+        assert!(!after.run_history[0].success && after.run_history[0].error.as_deref() == Some("budget_exhausted"));
         let blocked = bot.event("budget.blocked", &job);
         assert_eq!(blocked.str_prop("detail"), Some("budget exhausted"));
         assert_eq!((blocked["metadata"].f64_prop("budgetUsd"), blocked["metadata"].f64_prop("totalCostUsd")), (Some(1.0), Some(1.25)));

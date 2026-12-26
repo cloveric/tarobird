@@ -296,3 +296,56 @@ it("reads from a Host that can, keeps the last lists on a failure, and says the 
   await refreshWork(["octo/demo"], hosts);
   expect(readWork()["octo/demo"]).toMatchObject({ error: { code: "github_cli_failed", host: "b" }, work: { pulls: [{ number: 1 }] } });
 });
+
+function workHost(name: string, work: (repo: string) => Promise<number>, conversations = async (n: number) => links([], [[n, name, 1]])): WorkHost {
+  return { name, publicKey: name, connection: {
+    projectWorkAvailable: true, subscribe: () => () => {},
+    projectWork: async (repo: string) => ({ pulls: [], issues: [{ number: await work(repo) }] }),
+    projectLinks: async (_: string, numbers: { issues: number[] }) => conversations(numbers.issues[0]!),
+  } as unknown as WorkHost["connection"] };
+}
+
+it.each(["success", "failure"])("ignores a stale list %s, including its preferred host and fallback", async result => {
+  resetWork();
+  const old = Promise.withResolvers<number>();
+  const a = workHost("a", () => old.promise);
+  const b = workHost("b", async () => 2);
+  const slow = refreshWork(["Octo/Demo"], [a, b]);
+  await refreshWork(["octo/demo"], [workHost("a", async () => { throw new Error(); }), b]);
+  const saved = readWork();
+  if (result === "failure") old.reject(new Error()); else old.resolve(1);
+  await slow;
+  expect(readWork()).toBe(saved);
+  expect(saved["octo/demo"]?.work?.issues[0]?.number).toBe(2);
+  await refreshWork(["octo/demo"], [workHost("a", async () => 3), b]);
+  expect(readWork()["octo/demo"]?.work?.issues[0]?.number).toBe(2);
+});
+
+it("ignores obsolete links and errors after a newer refresh", async () => {
+  resetWork();
+  const start = Promise.withResolvers<void>(), reply = Promise.withResolvers<ReturnType<typeof links>>();
+  const slow = refreshWork(["o/r"], [workHost("a", async () => 1, async () => { start.resolve(); return reply.promise; })]);
+  await start.promise;
+  const fresh = workHost("a", async () => 2);
+  await refreshWork(["o/r"], [fresh]);
+  reply.resolve(links([], [[1, "old", 1]]));
+  await slow;
+  expect(readWork()["o/r"]?.links.a).toEqual(links([], [[2, "a", 1]]));
+  const failure = Promise.withResolvers<number>();
+  const obsolete = refreshWork(["o/r"], [workHost("a", () => failure.promise)]);
+  await refreshWork(["o/r"], [fresh]);
+  failure.reject(new Error());
+  await obsolete;
+  expect(readWork()["o/r"]?.error).toBeUndefined();
+});
+
+it("orders refreshes at enqueue time, even when all three readers are busy", async () => {
+  resetWork();
+  const old = Promise.withResolvers<number>();
+  const slow = refreshWork(["o/a", "o/b", "o/c", "o/d"], [workHost("a", () => old.promise)]);
+  await refreshWork(["o/d"], [workHost("a", async () => 2)]);
+  old.resolve(1);
+  await slow;
+  expect(readWork()["o/d"]?.work?.issues[0]?.number).toBe(2);
+  expect(readWork()["o/a"]?.work?.issues[0]?.number).toBe(1);
+});

@@ -1,6 +1,7 @@
 import type { StorageAdapter } from "@infinite-canvas/shared/storage";
 import { canvasDocumentSchema, sameCanvasVideoRun, type CanvasDocument } from "@infinite-canvas/shared/canvas/schema/canvas";
 import { applyAssetEdits, assetLibraryKey } from "@infinite-canvas/shared/sync-records";
+import { hostBridge } from "./host-bridge";
 import { makeCollection } from "./collection";
 
 function disabled(): never { throw Error("WORKSPACE_SYNC_DISABLED"); }
@@ -44,9 +45,7 @@ export function createEmbeddedStorage(): StorageAdapter {
         works: {
             ...works,
             async create(work) {
-                if (await works.getItem(work.workId)) return false;
-                await works.setItem(work.workId, work);
-                return true;
+                return hostBridge.dataCreate([works.entry(work.workId, work)]);
             },
             syncRecords: async () => disabled(), compareSync: async () => disabled(),
         },
@@ -66,19 +65,18 @@ export function createEmbeddedStorage(): StorageAdapter {
         },
         async installArchive({ target, files }, archivePreferences) {
             const id = target.kind === "canvas" ? target.document.id : target.work.workId;
-            const collection = target.kind === "canvas" ? projects : works;
-            if (await collection.getItem(id) !== null) return;
+            const entries = [target.kind === "canvas"
+                ? projects.entry(id, canvasDocumentSchema.parse(target.document))
+                : works.entry(id, target.work)];
             for (const { resource, blob } of files) {
                 const destination = resource.collection === "plugin-files" ? pluginFiles(resource.owner) : resource.collection === "images" ? images : media;
-                await destination.setItem(resource.key, blob);
+                entries.push(destination.entry(resource.key, blob));
             }
             if (target.kind === "canvas") {
-                for (const thread of target.threads) await chats.setItem(thread.id, thread);
-                if (archivePreferences) await preferences.setItem(id, archivePreferences);
-                await projects.setItem(id, canvasDocumentSchema.parse(target.document));
-            } else {
-                await works.setItem(id, target.work);
+                for (const thread of target.threads) entries.push(chats.entry(thread.id, thread));
+                if (archivePreferences) entries.push(preferences.entry(id, archivePreferences));
             }
+            await hostBridge.dataCreate(entries);
         },
         pluginFiles,
         pluginData: owner => makeCollection(`plugin-data:${owner}`),

@@ -1,5 +1,5 @@
 import { generateKeyPairSync, randomBytes, randomUUID, sign, type KeyObject } from "node:crypto";
-import { mkdtemp, readFile, rm, stat } from "node:fs/promises";
+import { mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { expect, it, vi } from "vitest";
@@ -94,10 +94,83 @@ it("resumes a checkpoint, seals a minute once, and retries byte-identical usage"
       [{ hostId: id, bytesUp: "15", bytesDown: "45", minute: "2026-01-01T00:00:00Z" }],
       [{ hostId: id, bytesUp: "15", bytesDown: "45", minute: "2026-01-01T00:00:00Z" }],
     ]);
+    now += 60_000;
+    await survivor.checkpointAndSeal();
+    const next: ManagedUsageEntry[] = [];
+    await survivor.report(async rows => { next.push(...rows); });
+    expect(next).toEqual([{ hostId: id, bytesUp: "9000", bytesDown: "9000", minute: "2026-01-01T00:01:00Z" }]);
   } finally {
     await rm(directory, { recursive: true, force: true });
   }
 });
+
+it.each(["sealed", "acknowledged", "interrupted seal"])(
+  "keeps bytes in the first open minute across clock rollback and restart (%s)",
+  async state => {
+    const directory = await mkdtemp(path.join(tmpdir(), "managed-rollback-"));
+    try {
+      const start = Date.UTC(2026, 0, 1, 12);
+      let now = start;
+      const hostId = randomUUID();
+      const open = async () => {
+        const usage = new ManagedUsage(directory, () => now);
+        await usage.restore();
+        return usage;
+      };
+      const source = await open();
+      source.count(hostId, 100, 20);
+      await source.checkpointAndSeal();
+      const checkpoint = path.join(directory, "current.json");
+      const previous = await readFile(checkpoint);
+      now += 61_000;
+      await source.checkpointAndSeal();
+      const file = path.join(directory, `usage-${start / 60_000}.json`);
+      const sealed = await readFile(file);
+      const sent: ManagedUsageEntry[] = [];
+      const accept = async (rows: ManagedUsageEntry[]) => { sent.push(...rows); };
+      if (state === "acknowledged") await source.report(accept);
+      // Simulate process loss after writing the rollup but before replacing current.json.
+      if (state === "interrupted seal") await writeFile(checkpoint, previous);
+      const resumed = await open();
+      if (state === "interrupted seal") {
+        await resumed.report(accept);
+        expect(sent).toEqual([]);
+      }
+      now -= 2_000;
+      resumed.count(hostId, 40, 10);
+      await resumed.checkpointAndSeal();
+      now -= 24 * 60 * 60_000;
+      const survivor = await open();
+      survivor.count(hostId, 3, 7);
+      await survivor.checkpointAndSeal();
+      now = start + 61_000;
+      survivor.count(hostId, 5, 1);
+      await survivor.checkpointAndSeal();
+      if (state !== "acknowledged") {
+        expect(await readFile(file)).toEqual(sealed);
+        await survivor.report(accept);
+      }
+      expect(sent).toEqual([{ hostId, bytesUp: "100", bytesDown: "20", minute: "2026-01-01T12:00:00Z" }]);
+      now += 60_000;
+      await survivor.checkpointAndSeal();
+      const attempts: ManagedUsageEntry[][] = [];
+      await expect(survivor.report(async rows => {
+        attempts.push(rows);
+        throw new Error("receipt lost");
+      })).rejects.toThrow("receipt lost");
+      const retry = await open();
+      await retry.report(accept);
+      await retry.report(accept);
+      const last = { hostId, bytesUp: "48", bytesDown: "18", minute: "2026-01-01T12:01:00Z" };
+      expect(attempts).toEqual([[last]]);
+      expect(sent).toEqual([
+        { hostId, bytesUp: "100", bytesDown: "20", minute: "2026-01-01T12:00:00Z" }, last,
+      ]);
+    } finally {
+      await rm(directory, { recursive: true, force: true });
+    }
+  },
+);
 
 it("keeps stable usage checkpoints in place and persists new counts and rollovers", async () => {
   const directory = await mkdtemp(path.join(tmpdir(), "managed-usage-checkpoint-"));

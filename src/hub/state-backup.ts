@@ -167,6 +167,10 @@ async function validateAttachments(directory: string, entries: Entry[]): Promise
     // unlinked. Legacy read-only snapshots predate the retirement table.
     const hasRetired = await db.get("SELECT 1 FROM sqlite_master WHERE type='table' AND name='retired_attachments'");
     const active = hasRetired ? " AND NOT EXISTS(SELECT 1 FROM retired_attachments r WHERE r.attachment_id=a.id)" : "";
+    // A published file awaiting repair is not a resumable draft. Do not
+    // certify a snapshot that would silently lose an active message's bytes.
+    if (hasRetired && await db.get("SELECT 1 FROM attachments a WHERE a.complete=0 AND EXISTS(SELECT 1 FROM message_attachments m WHERE m.attachment_id=a.id)" + active))
+      throw new Error("hub_backup_attachment_mismatch");
     const verify = (member: string, size: number, sha256: string) => {
       const entry = members.get(`attachments/${member}`);
       if (entry?.type !== "file" || entry.size !== size || entry.sha256 !== sha256) throw new Error("hub_backup_attachment_mismatch");

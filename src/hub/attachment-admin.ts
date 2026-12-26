@@ -3,10 +3,9 @@ import { ATTACHMENT_ADMIN_PAGE_SIZE, type AttachmentAdminDelete, type Attachment
 import type { HubStore } from "./store.js";
 import { HubError } from "./errors.js";
 
-/** Attachments that occupy host disk and appear in messages: complete, not yet
+/** Attachments that occupy host disk and appear in messages: including repairs, not yet
  * retired, and still referenced. Unreferenced uploads (drafts) are left to GC. */
-const MANAGED = `a.complete=1
-  AND NOT EXISTS(SELECT 1 FROM retired_attachments r WHERE r.attachment_id=a.id)
+const MANAGED = `NOT EXISTS(SELECT 1 FROM retired_attachments r WHERE r.attachment_id=a.id)
   AND EXISTS(SELECT 1 FROM message_attachments m WHERE m.attachment_id=a.id)`;
 /** A Bot has not finished a message that shares the attachment. The Gateway
  * acknowledges only after its turn settles, so `pending` covers queued and

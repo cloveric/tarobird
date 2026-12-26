@@ -335,6 +335,7 @@ pub async fn read_validated_config_file(config_path: &str, options: ReadOptions<
     let raw = match fs::read_text(config_path).await {
         Ok(raw) => raw,
         Err(_) if options.for_execution => return Err(blocked()),
+        Err(error) if options.require_valid_budget && !fs::is_missing(&error) => return Err(engine_config_error(EngineConfigSetting::Budget)),
         Err(error) => {
             if !fs::is_missing(&error) {
                 log(format!("Failed to read {config_path}, falling back to defaults: {}", error.message()));
@@ -345,6 +346,7 @@ pub async fn read_validated_config_file(config_path: &str, options: ReadOptions<
     let mut parsed = match parse_config(&raw) {
         Ok(parsed) => parsed,
         Err(_) if options.for_execution => return Err(blocked()),
+        Err(_) if options.require_valid_budget => return Err(engine_config_error(EngineConfigSetting::Budget)),
         Err(error) => {
             log(format!("Malformed {config_path} ({}); running on defaults until this is repaired.", error.message()));
             return Ok(ConfigFile::new());
@@ -364,7 +366,7 @@ pub async fn read_validated_config_file(config_path: &str, options: ReadOptions<
             return Err(blocked());
         }
     }
-    if options.require_valid_budget && !is_valid("budgetUsd", parsed.prop("budgetUsd")) {
+    if options.require_valid_budget && (!parsed.is_object() || !is_valid("budgetUsd", parsed.prop("budgetUsd"))) {
         return Err(engine_config_error(EngineConfigSetting::Budget));
     }
     if let Value::Object(record) = &mut parsed {

@@ -100,8 +100,9 @@ export class IcsCalendar {
     if (!rule) { yield start; yield* entry.extra; return; }
     // A day more on each side covers every time zone; what does not belong is sorted out afterwards.
     const reach = Math.min(LONGEST, entry.allDay ? entry.length * DAY : entry.length) + 2 * DAY, { until } = rule;
+    // UNTIL bounds this rule only. Explicit RDATEs can occur later.
     for (const wall of occurrences(rule, start, from - reach, to + 2 * DAY, budget)) {
-      if (until && (until.date || entry.allDay ? midnight(wall) > midnight(until.wall) : (until.utc ? zone.toMoment(wall) : wall) > until.wall)) return;
+      if (until && (until.date || entry.allDay ? midnight(wall) > midnight(until.wall) : (until.utc ? zone.toMoment(wall) : wall) > until.wall)) break;
       yield wall;
     }
     yield* entry.extra;
