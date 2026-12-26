@@ -99,7 +99,7 @@ export class HubAttachments {
         if (count && count.total >= MESSAGE_ATTACHMENT_LIMIT) throw new HubError("too_many_attachments", 400);
       }
       const id = newId("att");
-      await this.store.db.run("INSERT INTO attachments VALUES(?,?,?,?,?,?,?,?,0,?)", [id, input.conversationId, userId, input.sha256, input.size, input.mime.toLowerCase(), input.name, `${id}.blob`, Date.now()]);
+      await this.store.db.run("INSERT INTO attachments VALUES(?,?,?,?,?,?,?,?,0,?)", [id, input.conversationId, userId, input.sha256, input.size, input.mime, input.name, `${id}.blob`, Date.now()]);
       if (expectedRecording !== null) await this.store.db.run("INSERT INTO attachment_recording(attachment_id, recording) VALUES(?, ?)", [id, expectedRecording]);
       if (forward) await this.store.db.run("INSERT INTO cross_host_forward_uploads VALUES(?,?)", [id, scope]);
       return { id, complete: 0 };
@@ -433,7 +433,7 @@ export class HubAttachments {
         if (dup) return dup.id;
         await this.store.db.run(
           "INSERT INTO attachments VALUES(?,?,?,?,?,?,?,?,1,?)",
-          [id, targetConversationId, ownerId, row.sha256, row.size, row.mime.toLowerCase(), row.name, `${id}.blob`, Date.now()],
+          [id, targetConversationId, ownerId, row.sha256, row.size, row.mime, row.name, `${id}.blob`, Date.now()],
         );
         if (row.recording !== null) await this.store.db.run("INSERT INTO attachment_recording VALUES(?,?)", [id, row.recording]);
         return id;

@@ -145,12 +145,41 @@ it.each([true, false])("separates MIME, preserves history and steers one real PN
   expect(second).not.toBe(first);
   const [generic, image] = genericFirst ? [first, second] : [second, first];
   expect((await files.create(owner, input(png, "image/PNG"))).id).toBe(image);
+  const originalMime = genericFirst ? "IMAGE/PNG" : "image/png";
+  expect((await files.download({ userId: owner }, image!)).row.mime).toBe(originalMime);
   expect((await send(first)).blocks).toEqual(before.blocks);
   await expect(loadSteerMedia(files, owner, source, [image!], "images", "")).resolves.toEqual([{ mime: "image/png", data: png.toString("base64") }]);
   await expect(loadSteerMedia(files, owner, source, [generic!], "images", "")).rejects.toMatchObject({ code: "steer_media_unsupported" });
   await expect(loadSteerMedia(files, owner, source, [image!], "images", "/command")).rejects.toMatchObject({ code: "steer_media_unsupported" });
   const copied = await files.copyToConversation(generic!, target, owner);
-  expect(await files.copyToConversation(image!, target, owner)).not.toBe(copied);
+  const copiedImage = await files.copyToConversation(image!, target, owner);
+  expect(copiedImage).not.toBe(copied);
+  expect((await files.download({ userId: owner }, copiedImage)).row.mime).toBe(originalMime);
+  await expect(loadSteerMedia(files, owner, target, [copiedImage], "images", "")).resolves.toEqual([{ mime: "image/png", data: png.toString("base64") }]);
+});
+
+it("reuses a case-only MIME match without rewriting either conversation's metadata", async () => {
+  const original = await upload(input(png, "Image/PNG"));
+  const existing = await upload(input(png, "image/Png", "demo.png", undefined, target));
+  expect(await files.copyToConversation(original, target, owner)).toBe(existing);
+  expect((await files.download({ userId: owner }, original)).row.mime).toBe("Image/PNG");
+  expect((await files.download({ userId: owner }, existing)).row.mime).toBe("image/Png");
+});
+
+it.each([false, true])("retains mixed-case MIME through copying and forwarding (recording %s)", async recording => {
+  const bytes = Buffer.from("audio"), name = "voice-1730000000000.webm", mime = "Audio/webm";
+  const id = await upload(input(bytes, mime, name, recording), bytes);
+  const original = await send(id);
+  const copy = await files.copyToConversation(id, target, owner);
+  expect((await files.create(owner, input(bytes, "audio/WEBM", name, recording, target))).id).toBe(copy);
+  const { message } = await files.forward(owner, {
+    v: 1, type: "message.forward", conversationId: target, sourceMessageId: original.id, clientMsgId: "forward", mentions: [],
+  });
+  for (const item of [original, await send(copy, target), message]) {
+    const block = item.blocks.find(b => b.type === "audio" || b.type === "file")!;
+    expect(block).toMatchObject(recording ? { type: "audio", recording: true } : { type: "file", mime });
+    expect((await files.download({ userId: owner }, block.attachmentId)).row.mime).toBe(mime);
+  }
 });
 
 it.each(["voice-1730000000000.wav", "normal.wav"])("keeps all three voice states across copies of %s", async name => {
