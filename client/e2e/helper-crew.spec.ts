@@ -49,9 +49,17 @@ test("copies of the Bot jump out for its helpers, tick when done and jump back",
     await refresh(); await expect(title).toHaveText("请了 6 个帮手"); await expect(seats).toHaveCount(4);
     if (shots) { await page.waitForTimeout(1500); await film("four", 1); }
 
+    // Another conversation has none of them, and coming back finds them in place.
+    await openConv(page, "发布群"); await expect(row).toHaveCount(0);
+    await openConv(page, f.mainTitle); await expect(seats).toHaveCount(4); expect(await jumping(3)).toBe(0);
     // The last ones say goodbye before the row goes.
+    await page.waitForTimeout(1500); expect(await jumping(3)).toBe(0);
+    await row.evaluate(node => { (window as unknown as { helperRow: Element }).helperRow = node; });
     tasks = tasks.map(task => helper(task.id, "done"));
     await refresh(); await expect(title).toHaveText("帮手已全部完成"); await expect(row.locator(".workspace-helper-tick")).toHaveCount(4);
+    // The same row, with the goodbye alone: nobody jumps out again.
+    expect(await row.evaluate(node => (window as unknown as { helperRow: Element }).helperRow === node)).toBe(true);
+    expect(await jumping(3)).toBe(1);
     expect(await height()).toBe(before);
     if (shots) await film("end", 20);
     await expect(row).toHaveCount(0);

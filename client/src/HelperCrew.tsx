@@ -7,20 +7,19 @@ import { WorkspaceBotAvatar } from "./workspace-visuals.js";
 
 const NOBODY: Crew = [];
 
-/** The small copies of the Bot in the helper row, kept in step with its running helpers. */
+type CrewState = { scope: string; enabled: boolean; crew: Crew; tasks?: readonly EngineTask[]; stale?: readonly EngineTask[] };
+/** The small copies of the Bot in the helper row, kept in step with its running helpers.
+ * Worked out while rendering: an effect would leave one render in which the last helper is
+ * neither running nor saying goodbye, and the row would go and come back. */
 export function useHelperCrew(scope: string, tasks: readonly EngineTask[], running: readonly EngineTask[], ready: boolean, enabled: boolean): [Crew, (id: string) => void] {
-  const [state, setState] = useState<{ scope: string; crew: Crew }>({ scope, crew: NOBODY });
-  const read = useRef<string>(undefined);
-  useEffect(() => {
-    if (!ready) return;
-    const first = read.current !== scope; read.current = scope;
-    setState(old => {
-      const before = old.scope === scope ? old.crew : NOBODY, crew = enabled ? nextCrew(before, tasks, running.map(task => task.id), first) : NOBODY;
-      return old.scope === scope && crew === old.crew ? old : { scope, crew };
-    });
-  }, [scope, tasks, running, ready, enabled]);
+  const [state, setState] = useState<CrewState>({ scope, enabled, crew: NOBODY });
+  let current = state;
+  // The tasks at hand still belong to the conversation that was open before.
+  if (state.scope !== scope) setState(current = { scope, enabled, crew: NOBODY, stale: tasks });
+  else if (ready && state.stale !== tasks && (state.enabled !== enabled || state.tasks !== tasks))
+    setState(current = { scope, enabled, tasks, crew: enabled ? nextCrew(state.crew, tasks, running.map(task => task.id), !state.tasks) : NOBODY });
   const leave = useCallback((id: string) => setState(old => ({ ...old, crew: leaveCrew(old.crew, id) })), []);
-  return [enabled && state.scope === scope ? state.crew : NOBODY, leave];
+  return [current.crew, leave];
 }
 
 /** Copies of the Bot jump out of the row's icon when it asks for help and stay
