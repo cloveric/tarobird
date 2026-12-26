@@ -1409,6 +1409,16 @@ User guide: [WeChat](client/weixin.md).
   Host (`gh api user` and `gh api user/repos`, `GET` only, without a shell). The Host
   never asks `gh` for its token, never reads its configuration, and answers with an
   error code instead of what `gh` printed.
+- Project sign-in is an App shortcut to the existing interactive GitHub CLI.
+  Only the focused desktop controller can open it, with transient user activation.
+  The renderer and main process both match the selected Host's public key against
+  local Host status. The key is never part of a command. Main checks for configured
+  accounts with a count-only gh query before starting a fixed github.com web login
+  in a new terminal. Unknown status or an existing account prevents launch.
+  No tokens, device codes or updater credentials pass through the bridge.
+  Phones and remote connections offer a command to copy and a read-only retry.
+  The Host, protocol and headless CLI are unchanged. Coverage lives in
+  `client/e2e/projects.spec.ts` and the preload and project-login Electron tests.
 - Open pull requests and Issues come from the same program (`gh pr list` and
   `gh issue list` with a fixed list of fields, for one checked `owner/name` on
   `github.com`). These commands only read. TaroBird merges, closes, comments on and

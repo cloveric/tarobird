@@ -7,9 +7,9 @@ import { NATIVE_BOOTSTRAP, NATIVE_REQUEST, NATIVE_EVENT, DESKTOP_MEMORY_PRESSURE
 
 const bundled = await build({ entryPoints: [fileURLToPath(new URL('../preload.mjs', import.meta.url))], write: false,
   bundle: true, format: 'cjs', platform: 'node', target: 'node24', external: ['electron'] });
-function preload(invoke) {
+function preload(invoke, activated = false) {
   const events = new Map(), dom = new Map(); let api;
-  const context = vm.createContext({ URL, location: { href: 'tarobot://app/index.html' }, process: { isMainFrame: true, platform: 'darwin' },
+  const context = vm.createContext({ URL, navigator: { userActivation: { isActive: activated } }, location: { href: 'tarobot://app/index.html' }, process: { isMainFrame: true, platform: 'darwin' },
     setTimeout: fn => setTimeout(fn, 1), addEventListener: (name, fn) => dom.set(name, fn),
     require: name => {
       assert.equal(name, 'electron');
@@ -83,13 +83,27 @@ test('socket callbacks receive payload only and stop after close or cancellation
   assert.equal(received.length, 2);
 });
 
-test('no star request reaches IPC without an active user gesture', async () => {
+test('no project login or star request reaches IPC without an active user gesture', async () => {
   let requests = 0;
   const f = preload(async channel => {
     if (channel === NATIVE_BOOTSTRAP) return 'private-token';
     requests++;
     return { ok: true, result: null };
   });
+  await assert.rejects(f.api.invoke('desktop_project_login', f.clone({})), /user_gesture_required/);
   await assert.rejects(f.api.invoke('desktop_project_star', f.clone({ login: 'test' })), /user_gesture_required/);
   assert.equal(requests, 0);
+});
+
+test('a project login made during a gesture goes to main once with only the expected key', async () => {
+  const requests = [], args = { publicKey: 'a'.repeat(60) };
+  const f = preload(async (channel, request) => {
+    if (channel === NATIVE_BOOTSTRAP) return 'private-token';
+    assert.equal(channel, NATIVE_REQUEST); requests.push(JSON.parse(JSON.stringify(request)));
+    return { ok: true, result: 'opened' };
+  }, true);
+  assert.equal(await f.api.invoke('desktop_project_login', f.clone(args)), 'opened');
+  f.hide();
+  await assert.rejects(f.api.invoke('desktop_project_login', f.clone(args)), /native_document_retired/);
+  assert.deepEqual(requests, [{ command: 'desktop_project_login', args, token: 'private-token' }]);
 });

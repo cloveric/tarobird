@@ -75,7 +75,7 @@ if (process.isMainFrame && isEntryURL(location.href)) {
     invoke: async (command, args = {}) => {
       if (![...VIEW_COMMANDS, ...DESKTOP_COMMANDS].includes(command) || command === 'net_socket_open'
         || command === DESKTOP_MEMORY_PRESSURE || command === NATIVE_PLUGIN_INSTALL || !isObject(args)) throw new Error('unknown_native_command');
-      if (command === 'desktop_project_star' && args.login && !globalThis.navigator?.userActivation?.isActive) throw new Error('user_gesture_required');
+      if ((command === 'desktop_project_login' || (command === 'desktop_project_star' && args.login)) && !globalThis.navigator?.userActivation?.isActive) throw new Error('user_gesture_required');
       if (command === 'net_document') { subscriptions.clear(); socketSubscriptions.clear(); }
       if (command === 'net_cancel') {
         subscriptions.delete(socketSubscriptions.get(args.id)); socketSubscriptions.delete(args.id);

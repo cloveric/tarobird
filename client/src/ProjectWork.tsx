@@ -1,6 +1,7 @@
 import { ArrowUpRight, CircleDot, GitPullRequest, LoaderCircle, MessageSquarePlus } from "lucide-react";
 import { useId, useRef, useState, type ReactNode } from "react";
 import { AvatarProvider, ConversationAvatar } from "./Avatar.js";
+import { ProjectGitHub } from "./ProjectGitHub.js";
 import { DesktopMenu, DesktopMenuPortalContext } from "./DesktopMenu.js";
 import { getLocale, t } from "./i18n.js";
 import type { OpenWork, ProjectEntry, ProjectView, PullRow, WorkOwner, WorkRow } from "./project-model.js";
@@ -14,12 +15,6 @@ function OwnerPicture({ owner: { host, picture } }: { owner: WorkOwner }) {
 export function pullLabel(state: PullRow["state"]): string {
   return state === "ready" ? t("可合并") : state === "conflict" ? t("有冲突") : state === "blocked" ? t("暂不能合并") : state === "draft" ? t("草稿") : t("检查中");
 }
-export function workProblem({ code, host }: { code: string; host: string }, repository: string): string {
-  return code === "github_cli_missing" ? t("在 {0} 上安装并登录 GitHub CLI（gh）后，这里会显示 PR 和 Issue。", host)
-    : code === "github_cli_signed_out" ? t("{0} 上的 GitHub CLI 还没有登录。在那台电脑的终端运行 gh auth login，然后重试。", host)
-      : t("暂时读不到 {0} 的 PR 和 Issue，请重试。", repository);
-}
-
 /** The pull requests of one conversation, shown on its row. */
 export function RowPulls({ pulls }: { pulls: readonly PullRow[] }) {
   return <span className="project-row-pulls" title={pulls.map(pull => `#${pull.number} ${pull.title}`).join("\n") || undefined}>{pulls.length > 0 && <><GitPullRequest size={14} aria-hidden="true"/>#{pulls[0]!.number}{pulls.length > 1 && <small>+{pulls.length - 1}</small>}</>}</span>;
@@ -69,7 +64,7 @@ export function ProjectWork({ project, work, snapshot, loading, retry, picture, 
     {rows.length > 0 ? <ul>{all[kind] ? rows : rows.slice(0, SHOWN)}</ul> : <p>{empty}</p>}
   </section>;
   return <>
-    {failed && <p className="project-work-note" role="alert">{workProblem(failed.error!, failed.name)} <button type="button" disabled={loading} onClick={retry}>{t("重试")}</button></p>}
+    {failed?.error && <ProjectGitHub key={failed.error.publicKey} source={failed.error} repository={failed.name} busy={loading} retry={retry}/>}
     {!failed && !read && <p className="project-work-note" role="status"><LoaderCircle className="spin" size={14} aria-hidden="true"/>{t("正在读取 PR 和 Issue…")}</p>}
     {read && section("pulls", getLocale() === "en" ? "Pull requests" : "PR", work.morePulls, work.pulls.map(pull), t("没有打开的 PR"))}
     {read && section("issues", getLocale() === "en" ? "Issues" : "Issue", work.moreIssues, work.issues.map(issue), t("没有打开的 Issue"))}

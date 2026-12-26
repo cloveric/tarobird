@@ -22,7 +22,8 @@ export async function createDesktopWindow({ assets, preload, nativeConfig, parti
   const window = new BrowserWindow(desktopWindowOptions({ title, preload, session: desktopSession, production, icon }));
   secureContents(window.webContents);
   window.webContents.on('page-title-updated', event => { event.preventDefault(); window.setTitle(title); });
-  const services = new DesktopServices(window, electron, { addon, screenService, launchLinks, badgeChanged, trayActivityChanged, migration, autostart, setGlobalShortcut, updater, restart, reveal, devTools: !production, cloudAccountOrigin, icon, quitHost, nativePlugins, island });
+  const services = new DesktopServices(window, electron, { addon, screenService, launchLinks, badgeChanged, trayActivityChanged, migration, autostart, setGlobalShortcut, updater, restart, reveal, devTools: !production, cloudAccountOrigin, icon, quitHost, nativePlugins, island,
+    localHostStatus: () => owner.hostCommand('status') });
   const owner = new NativeOwner(window.webContents, nativeConfig, { controller: true, services, beforeNativeStart: reason => {
     // Focus/online recovery sends Host commands automatically. Refuse those
     // without turning a passive status check into an unsolicited App restart.

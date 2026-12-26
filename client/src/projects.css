@@ -90,8 +90,8 @@
 .project-steps i:is([data-state=running],[data-state=waiting]){background:#2b6ce5}
 .project-steps i[data-state=failed]{background:var(--red)}
 /* What is open on GitHub, below the conversations. */
-.project-page>.project-rows:has(~.project-work,~.project-work-note){margin-bottom:26px}
-.project-empty:has(~.project-work,~.project-work-note){padding-block:36px}
+.project-page>.project-rows:has(~.project-work,~.project-work-note,~.project-gh){margin-bottom:26px}
+.project-empty:has(~.project-work,~.project-work-note,~.project-gh){padding-block:36px}
 .project-work{margin-bottom:26px}
 .project-work:last-child{margin-bottom:40px}
 .project-work>header{display:flex;align-items:center;gap:9px;min-height:30px;margin-bottom:6px}
@@ -170,3 +170,12 @@
 }
 @media (prefers-reduced-motion:reduce){.project-state-mark[data-state=working]{animation:none}.project-inactive>svg,.project-fold>svg{transition:none}}
 @media (forced-colors:active){.project-state-mark,.project-steps i,.project-work-state>i{background:CanvasText;forced-color-adjust:none}}
+
+.project-gh,.project-gh-help,.project-gh>span{display:flex;align-items:center;flex-wrap:wrap;gap:6px 10px}
+.project-gh{color:var(--muted);font-size:13px;line-height:1.5;margin:8px 0 14px;overflow-wrap:anywhere}
+.project-dialog-list .project-gh{margin:6px 8px}
+.project-gh button,.project-gh a,.mobile-projects .project-gh button:not(.primary){min-height:28px;background:none;border:0;padding:0 2px;color:var(--accent);cursor:pointer;font:inherit;font-weight:550}
+.project-gh-help{flex-basis:100%;padding:8px 12px;background:var(--canvas-hover);border-radius:var(--radius-sm)}
+.project-gh-help code{flex-basis:100%;white-space:normal;user-select:text;color:var(--text);font-size:12px}
+@media(pointer:coarse){.project-gh button,.project-gh a,.mobile-projects .project-gh button:not(.primary){min-height:44px;display:inline-flex;align-items:center}}
+.project-gh button:disabled{opacity:.55;cursor:default}

@@ -21,8 +21,10 @@ import { QUIT_HOST_COMMANDS } from './quit-host.mjs';
 import { nativePluginId } from './native-plugin-package.mjs';
 import { ISLAND_COMMAND } from './island.mjs';
 
+import { projectLoginService } from './project-login.mjs';
 import { projectStarService } from './project-star.mjs';
 
+const startProjectLogin = projectLoginService();
 const projectStar = projectStarService();
 const empty = z.object({}).strict();
 const point = z.object({ x: z.number().finite().min(-100000).max(100000), y: z.number().finite().min(-100000).max(100000) }).strict();
@@ -44,6 +46,7 @@ const schemas = {
   desktop_window_side_minimum: z.object({ width: z.number().finite().min(100).max(20000).nullable() }).strict(),
   desktop_window_position: point, desktop_window_fullscreen: enabled, desktop_window_focus: empty,
   desktop_context_menu: z.object({ items: z.array(z.object({ item: z.enum([...Object.keys(menus), 'Separator']), text: z.string().max(80).optional() }).strict()).min(1).max(12), point }).strict(),
+  desktop_project_login: z.object({ publicKey: z.string().min(32).max(256) }).strict(),
   desktop_project_star: z.object({ login: z.string().regex(/^[a-zA-Z0-9-]{1,39}$/).optional() }).strict(),
   desktop_open_url: z.object({ url: z.string().max(8192) }).strict(),
   desktop_launch_links: empty, desktop_autostart_get: empty, desktop_autostart_set: enabled,
@@ -104,7 +107,8 @@ const readMemoryPressure = createMemoryPressureProbe();
 /** Main-owned OS operations. No renderer-selected executable, IPC channel,
  * filesystem root, arbitrary shell, or BrowserWindow object crosses the bridge. */
 export class DesktopServices {
-  constructor(window, electron, { platform = process.platform, launchLinks = () => [], addon, badgeChanged = () => {}, trayActivityChanged, migration, autostart, setGlobalShortcut, updater, restart, reveal, devTools = false, screenService, cloudAccountOrigin, icon, quitHost, nativePlugins, island } = {}) {
+  constructor(window, electron, { platform = process.platform, launchLinks = () => [], addon, badgeChanged = () => {}, trayActivityChanged, migration, autostart, setGlobalShortcut, updater, restart, reveal, devTools = false, screenService, cloudAccountOrigin, icon, quitHost, nativePlugins, island, localHostStatus, projectLogin = startProjectLogin } = {}) {
+    this.localHostStatus = localHostStatus; this.projectLogin = projectLogin;
     this.window = window; this.electron = electron; this.platform = platform; this.launchLinks = launchLinks; this.quitHost = quitHost; this.nativePlugins = nativePlugins; this.island = island;
     this.files = new DesktopFiles(window, electron, { platform, ...(addon ? { mark: file => addon.markSavedFile(file) } : {}) });
     this.addon = addon; this.screenService = screenService; this.screenEpoch = 0;
@@ -279,6 +283,14 @@ export class DesktopServices {
         try { await new Promise(resolve => menu.popup({ window: w, x: Math.round(args.point.x), y: Math.round(args.point.y), callback: resolve })); }
         finally { if (this.menu === menu) this.menu = undefined; }
         return null;
+      }
+      case 'desktop_project_login': {
+        const focused = () => active() && !w.isDestroyed() && w.isFocused();
+        if (!focused()) throw new Error('user_gesture_required');
+        const host = await this.localHostStatus?.();
+        if (!host || host.publicKey !== args.publicKey) throw new Error('local_host_required');
+        if (!focused()) throw new Error('user_gesture_required');
+        return this.projectLogin(focused);
       }
       case 'desktop_project_star':
         if (args.login && (!active() || !w.isFocused())) throw new Error('user_gesture_required');
