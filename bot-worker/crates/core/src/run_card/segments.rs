@@ -75,6 +75,7 @@ enum Seal {
 }
 
 /// A frozen segment whose last state has not reached the App yet.
+#[derive(Clone, Copy)]
 pub(super) struct Unsealed {
     segment: usize,
     seal: Seal,
@@ -319,21 +320,14 @@ impl Controller {
             if attempt > 0 {
                 tokio::time::sleep(Duration::from_millis(if attempt == 1 { 100 } else { 250 })).await;
             }
-            let mut index = 0;
-            loop {
-                let item = match self.live.borrow().unsealed.get(index) {
-                    Some(item) => Unsealed { segment: item.segment, seal: item.seal },
-                    None => break,
-                };
+            // A cumulative answer may retire earlier creates during the send.
+            // Segment ids are stable, positions in the retry queue are not.
+            let pending = self.live.borrow().unsealed.clone();
+            for item in pending {
                 if self.seal_segment_once(&item).await? {
                     let mut live = self.live.borrow_mut();
-                    // `resolve_final_text` may have retired items meanwhile.
-                    if index < live.unsealed.len() {
-                        live.unsealed.remove(index);
-                    }
+                    live.unsealed.retain(|known| known.segment != item.segment);
                     live.unsealed_failures = 0;
-                } else {
-                    index += 1;
                 }
             }
         }

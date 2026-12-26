@@ -30,6 +30,26 @@ test("refreshed optional-adapter config buttons survive SDK dedup but keep histo
   } finally { await rm(stateDir, { recursive: true, force: true }); }
 });
 
+test("Custom ACP config omits full-auto and cannot enable it via a stale callback or form", async () => {
+  const stateDir = await mkdtemp(path.join(os.tmpdir(), "custom-config-card-"));
+  try {
+    const file = path.join(stateDir, "config.json");
+    const initial = JSON.stringify({ engine: "custom-acp", approvalMode: "normal" });
+    await writeFile(file, initial);
+    const input = { stateDir, conversationKey: "example", bridgeChatType: "private" as const, larkChatId: "example", bridgeChatId: 1, locale: "en" as const };
+    const actions = callbacks(await withChannelProfile("gateway", () => renderCoreConfigCard(input)));
+    const modes = actions.filter(row => row.action === "yolo");
+    expect(modes.map(row => row.value)).not.toContain("on");
+    const unsafe = modes.find(row => row.value === "unsafe")!;
+    expect(unsafe).toBeDefined();
+    for (const action of ["yolo", "submit"]) {
+      const stale = { ...unsafe, action, value: "on" } as Parameters<typeof applyCoreConfigCardAction>[1];
+      expect(await applyCoreConfigCardAction(stateDir, stale, "en", { yolo: "on" })).toContain("no sandboxed full-auto");
+      expect(await readFile(file, "utf8")).toBe(initial);
+    }
+  } finally { await rm(stateDir, { recursive: true, force: true }); }
+});
+
 test("Pi config offers its engine and real permission modes, including stale-card rejection", async () => {
   const stateDir = await mkdtemp(path.join(os.tmpdir(), "pi-config-card-"));
   try {

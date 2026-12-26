@@ -27,6 +27,37 @@ fn stop(bot: &Bot) {
 }
 
 #[test]
+fn local_command_stop_uses_the_engine_termination() {
+    for command in ["/compact", "/ultrareview check", "/context"] {
+        for (error, cancelled) in [(None, true), (Some(tb_engine_api::errors::stop_too_late()), false), (Some(cancellation_unconfirmed(None, None)), false)] {
+            local(async move {
+                let bot = Bot::new(json!({ "engine": "claude" }));
+                let entered = Deferred::<()>::new();
+                let started = entered.promise();
+                bot.answer(move |input| {
+                    entered.resolve(());
+                    let error = error.clone();
+                    async move {
+                        let reason = input.abort_signal.unwrap().cancelled().await;
+                        Err(error.unwrap_or(reason))
+                    }
+                });
+                tokio::join!(bot.ask(command), async {
+                    started.await.unwrap();
+                    stop(&bot)
+                });
+                let (outcome, end) = if cancelled { ("cancelled", "interrupted") } else { ("failed", "error") };
+                assert_eq!(bot.outcomes(), [json!({ "outcome": outcome })], "{command}");
+                assert!(bot.logged(json!({ "type": "turn.completed", "outcome": end })));
+                assert_eq!(bot.channel.texts().last().is_some_and(|text| text == "已停止。"), cancelled);
+                assert!(bot.runtime.active_runs.get(KEY).is_none());
+                assert!(bot.obligations().await.is_empty());
+            });
+        }
+    }
+}
+
+#[test]
 fn details_of_an_engine_error_stay_out_of_the_chat() {
     for card in [true, false] {
         local(async move {

@@ -27,6 +27,7 @@ import { checkBudgetAvailability, recordBridgeTurnUsage, recordFailedTurnUsage }
 import type { ChatQueueWaitEvent } from "../runtime/chat-queue.js";
 import type { BridgeTurnLockWaitEvent } from "../runtime/turn-lock.js";
 import type { TurnPoolWaitEvent } from "../runtime/turn-pool.js";
+import { isCommandStop } from "./shared/engine-commands.js";
 import { classifyCoreTurnTermination, type CoreTurnTermination } from "./turn-termination.js";
 import { engineEventTimelineMetadata, shouldPersistEngineTimelineEvent } from "../runtime/timeline-events.js";
 import { FileWorkflowStore } from "../state/file-workflow-store.js";
@@ -1839,17 +1840,36 @@ async function runNormalizedCoreMessage(
       return handled;
     }
     const simpleCommandController = isCoreLocalEngineCommand(commandText) ? activateRun() : undefined;
-    if (!normalized.botSource && !normalized.groupDiscussion && await handleCoreSimpleCommand({
-      ...input,
-      conversationResume: conversationResume ?? null,
-      workspaceOverride: commandWorkspace,
-      resolveEngineWorkspace,
-      requestApproval: requestCoreApproval,
-      abortSignal: simpleCommandController?.signal,
-      createRunCard: createCoreRunCardController,
-    }, normalized, commandText)) {
-      input.channel.recordTurnOutcome?.({ outcome: "completed" });
-      return true;
+    if (!normalized.botSource && !normalized.groupDiscussion) {
+      let handled: boolean;
+      try {
+        handled = await handleCoreSimpleCommand({
+          ...input,
+          conversationResume: conversationResume ?? null,
+          workspaceOverride: commandWorkspace,
+          resolveEngineWorkspace,
+          requestApproval: requestCoreApproval,
+          abortSignal: simpleCommandController?.signal,
+          createRunCard: createCoreRunCardController,
+        }, normalized, commandText);
+      } catch (error) {
+        const signal = simpleCommandController?.signal;
+        if (!signal || !isCommandStop(error, signal)) throw error;
+        const stopped = classifyCoreTurnTermination(error, signal).kind === "interrupted";
+        input.channel.recordTurnOutcome?.({ outcome: stopped ? "cancelled" : "failed" });
+        await appendCoreTimelineEvent(input.stateDir, normalized, {
+          type: "turn.completed", outcome: stopped ? "interrupted" : "error",
+        });
+        const text = stopped ? hostT(locale, "已停止。") : renderCoreUserFacingError(error, "engine", locale);
+        await input.channel.send(normalized.chatId, { text }, {
+          replyTo: normalized.messageId, replyInThread: Boolean(normalized.threadId),
+        });
+        return true;
+      }
+      if (handled) {
+        input.channel.recordTurnOutcome?.({ outcome: "completed" });
+        return true;
+      }
     }
 
     if (input.channel.shouldDeferNewInput?.()) {
@@ -3057,11 +3077,17 @@ async function runNormalizedCoreMessage(
         const usageRecorded = recordBridgeTurnUsage(input.stateDir, result.usage, cfg.budgetUsd);
         usageRecorded.catch(() => undefined);
         const runCardAnswerText = spillToContinuationCards ? answerChunks[0]! : cardDisplayText;
-        const deliveryCardResult = runCard
-          ? await (requiresVisibleDeliveryPhase
-              ? runCard.beginDelivery(runCardAnswerText)
-              : runCard.finish(runCardAnswerText, { goalTurnEnded: nativeGoalTurnEnded, fileMessageIds: Array.from(confirmedFiles ?? []) }))
-          : undefined;
+        let deliveryCardResult: CoreRunFinishResult | undefined;
+        try {
+          deliveryCardResult = runCard
+            ? await (requiresVisibleDeliveryPhase
+                ? runCard.beginDelivery(runCardAnswerText)
+                : runCard.finish(runCardAnswerText, { goalTurnEnded: nativeGoalTurnEnded, fileMessageIds: Array.from(confirmedFiles ?? []) }))
+            : undefined;
+        } catch (error) {
+          await usageRecorded.catch(() => undefined);
+          throw error;
+        }
         runCardFinished = Boolean(runCard) && !requiresVisibleDeliveryPhase;
         const answerShownInCard = deliveryCardResult?.shown ?? false;
         if (answerShownInCard && !spillToContinuationCards) {
@@ -3800,13 +3826,12 @@ export async function createCoreRunCardController(input: {
       if (attempt > 0) {
         await new Promise((resolve) => setTimeout(resolve, attempt === 1 ? 100 : 250));
       }
-      for (let i = 0; i < unsealedSegments.length;) {
-        if (await sealSegmentOnce(unsealedSegments[i]!)) {
-          unsealedSegments.splice(i, 1);
-          unsealedFailures = 0;
-        } else {
-          i++;
-        }
+      // Resolving the final answer can retire creates while the send is pending.
+      for (const item of [...unsealedSegments]) {
+        if (!item.record.settled && !await sealSegmentOnce(item)) continue;
+        const index = unsealedSegments.indexOf(item);
+        if (index >= 0) unsealedSegments.splice(index, 1);
+        unsealedFailures = 0;
       }
     }
   };

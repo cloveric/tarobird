@@ -272,6 +272,23 @@ async fn replay_settings() {
     }
 }
 
+#[test]
+fn custom_acp_rejects_full_auto_on_old_config_cards() {
+    common::run(async {
+        let folder = Folder::new();
+        let file = folder.0.join("config.json");
+        let initial = r#"{"engine":"custom-acp","approvalMode":"normal"}"#;
+        std::fs::write(&file, initial).unwrap();
+        for action in ["yolo", "submit"] {
+            let choice = json!({ "cctb_lark": "config", "action": action, "value": "on", "conversationKey": "k" });
+            let form = json!({ "yolo": "on" });
+            let notice = apply_core_config_card_action(folder.path(), choice.as_object().unwrap(), Locale::En, form.as_object().unwrap()).await.unwrap();
+            assert!(notice.contains("no sandboxed full-auto"), "{notice}");
+            assert_eq!(std::fs::read_to_string(&file).unwrap(), initial);
+        }
+    });
+}
+
 /// `/config` never turns the paid mode of Claude on: it only says whether and
 /// where that can be done.
 #[test]

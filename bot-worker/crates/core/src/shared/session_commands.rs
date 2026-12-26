@@ -194,10 +194,15 @@ fn harness_name(engine: Engine) -> Option<&'static str> {
     }
 }
 
-/// Whether a record continues this session, now or when it returns to its previous one.
-fn uses_session(record: &SessionRecord, session_id: &str) -> bool {
+/// Both the current session and one the conversation can return to may own a process.
+fn session_ids(record: &SessionRecord) -> impl Iterator<Item = &str> {
+    let current = record.codex_session_id.as_str();
     let previous = record.suspended_previous.as_ref().and_then(|previous| previous.session_id.as_deref());
-    record.codex_session_id == session_id || previous == Some(session_id)
+    std::iter::once(current).chain(previous.filter(|id| *id != current)).filter(|id| !id.is_empty())
+}
+
+fn uses_session(record: &SessionRecord, session_id: &str) -> bool {
+    session_ids(record).any(|id| id == session_id)
 }
 
 /// The owner has put these conversations away: the engine need not keep a
@@ -210,9 +215,9 @@ pub async fn release_conversation_sessions(session_store: &SessionStore, convers
     }
     let (away, kept): (Vec<_>, Vec<_>) =
         inspected.state.chats.iter().partition(|record| record.conversation_key.as_ref().is_some_and(|key| conversation_keys.contains(key)));
-    for record in away {
-        if !kept.iter().any(|other| uses_session(other, &record.codex_session_id)) {
-            release_session(&record.codex_session_id);
+    for id in away.into_iter().flat_map(session_ids) {
+        if !kept.iter().any(|other| uses_session(other, id)) {
+            release_session(id);
         }
     }
     Ok(())
@@ -223,10 +228,14 @@ impl LocalSessionCommand {
     async fn run_and_release(&self) -> Res<bool> {
         let before = self.session_store.find_by_conversation_key_safe(&self.message.conversation_key).await?.record;
         let handled = self.run().await?;
-        if let Some(before) = before.map(|record| record.codex_session_id).filter(|session_id| !session_id.is_empty()) {
+        if let Some(before) = before {
             let inspected = self.session_store.inspect().await?;
-            if inspected.warning.is_none() && !inspected.state.chats.iter().any(|record| uses_session(record, &before)) {
-                self.bridge.release_session(&before);
+            if inspected.warning.is_none() {
+                for id in session_ids(&before) {
+                    if !inspected.state.chats.iter().any(|record| uses_session(record, id)) {
+                        self.bridge.release_session(id);
+                    }
+                }
             }
         }
         Ok(handled)

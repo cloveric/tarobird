@@ -44,7 +44,7 @@ fn offered_engines(dispatcher: bool) -> impl Iterator<Item = (Engine, &'static s
 /// These engines have no sandbox, so there is nothing between asking and
 /// unrestricted.
 fn has_full_auto(engine: Engine) -> bool {
-    !matches!(engine, Engine::Pi | Engine::Omp | Engine::Opencode)
+    !matches!(engine, Engine::Pi | Engine::Omp | Engine::Opencode | Engine::CustomAcp)
 }
 
 #[derive(Clone, Debug)]
@@ -358,6 +358,9 @@ async fn apply_yolo(state_dir: &str, value: Option<&str>, locale: Locale) -> Res
         let refusal = match load_instance_config(state_dir).await.engine {
             Engine::Pi => Some("Pi 不提供带沙箱的 full-auto，权限未更改；请选择普通审批或 unsafe bypass。"),
             Engine::Omp => Some("omp 不提供带沙箱的 full-auto，权限未更改；请选择普通审批或 unsafe bypass。"),
+            Engine::CustomAcp => {
+                Some("自定义 ACP Agent 不提供带沙箱的 full-auto，权限未更改。逐项确认请用 /yolo off；自动同意工具请求请用 /yolo unsafe，这不会提供 OS 沙箱。")
+            }
             Engine::Opencode => Some("OpenCode 不提供带沙箱的 full-auto，权限未更改；请选择普通审批或 unsafe bypass。"),
             _ => None,
         };

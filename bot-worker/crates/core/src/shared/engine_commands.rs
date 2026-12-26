@@ -6,9 +6,11 @@
 use std::cell::Cell;
 use std::rc::Rc;
 
+use tb_cards::turn_termination::{CoreTurnTermination, classify_core_turn_termination};
 use tb_core_api::{Bridge, ConversationScope, TurnInput};
 use tb_delivery::errors::{ErrorPhase, render_core_user_facing_error};
 use tb_delivery::shared::turn_bookkeeping::{CommandSuccess, append_command_success_audit_event_best_effort};
+use tb_engine_api::errors::{CANCELLATION_UNCONFIRMED, STOP_TOO_LATE};
 use tb_engine_api::{ContextUsage, Engine, EngineStreamEvent, EventSink, Locale, event_sink};
 use tb_engine_kit::error_classification::{FailureCategory, classify_failure};
 use tb_js::string::{group_digits, to_fixed, trim};
@@ -17,6 +19,15 @@ use tb_locale::{host_t, is_chinese_locale};
 use tb_protocol::approval_mode::render_antigravity_legacy_command_unavailable;
 
 use super::{CommandMessage, Reply, turn_context};
+
+/// A stop belongs to the run slot, even when the engine could not confirm it.
+/// The caller decides the outcome before sending a receipt or recording success.
+pub(crate) fn is_command_stop(error: &tb_js::JsError, signal: Option<&AbortSignal>) -> bool {
+    signal.is_some_and(AbortSignal::is_aborted)
+        || error.is(CANCELLATION_UNCONFIRMED)
+        || error.is(STOP_TOO_LATE)
+        || classify_core_turn_termination(error, signal) == CoreTurnTermination::Interrupted
+}
 
 fn is_compact_command(text: &str) -> bool {
     re!(r"^\/compact(?:@\w+)?(?:\s|$)", "i").test(trim(text))
@@ -181,6 +192,7 @@ impl LocalEngineCommand {
         .await;
         let text = match compacted {
             Ok(text) => text,
+            Err(error) if is_command_stop(&error, self.abort_signal.as_ref()) => return Err(error),
             Err(error) => {
                 // Do NOT reset the session on a compact failure. Compaction is NOT the
                 // same as a reset: it would have kept the conversation (summarized), while
@@ -238,7 +250,7 @@ impl LocalEngineCommand {
     /// Claude answers a command of its own; its failure reads as after an ordinary message.
     async fn relay(&self, command: &str, text: &str) -> Res<bool> {
         let answer = match self.native(text, None).await {
-            Err(error) if self.abort_signal.as_ref().is_some_and(AbortSignal::is_aborted) => return Err(error),
+            Err(error) if is_command_stop(&error, self.abort_signal.as_ref()) => return Err(error),
             Err(error) => render_core_user_facing_error(&error, ErrorPhase::Engine, self.locale),
             Ok(answer) => answer,
         };

@@ -607,6 +607,49 @@ fn the_output_between_two_splits_is_kept_and_cut_from_the_answer() {
 }
 
 #[test]
+fn retiring_a_create_during_retry_keeps_the_next_segment() {
+    paused(async {
+        let retry = Rc::new(Cell::new(false));
+        let (entered, release) = (Deferred::<()>::new(), Deferred::<()>::new());
+        let (ready, held, retrying) = (entered.clone(), release.clone(), retry.clone());
+        let fake = Fake::answering(move |_, call| {
+            let index = match call {
+                Call::Send { input: SendInput::Card(card), .. } => card.body["appRunSegment"].i64_prop("index"),
+                _ => None,
+            };
+            let wait = match index {
+                Some(1 | 2) if !retrying.get() => return Box::pin(async { Err(tb_js::JsError::new("offline")) }),
+                Some(1) => {
+                    ready.resolve(());
+                    Some(held.promise())
+                }
+                _ => None,
+            };
+            Box::pin(async move {
+                if let Some(wait) = wait {
+                    wait.await?;
+                }
+                Ok(())
+            })
+        });
+        let card = card(&fake).await;
+        for (text, anchor) in [("ZERO", "a"), ("RETAINED", "b"), ("STILL-PENDING", "c")] {
+            say(&card, text).await;
+            card.split_continuation(below(anchor)).await.unwrap();
+        }
+        retry.set(true);
+        let end = async {
+            entered.promise().await.unwrap();
+            card.resolve_final_text("RETAINED and final", Some(AnswerScope::Turn));
+            release.resolve(());
+        };
+        let (result, _) = tokio::join!(card.settle_pending_splits(), end);
+        result.unwrap();
+        assert!(fake.visible().iter().any(|card| body(card).contains("STILL-PENDING")));
+    });
+}
+
+#[test]
 fn a_late_older_segment_does_not_end_the_one_that_is_streaming() {
     paused(async {
         let refuse = Rc::new(Cell::new(true));
