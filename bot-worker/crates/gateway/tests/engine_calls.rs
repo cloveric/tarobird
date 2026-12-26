@@ -483,12 +483,22 @@ fn quotas_are_read_without_the_private_proof() {
 }
 
 #[test]
-fn a_refresh_has_the_shared_time_limit() {
+fn only_antigravity_gets_a_longer_passive_check() {
     run(async {
-        let (quota, reads) = quota(Engine::Antigravity, 2000, |_| reading("one", ready_quota()));
-        quota.call(refresh("one")).await.unwrap();
-        let limits: Vec<_> = reads.borrow().iter().map(|options| (options.refresh, options.timeout_ms)).collect();
-        assert_eq!(limits, [(false, Some(1_500)), (true, Some(15_000))]);
+        tokio::time::pause();
+        for (engine, passive) in [(Engine::Antigravity, 2_000), (Engine::Codex, 1_500), (Engine::Kimi, 1_500)] {
+            let (quota, reads) = quota(engine, 2000, |_| reading("one", ready_quota()));
+            quota.call(refresh("one")).await.unwrap();
+            let reads = reads.borrow().clone();
+            let limits: Vec<_> = reads.iter().map(|options| (options.refresh, options.timeout_ms)).collect();
+            assert_eq!(limits, [(false, Some(passive)), (true, Some(15_000))]);
+            let start = tokio::time::Instant::now();
+            for options in reads {
+                let limit = options.timeout_ms.unwrap() + 500;
+                let _ = options.signal.unwrap().cancelled().await;
+                assert!((limit..limit + 5).contains(&(start.elapsed().as_millis() as u64)));
+            }
+        }
     });
 }
 

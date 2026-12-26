@@ -37,7 +37,7 @@ function fixture() {
 it("keeps internal workers out, uses the owner directory label and only cached reads", async () => {
   const f = fixture(), result = await f.quotas.directory();
   expect(result.scopes).toHaveLength(1); expect(result.scopes[0]?.label).toBe("My Bot");
-  expect(f.call).toHaveBeenCalledExactlyOnceWith("bot", { scopeId: "bot", refresh: false });
+  expect(f.call).toHaveBeenCalledExactlyOnceWith("bot", { scopeId: "bot", refresh: false }, "codex");
 });
 it("drops a reply when the worker was replaced during the read", async () => {
   const f = fixture(), original = f.call.getMockImplementation()!;

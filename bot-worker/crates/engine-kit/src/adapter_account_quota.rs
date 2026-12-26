@@ -159,6 +159,22 @@ fn stat_metadata(file: &str) -> Known<String> {
     Ok(metadata_of(file)?.as_ref().map_or_else(|| "missing".to_owned(), format_stat))
 }
 
+/// Empty files are valid hints. Never open the token or follow a link to it.
+fn linux_unified_marker(engine_home: &str) -> Known<Option<FileTimes>> {
+    let path = HOST.join(&[engine_home, "antigravity-oauth-token-unified-session"]);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        match std::fs::symlink_metadata(path) {
+            Ok(info) if info.is_file() && info.nlink() == 1 => Ok(Some(file_times::of(&info))),
+            Err(error) if error.kind() == ErrorKind::NotFound => Ok(None),
+            _ => Err(Unverifiable),
+        }
+    }
+    #[cfg(not(unix))]
+    existing(FileTimes::lstat(&path))
+}
+
 struct KimiDir {
     meta: String,
     entries: Vec<Value>,
@@ -685,7 +701,11 @@ impl AdapterQuotaCache {
         let settings = stat_metadata(&HOST.join(&[engine_home, "settings.json"]))?;
         // agy also creates empty markers. This identifies the storage scheme;
         // only the CLI can say whether the current session is signed in.
-        let unified = if windows { existing(FileTimes::lstat(&HOST.join(&[&gemini_home, "antigravity-unified-session"])))? } else { None };
+        let unified = match self.options.platform {
+            Platform::Win32 => existing(FileTimes::lstat(&HOST.join(&[&gemini_home, "antigravity-unified-session"])))?,
+            Platform::Linux => linux_unified_marker(engine_home)?,
+            _ => None,
+        };
         if unified.is_some_and(|marker| !marker.is_file) {
             return Err(Unverifiable);
         }

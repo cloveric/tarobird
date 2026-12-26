@@ -61,12 +61,24 @@ login) stays hidden.
 
 ## Read and refresh behavior
 
-Opening the page and refreshing the directory reads worker caches. Windows
-Unified OAuth readings require a current `agy login --status` check before the
-Host returns one from memory. For a fresh reading, the Host checks the CLI
-version and verifies the same OAuth account before and after `agy usage --json`.
-The account status stays inside the Host and the App does not save those readings
-on the device. A per-card refresh is explicit, coalesced and limited to once per minute for the
+Opening the page and refreshing the directory read worker caches. The native
+Rust worker recognizes Antigravity Unified OAuth on Windows and Linux. On Linux
+it checks only the metadata of the regular file
+`~/.gemini/antigravity-cli/antigravity-oauth-token-unified-session`. Even an
+empty marker is a hint. The CLI must still confirm the signed-in account.
+The standalone CLI uses the worker of the Host it contacts. A Host running the
+Node fallback does not support the Linux marker.
+
+For a fresh Unified reading, the worker checks the CLI version and confirms the
+same OAuth account before and after `agy usage --json`. A passive read allows
+two seconds for `agy --version` and `agy login --status` together. On timeout
+the reply has no quota values. The worker keeps a verified, unexpired reading
+in memory for the same scope and returns it only after the same account is
+confirmed again while the reading is still current. Neither the expiry nor the
+refresh cooldown moves. Account details stay on the Host and the App does not
+save Unified readings on the device.
+
+A per-card refresh is explicit, coalesced and limited to once per minute for the
 same identity revision. Expired values
 are marked stale; reaching a reset time does not manufacture a full allowance.
 One shared rule (`quotaReadingExpired`) decides this for the Gateway, CLI output
