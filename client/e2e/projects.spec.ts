@@ -373,6 +373,164 @@ test("a project shows its open pull requests and Issues, and hands them to a con
   } finally { await page.close(); await b.close(); await a.close(); await rm(root, { recursive: true, force: true }); }
 });
 
+test("project conversation menus target the clicked Host and chat without navigating", async ({ page }) => {
+  test.setTimeout(90_000);
+  const root = await mkdtemp(path.join(os.tmpdir(), "project-menus-"));
+  const githubCli = {
+    repositories: async () => ({ login: "octo", repositories: [repository("octo/demo", 0)], truncated: false }),
+    work: async (): Promise<ProjectWork> => ({
+      pulls: [{ number: 21, title: "Sign in", state: "conflict", updatedAt: Date.now() }],
+      issues: [{ number: 7, title: "Docs", updatedAt: Date.now() }],
+    }),
+  };
+  const a = await HubServer.start({ stateDir: path.join(root, "a"), clientDir: path.resolve("dist"), githubCli });
+  const b = await HubServer.start({ stateDir: path.join(root, "b"), origins: [a.url], githubCli });
+  try {
+    const checkout = path.join(root, "checkout");
+    await run("git", ["init", "-q", checkout]);
+    await run("git", ["-C", checkout, "remote", "add", "origin", "https://github.com/octo/demo.git"]);
+    for (const hub of [a, b]) {
+      await hub.store.db.run("INSERT INTO bots(id,name,secret_hash,online,engine) VALUES('writer','Writer','x',1,'codex')");
+      await hub.store.db.run("INSERT INTO conversations(id,type,title,owner_id,created_at,client_action_id,workspace_path) VALUES('same_chat','direct','Review','owner',?,'same',?)", [Date.now(), checkout]);
+      await hub.store.db.run("INSERT INTO conversation_members VALUES('same_chat','user','owner',0),('same_chat','bot','writer',0)");
+    }
+    await b.store.publishBotMessage("writer", { conversationId: "same_chat", blocks: [{ type: "text", text: "https://github.com/octo/demo/pull/21" }], status: "complete" });
+    await b.store.publishBotMessage("writer", { conversationId: "same_chat", blocks: [{ type: "text", text: "Checking" }], status: "streaming" });
+    const other = await a.store.createConversation("owner", ["writer"], "Shared", "other");
+    await a.store.db.run("INSERT INTO users(id,name,role) VALUES('another','Another','member')");
+    await a.store.db.run("UPDATE conversations SET owner_id='another' WHERE id=?", [other.id]);
+    const group = await a.store.createConversation("owner", ["writer"], "Outside", "group", { type: "group" });
+    const topic = await a.store.createConversation("owner", [], "Topic", "topic", { parentId: group.id });
+    await a.store.sendMessage("owner", { conversationId: topic.id, clientMsgId: "issue", text: "https://github.com/octo/demo/issues/7", attachments: [] });
+    await pair(page, a, "Fixture Alpha");
+    await pair(page, b, "Fixture Bravo", true);
+    await rail(page).getByRole("button", { name: "按项目", exact: true }).click();
+    await projectPage(page).getByRole("button", { name: "选择仓库", exact: true }).click();
+    const picker = page.getByRole("dialog", { name: "选择要管理的仓库", exact: true });
+    await picker.locator("[data-repository='octo/demo']").click();
+    await picker.getByRole("button", { name: "添加", exact: true }).click();
+    const alpha = list(page).locator(".project-item").filter({ hasText: "Fixture Alpha" });
+    const bravo = list(page).locator(".project-item").filter({ hasText: "Fixture Bravo" });
+    const detail = projectPage(page).locator(".project-row").filter({ hasText: "Fixture Bravo" });
+    const menu = page.getByRole("menu", { name: "对话操作", exact: true });
+    const shortcut = workspace(page).locator(".desktop-rail-shortcut[data-shortcut-conversation-id='same_chat']");
+    const back = () => list(page).locator(".project-group-name").click();
+    await expect(detail).toContainText("工作中");
+    await expect(projectPage(page).locator(".project-row").filter({ hasText: "Fixture Alpha" })).toContainText("空闲");
+
+    // The project itself and the row's ellipsis keep their own actions.
+    await list(page).locator(".project-group-name").click({ button: "right" });
+    await expect(menu).toHaveCount(0);
+    await projectPage(page).getByRole("button", { name: "项目选项" }).click();
+    await expect(projectPage(page).getByText("管理仓库…")).toBeVisible();
+    await page.keyboard.press("Escape");
+    await detail.locator("..").locator(".project-row-more").click();
+    await expect(projectPage(page).getByText("移出项目")).toBeVisible();
+    await page.keyboard.press("Escape");
+
+    // The same id and title on two Hosts must never fall back to the current selection.
+    await alpha.click();
+    await expect(alpha).toHaveAttribute("aria-current", "page");
+    await bravo.locator(".project-picture .profile-avatar").click({ button: "right" });
+    await expect(menu.getByRole("menuitem")).toHaveText(["固定到侧边栏", "重命名F2"]);
+    await menu.getByText("固定到侧边栏").click();
+    await expect(shortcut).toHaveAttribute("data-shortcut-host-id", (await bravo.locator("..").getAttribute("data-host-id"))!);
+    await expect(alpha).toHaveAttribute("aria-current", "page");
+    await bravo.click({ button: "right" });
+    await menu.getByText("重命名").click();
+    const dialog = page.getByRole("dialog", { name: "重命名对话" });
+    await expect(dialog).toContainText("Fixture Bravo");
+    await dialog.getByRole("textbox").fill("Cancelled");
+    await dialog.getByText("取消").click();
+    await expect(bravo).toContainText("Review");
+    await expect(alpha).toHaveAttribute("aria-current", "page");
+    await back();
+    await detail.locator(".project-picture .profile-avatar").click({ button: "right" });
+    await menu.getByText("重命名").click();
+    await dialog.getByRole("textbox").fill("Revised");
+    await dialog.getByText("保存").click();
+    await expect(dialog).toHaveCount(0);
+    await expect(detail).toContainText("Revised");
+    await expect(shortcut).toHaveAttribute("title", /^Revised/);
+    expect((await a.store.conversations("owner")).find(chat => chat.id === "same_chat")!.title).toBe("Review");
+    expect((await b.store.conversations("owner"))[0]!.title).toBe("Revised");
+    await page.reload();
+    await waitForClientOnline(page);
+    await expect(shortcut).toHaveAttribute("title", /^Revised/);
+    await back();
+    await expect(detail).toContainText("Revised");
+    const owner = projectPage(page).locator('[data-work="octo/demo#21"] .project-work-owner');
+    await projectPage(page).getByRole("button", { name: "让它处理 #21" }).click({ button: "right" });
+    await expect(menu.getByText("取消固定")).toBeVisible();
+    await page.keyboard.press("Escape");
+    await owner.locator(".project-picture .profile-avatar").click({ button: "right" });
+    await menu.getByText("取消固定").click();
+    await expect(shortcut).toHaveCount(0);
+
+    // Work links can refer to a topic whose picture is its parent group.
+    const issue = projectPage(page).locator('[data-work="octo/demo#7"]');
+    await issue.locator(".project-work-owner").click({ button: "right" });
+    await menu.getByText("重命名").click();
+    const topicDialog = page.getByRole("dialog", { name: "重命名话题" });
+    await expect(topicDialog.getByRole("textbox")).toHaveValue("Topic");
+    await topicDialog.getByText("取消").click();
+    await issue.getByRole("button", { name: "指派 #7" }).click();
+    await page.locator(".project-assign [data-item]").filter({ hasText: "Revised" }).click({ button: "right" });
+    await expect(menu).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(issue.getByRole("button", { name: "指派 #7" })).toBeFocused();
+
+    // The right edge of the row leaves less than one menu width.
+    const bounds = (await detail.boundingBox())!;
+    await detail.click({ button: "right", position: { x: bounds.width - 5, y: bounds.height / 2 } });
+    await expect(menu).toBeInViewport({ ratio: 1 });
+    await projectPage(page).getByRole("heading", { name: "demo", exact: true }).click();
+    await expect(menu).toHaveCount(0);
+    await detail.press("Shift+F10");
+    await expect(menu).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(detail).toBeFocused();
+    await detail.press("F2");
+    await expect(dialog).toContainText("Fixture Bravo");
+    await page.keyboard.press("Escape");
+    await expect(dialog).toHaveCount(0);
+
+    // A menu in a native modal must stay interactive and leave checkboxes alone.
+    await projectPage(page).getByRole("button", { name: "新建", exact: true }).click();
+    await projectPage(page).getByText("加入已有的…").click();
+    const add = page.getByRole("dialog", { name: "加入「demo」" });
+    const shared = add.locator("[data-item]").filter({ hasText: "Shared" });
+    await shared.locator(".project-picture .profile-avatar").click({ button: "right" });
+    await expect(menu.getByText("重命名")).toBeDisabled();
+    await page.keyboard.press("Escape");
+    await expect(shared.getByRole("checkbox")).not.toBeChecked();
+    await add.locator("[data-item]").filter({ hasText: "Outside" }).click({ button: "right" });
+    await page.getByRole("menu", { name: "群组操作" }).getByText("重命名群组").click();
+    await expect(dialog.getByRole("textbox")).toHaveValue("Outside");
+    await dialog.getByText("取消").click();
+    await expect(add.getByRole("checkbox", { checked: true })).toHaveCount(0);
+    await page.keyboard.press("Escape");
+    await expect(add).toHaveCount(0);
+    await owner.click();
+    await expect(bravo).toHaveAttribute("aria-current", "page");
+    await expect(workspace(page).getByRole("textbox", { name: "消息", exact: true })).toHaveValue("");
+    await page.reload();
+    await waitForClientOnline(page);
+    await expect(bravo).toContainText("Revised");
+    await expect(shortcut).toHaveCount(0);
+
+    await alpha.click();
+    await bravo.click({ button: "right" });
+    await expect(menu.getByText("重命名")).toBeEnabled();
+    await b.close();
+    await expect(menu.getByText("重命名")).toBeDisabled();
+    await expect(menu.getByText("连接恢复后即可操作")).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(menu).toHaveCount(0);
+    await expect(alpha).toHaveAttribute("aria-current", "page");
+  } finally { await page.close(); await b.close(); await a.close(); await rm(root, { recursive: true, force: true }); }
+});
+
 test.describe("phone projects", () => {
   test.use({ hasTouch: true, viewport: { width: 344, height: 780 } });
 

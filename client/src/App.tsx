@@ -3139,7 +3139,7 @@ export function Workspace({ connection, forget, shell, pane }: WorkspaceProps) {
   const { railCollapsed, railAnim, cancelRailAnim, setRailCollapsed } = useDesktopRail(backRoot, modernDesktop, preferences.desktopRailCollapsed === true,
     collapsed => setPreferences({ ...preferences, desktopRailCollapsed: collapsed }), menu === "workspace" ? closeMenu : undefined);
   const railShortcutDropTarget = useRef<HTMLDivElement>(null);
-  const railShortcutEnabled = modernDesktop && visible && !sidebarEffectivelyCollapsed;
+  const railShortcutEnabled = modernDesktop && visible && (!sidebarEffectivelyCollapsed || !!shell?.projects?.page);
   const shortcutHosts = !railShortcutEnabled ? [] : shell?.desktopShortcutHosts?.({ conversations, activity, pins, globalPins, bots: navigationBots })
     ?? [{ id: "local", name: hostName, connection, conversations, activity, bots: navigationBots, globalPins, open: selectStandaloneChat }];
   const railShortcuts = useDesktopConversationShortcuts(railShortcutEnabled, shortcutHosts);
@@ -3441,7 +3441,7 @@ export function Workspace({ connection, forget, shell, pane }: WorkspaceProps) {
     openPluginContribution={pluginRuntimeAvailable ? openPluginContribution : undefined}
     searchHistory={(text, hostId) => { if (shell && hostId && hostId !== shell.host.id) { shell.mobileSelect(hostId, { kind: "search-history", query: text }); return; } setSearchConversation(undefined); setQuery(text); setSearchBot(""); setSearchFrom(""); setSearchTo(""); setSearchFiles(false); setSidebar(false); setFocusTarget(undefined); historySearch.start(new URLSearchParams({ q: text }).toString(), ""); }}/></Suspense>}
   {usageOverviewOpen && !pane && (!phone || visible) && <Suspense fallback={<div className="usage-overview-loading loading-screen">{t("正在读取用量汇总…")}</div>}><UsageOverviewWorkspace hosts={shell?.usageOverviewHosts ?? standaloneUsageHosts} close={closeUsageOverview} sidebarToggle={!phone && sidebarEffectivelyCollapsed ? sidebarToggleButton : undefined}/></Suspense>}
-  {!usageOverviewOpen && !pane && shell?.projects?.page?.(sidebarEffectivelyCollapsed ? sidebarToggleButton : undefined)}
+  {!usageOverviewOpen && !pane && shell?.projects?.page && <DesktopConversationShortcutsContext.Provider value={railShortcutActions}>{shell.projects.page(sidebarEffectivelyCollapsed ? sidebarToggleButton : undefined)}</DesktopConversationShortcutsContext.Provider>}
   <main ref={attachmentDrop.ref} hidden={mainPageOpen && !phone} data-header-actions={groupedActions && !searching || undefined} className={`conversation-main${attachmentDrop.hover ? " is-file-drop-target" : ""}`} {...attachmentDrop.events}>{searching ? <header className="conversation-header history-search-header">
     {phone ? <button className="icon-button" aria-label={t("打开会话列表")} onClick={exitHistorySearch}><ChevronLeft size={24}/></button> : <>{expandSidebarButton}<Search className="history-search-symbol" size={20} aria-hidden="true"/></>}
     {pane?.headerLeading}<div className="header-title"><h1>{searchConversation ? t("搜索当前对话") : t("搜索历史消息")}</h1><span title={searchScope}>{searchScope}</span></div>{side.shown && sideButton}{duoLandscape && collapseSidebarButton}{pane?.headerTrailing}
