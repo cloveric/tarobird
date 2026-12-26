@@ -232,10 +232,14 @@ export class IslandView {
     const summaries = quotas.map(q => el('span', {}, summary(q, now)));
     const side = item => item.state === 'working' ? elapsed(item.since, Date.now(), t) : this.#status(item);
     const sub = item => (item.state === 'approval' ? item.detail?.split('\n', 1)[0] : undefined) || item.text;
+    // Keep the width stable across ticks, including weekday forecasts. The
+    // list and quota insets together take 14 px on each side of the track.
+    const listWidth = document.documentElement.lang.startsWith('ja') ? 368 : 336;
     const node = el('div', { class: 'v v-list' }, groups.map(group => [group.name && el('div', { class: 'host', 'data-l': true }, group.name), group.rows.map(item => {
       const key = rowKey(item), text = el('span', {}, sub(item)), status = el('span', { class: 'st' }, side(item)); lines.set(key, { text, status });
       return el('button', { type: 'button', class: 'item', 'data-l': true, 'data-act': 'pick', 'data-key': key, 'data-state': tone(item) }, slot(key), el('span', { class: 'mid' }, el('b', {}, item.title), text), status);
-    })]), more > 0 && el('div', { class: 'more', 'data-l': true }, fill(t.more, more)), quotas.length > 0 && el('div', { class: 'quota', 'data-l': true }, this.#tracks(268, quotas, summaries, now)));
+    })]), more > 0 && el('div', { class: 'more', 'data-l': true }, fill(t.more, more)), quotas.length > 0 && el('div', { class: 'quota', 'data-l': true }, this.#tracks(listWidth - 28, quotas, summaries, now)));
+    if (quotas.length) node.style.width = listWidth + 'px';
     const shapeOf = rows => orderRows(rows).map(item => `${rowKey(item)}|${item.state}|${item.title}`).join('\n'), before = shapeOf(this.rows), quota = JSON.stringify([this.quotas, t]), extra = this.more;
     return { node, patchAll: () => {
       const time = Date.now();

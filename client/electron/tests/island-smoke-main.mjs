@@ -118,7 +118,8 @@ async function run() {
   const everyone = Object.values(work); await update(everyone, { quotas }); await film('enter', 900); await visibleView('pill');
   check('visible_with_work', window().isVisible()); check('pill', (await views()) === 'pill' && /工作中\s*4/.test(await text())); await capture('pill');
   check('no_focus_taken', owner.isFocused() === before && !window().isFocused()); notes.dock = app.dock?.isVisible?.();
-  await hover(true); await film('list', 900); await visibleView('list'); check('hover_opens_list', (await views()) === 'list' && (await text()).includes('MacBook Air') && (await text()).includes('12 分钟')); notes.list = await size(); check('list_stays_small', within(notes.list, 296, 300 + (notch ? 45 : 0))); await capture('list');
+  await hover(true); await film('list', 900); await visibleView('list'); check('hover_opens_list', (await views()) === 'list' && (await text()).includes('MacBook Air') && (await text()).includes('12 分钟')); notes.list = await size(); check('list_stays_small', within(notes.list, 336, 300 + (notch ? 45 : 0))); await capture('list');
+  check('quota_labels_fit', await page(`[...document.querySelectorAll('.v-list:not([inert]) .q')].every(row => row.clientWidth >= row.scrollWidth && [...row.children].every(part => part.clientWidth >= part.scrollWidth))`));
   check('quota_countdown', (await text()).includes('2 天后重置 · 剩 51%') && (await text()).includes('约 周六 15:00 用完'));
   await hover(false); await visibleView('pill'); check('leave_folds', (await views()) === 'pill');
   await update([ask(), work.phoenix, work.bunny, work.whale], { quotas }); await film('peek', 700); await visibleView('peek'); check('request_stands_out', (await views()) === 'peek' && (await text()).includes('等你批准')); await capture('peek');
