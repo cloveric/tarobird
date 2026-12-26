@@ -1,0 +1,31 @@
+/* The thing a working Bot holds (AvatarProp.tsx). It hangs on the lower right of
+   the 28px reply avatar, clear of the typing dots below it, and is out of the
+   flow: neither the avatar nor the message changes size. */
+.avatar-prop{position:absolute;right:-6px;bottom:-3px;z-index:1;width:16px;height:16px;pointer-events:none}
+.avatar-prop svg{position:absolute;inset:0;width:100%;height:100%;display:block;overflow:visible}
+.avatar-prop-item{position:absolute;inset:0;animation:avatar-prop-in .34s cubic-bezier(.3,1.7,.55,1) both;transition:transform .18s ease-in,opacity .18s ease-in}
+.avatar-prop[data-leaving]>.avatar-prop-item{animation:none;transform:scale(.3);opacity:0}
+@keyframes avatar-prop-in{from{transform:scale(0) rotate(-30deg)}to{transform:none}}
+
+.avatar-prop .avatar-prop-lens{animation:avatar-prop-look 2.6s ease-in-out infinite}
+@keyframes avatar-prop-look{0%,100%{transform:translate(-1.5px,-1px)}35%{transform:translate(1.5px,-.5px)}70%{transform:translate(0,1.5px) rotate(-8deg)}}
+.avatar-prop .avatar-prop-keys{animation:avatar-prop-blink .72s steps(1,end) infinite}
+.avatar-prop .avatar-prop-keys.is-second{animation-delay:-.36s}
+.avatar-prop .avatar-prop-cursor{animation:avatar-prop-blink 1.1s steps(1,end) infinite}
+@keyframes avatar-prop-blink{0%,100%{opacity:1}50%{opacity:0}}
+.avatar-prop-globe{position:absolute;inset:.5px;border-radius:50%;background:#7cc4ff;box-shadow:0 0 0 1px #fff;overflow:hidden}
+.avatar-prop-globe>svg{inset:0 auto 0 0;width:200%;animation:avatar-prop-spin 4.5s linear infinite}
+@keyframes avatar-prop-spin{to{transform:translateX(-50%)}}
+.avatar-prop .avatar-prop-brush{transform-origin:35% 75%;animation:avatar-prop-paint 1.5s ease-in-out infinite}
+.avatar-prop .avatar-prop-stroke{transform-origin:12% 80%;animation:avatar-prop-stroke 1.5s ease-in-out infinite}
+@keyframes avatar-prop-paint{0%,100%{transform:translateX(-3px) rotate(-14deg)}50%{transform:translateX(1px) rotate(4deg)}}
+@keyframes avatar-prop-stroke{0%,100%{transform:scaleX(.25)}50%,70%{transform:none}}
+
+/* Out of view or in the background nothing runs (agent-avatar-visibility.ts). */
+.avatar-prop[data-agent-offscreen] *,:root[data-agent-avatar-page-hidden] .avatar-prop *{animation-play-state:paused!important}
+@media(prefers-reduced-motion:reduce){.avatar-prop *{animation:none!important;transition:none!important}}
+
+/* The CLI palette's 20px picture is not a positioning box; its dots and gutter
+   start below it, so a smaller prop keeps to the picture's own corner. */
+:root[data-palette=cli] .message.bot .avatar-prop{top:9px;left:11px;right:auto;bottom:auto;width:12px;height:12px}
+@media(max-width:760px){:root[data-palette=cli] .message.bot .avatar-prop{top:21px}}

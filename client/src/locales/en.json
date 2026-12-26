@@ -2831,7 +2831,7 @@
   "特色主题": "Distinctive styles",
   "终端 CLI 固定使用深色；其他风格支持浅色、深色和跟随系统。": "Terminal CLI always uses dark mode. Other styles support light, dark, and system settings.",
   "动态头像": "Animated avatars",
-  "让列表头像随 Bot 状态变化。关闭后头像静止，状态提示仍保留，仅影响此设备。": "Animate list avatars with Bot activity. Turn off to keep avatars still; status badges remain. Applies to this device only.",
+  "让头像随 Bot 的状态动起来。关闭后头像静止，状态提示仍保留，仅影响此设备。": "Animate avatars with Bot activity. Turn off to keep avatars still; status badges remain. Applies to this device only.",
   "显示模型图标": "Show model icons",
   "当前配置模型：{0}": "Configured model: {0}",
   "引擎默认品牌：{0}，具体模型未指定": "Engine default brand: {0}; model not specified",
