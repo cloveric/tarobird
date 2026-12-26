@@ -75,15 +75,17 @@ impl OpenCodeAcpAdapter {
         {
             worker.context_usage.set(Some((used as u64, size as u64)));
         }
-        let amount = update.prop("cost").and_then(|cost| cost.prop("amount")).filter(|amount| amount.is_number()).cloned();
+        let cost = update.prop("cost").filter(|cost| cost.str_prop("currency") == Some("USD"));
+        let amount = cost.and_then(|cost| cost.prop("amount")).filter(|v| v.as_f64().is_some_and(|n| n.is_finite() && n >= 0.0)).cloned();
         let (Some(turn), Some(session_id), Some(amount)) = (turn, worker.session(), amount) else { return };
         // The amount is what the whole session has cost, in every process it ever had.
         // What work between two turns has cost comes with the next turn.
-        let (usage, worker, turn) = (self.0.session_usage.clone(), worker.clone(), turn.clone());
-        turn.clone().events.then(async move {
-            if turn.cost_taken.get() {
-                return;
-            }
+        if turn.done.get() || turn.cost_taken.get() {
+            return;
+        }
+        let (usage, worker, owner) = (self.0.session_usage.clone(), worker.clone(), turn.clone());
+        let previous = turn.last_cost_update.borrow_mut().take();
+        let update = tb_js::Promise::start(async move {
             let result = RecordResult {
                 session_id: &session_id,
                 workspace: None,
@@ -96,9 +98,16 @@ impl OpenCodeAcpAdapter {
                 worker.fresh_cost_ledger.set(false);
             }
             if let Some(cost) = recorded.cost_usd {
-                turn.cost_usd.set(Some(turn.cost_usd.get().unwrap_or(0.0) + cost));
+                owner.cost_usd.set(Some(owner.cost_usd.get().unwrap_or(0.0) + cost));
             }
+            // Every update entered the baseline store immediately, with its
+            // own I/O deadline. The final receipt waits only for this turn.
+            if let Some(previous) = previous {
+                previous.await?;
+            }
+            Ok(())
         });
+        *turn.last_cost_update.borrow_mut() = Some(update);
     }
 
     fn receive_commands(&self, update: &Value) {

@@ -284,6 +284,7 @@ pub struct Turn {
     pub cost_usd: Cell<Option<f64>>,
     /// Its answer names the cost: what comes later is counted with the next turn.
     pub cost_taken: Cell<bool>,
+    pub last_cost_update: RefCell<Option<Promise<()>>>,
     /// The owner has declined an action.
     pub declined: Cell<bool>,
     pub tool_seen: Cell<bool>,
@@ -318,6 +319,7 @@ impl Turn {
             usage: RefCell::default(),
             cost_usd: Cell::new(None),
             cost_taken: Cell::new(false),
+            last_cost_update: RefCell::default(),
             declined: Cell::new(false),
             tool_seen: Cell::new(false),
             last_parent_message_id: RefCell::default(),

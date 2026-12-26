@@ -446,3 +446,22 @@ fn a_title_still_starting_when_the_adapter_ends_leaves_no_process() {
         assert!(opening.await.is_err());
     });
 }
+
+#[test]
+fn retains_a_billed_message_before_a_failed_prompt_acknowledgement() {
+    run(async {
+        let f = fixture(bare().on_command(|command, pi| {
+            if command["type"] != "prompt" {
+                return false;
+            }
+            pi.send(json!({ "type": "message_end", "message": { "role": "assistant", "content": [], "usage": { "input": 12, "output": 3, "cost": { "total": 0.5 } } } }));
+            pi.fail(command, "failed to acknowledge");
+            true
+        }));
+        let title = f.open().await;
+        let error = refused(title.ask("text", never()).await);
+        let usage = failed_turn_usage(&error).unwrap();
+        assert_eq!((usage.input_tokens, usage.output_tokens, usage.cost_usd), (12, 3, Some(0.5)));
+        title.dispose().await.unwrap();
+    });
+}

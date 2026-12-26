@@ -34,13 +34,28 @@ fn turn(approval_mode: ApprovalMode, on_engine_event: Option<EventSink>, on_appr
         locale: None,
         declined: Cell::new(false),
         tools: RefCell::default(),
-        cost_before: None,
+        cost_before: Cell::default(),
+        latest_cost: Cell::default(),
     })
 }
 
 async fn refused(adapter: &CustomAcpAdapter, session_id: &str, input: UserMessageInput, words: &str) {
     let error = adapter.send_user_message(session_id, input).await.unwrap_err();
     assert!(error.message().contains(words), "{}", error.message());
+}
+
+#[test]
+fn retains_the_cost_of_an_exited_process_without_reopening_prior_spend() {
+    let dir = TempDir::new("custom-cost");
+    let adapter = CustomAcpAdapter::new(agent("cost", "Cost", &[]), options(&dir));
+    let pending = turn(ApprovalMode::Normal, None, None);
+    pending.cost_before.set(Some(1.0));
+    adapter.0.active_turns.borrow_mut().insert("native".to_owned(), pending.clone());
+    for amount in [1.5, 1.25] {
+        adapter.handle_update(&json!({ "sessionId": "native", "update": { "sessionUpdate": "usage_update", "cost": { "amount": amount, "currency": "USD" } } }));
+    }
+    adapter.reset_process();
+    assert_eq!(CustomAcpAdapter::turn_usage(&pending, None).unwrap().cost_usd, Some(0.5));
 }
 
 #[test]

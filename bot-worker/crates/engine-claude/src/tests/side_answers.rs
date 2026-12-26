@@ -132,7 +132,7 @@ fn init() -> Value {
 }
 
 fn success(result: &str) -> Value {
-    json!({ "type": "result", "subtype": "success", "is_error": false, "result": result, "usage": { "input_tokens": 5, "output_tokens": 7 }, "total_cost_usd": 0.01 })
+    json!({ "type": "result", "subtype": "success", "is_error": false, "result": result, "usage": { "input_tokens": 5, "output_tokens": 7, "cache_read_input_tokens": 3, "cache_creation_input_tokens": 8 }, "total_cost_usd": 0.01 })
 }
 
 #[test]
@@ -148,10 +148,28 @@ fn an_isolated_answer_runs_with_everything_switched_off() {
         let thought = json!({ "type": "assistant", "message": { "content": [{ "type": "thinking" }, { "type": "text", "text": "好" }] } });
         run.print(&[init(), thought, success("好")]).await;
         run.fake.exit(Some(0), None);
-        let usage = AdapterUsage { input_tokens: 5, output_tokens: 7, cached_tokens: Some(0), cost_usd: Some(0.01), ..AdapterUsage::default() };
+        let usage = AdapterUsage { input_tokens: 5, output_tokens: 7, cached_tokens: Some(11), cost_usd: Some(0.01), ..AdapterUsage::default() };
         assert_eq!(run.answer.await.unwrap(), IsolatedAnswerResult { text: "好".to_owned(), usage: Some(usage) });
         // Its empty working folder is gone afterwards.
         assert!(std::fs::metadata(&cwd).is_err());
+    });
+}
+
+#[test]
+fn a_failed_isolated_answer_keeps_its_charge_even_without_valid_token_counts() {
+    super::run_in_real_time(async {
+        for usage in [
+            Value::Null,
+            json!({ "input_tokens": 0.5, "output_tokens": 1_u64 << 53, "cache_read_input_tokens": (1_u64 << 53) - 1, "cache_creation_input_tokens": 1 }),
+        ] {
+            let run = hello();
+            run.ready().await;
+            run.print(&[init(), json!({ "type": "result", "subtype": "error", "is_error": true, "total_cost_usd": 0.25, "usage": usage })]).await;
+            run.fake.exit(Some(1), None);
+            let error = run.answer.await.unwrap_err();
+            let measured = tb_engine_api::errors::failed_turn_usage(&error).unwrap();
+            assert_eq!(measured, AdapterUsage { cached_tokens: Some(0), cost_usd: Some(0.25), ..AdapterUsage::default() });
+        }
     });
 }
 

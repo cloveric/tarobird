@@ -60,6 +60,7 @@ type ActiveTurn = {
   abortSignal?: AbortSignal;
   /** The session's cost before this turn; unknown for a session that this process did not start. */
   costBefore?: number;
+  latestCost?: number;
   locale?: Locale;
   /** The owner has declined an action. */
   declined?: boolean;
@@ -402,7 +403,15 @@ export class CustomAcpAdapter implements CodexAdapter {
     const kind = typeof update.sessionUpdate === "string" ? update.sessionUpdate : "";
     if (kind === "usage_update") {
       const cost = update.cost as { amount?: unknown; currency?: unknown } | undefined;
-      if (typeof cost?.amount === "number" && Number.isFinite(cost.amount) && cost.amount >= 0 && cost.currency === "USD") this.sessionCosts.set(sessionId, cost.amount);
+      if (typeof cost?.amount === "number" && Number.isFinite(cost.amount) && cost.amount >= 0 && cost.currency === "USD") {
+        const high = Math.max(this.sessionCosts.get(sessionId) ?? 0, cost.amount);
+        this.sessionCosts.set(sessionId, high);
+        const turn = this.activeTurns.get(sessionId);
+        if (turn) {
+          turn.costBefore ??= high;
+          turn.latestCost = high;
+        }
+      }
       return;
     }
     const turn = this.activeTurns.get(sessionId);
@@ -639,7 +648,7 @@ export class CustomAcpAdapter implements CodexAdapter {
 
   /** What the agent reported for this turn. Its provider is unknown, so a missing amount is never estimated. */
   private turnUsage(turn: ActiveTurn, response?: Record<string, unknown>): AdapterUsage | undefined {
-    const usage = readAcpUsage(response?.usage)?.usage, cost = this.sessionCosts.get(turn.acpSessionId);
+    const usage = readAcpUsage(response?.usage)?.usage, cost = turn.latestCost;
     // The reported cost is that of the whole session.
     const costUsd = cost !== undefined && turn.costBefore !== undefined && cost > turn.costBefore ? cost - turn.costBefore : undefined;
     return costUsd === undefined ? usage : { inputTokens: 0, outputTokens: 0, ...usage, costUsd };

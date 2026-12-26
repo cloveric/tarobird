@@ -3235,6 +3235,35 @@ describe("CodexAppServerAdapter", () => {
     });
   });
 
+  it("keeps each pending turn's usage and the original error on process failure", async () => {
+    const { spawnFn } = createSpawnHarness();
+    const adapter = new CodexAppServerAdapter("codex", process.cwd(), spawnFn);
+    const internals = adapter as unknown as {
+      request(method: string, params: { threadId: string }): Promise<unknown>;
+      startTurn(thread: string, text: string, onProgress?: undefined, onEvent?: undefined, mode?: string): Promise<unknown>;
+      pendingTurns: Map<string, { usage?: { inputTokens: number; outputTokens: number } }>;
+      failAllPending(error: Error): void;
+    };
+    vi.spyOn(internals, "request").mockImplementation(async (_, params) => ({ turn: { id: `turn-${params.threadId}` } }));
+    const turns = ["one", "two", "three"].map(id =>
+      internals.startTurn(id, "test", undefined, undefined, "normal").then(() => { throw Error("unexpected success"); }, (error: Error) => error));
+    internals.pendingTurns.get("one")!.usage = { inputTokens: 12, outputTokens: 1 };
+    internals.pendingTurns.get("two")!.usage = { inputTokens: 33, outputTokens: 1 };
+    const cause = new Error("pipe closed");
+    const original = Object.assign(new TypeError("fixture exit", { cause }), { code: "EPIPE" });
+    internals.failAllPending(original);
+    const results = await Promise.all(turns);
+    expect(results.map(error => failedTurnUsage(error)?.inputTokens)).toEqual([12, 33, undefined]);
+    for (const error of results) {
+      expect(error).toBeInstanceOf(TypeError);
+      expect(error).toMatchObject({ message: original.message, code: "EPIPE" });
+      expect(error.cause).toBe(cause);
+      expect(error.stack).toBe(original.stack);
+    }
+    expect(failedTurnUsage(original)).toBeUndefined();
+    await adapter.destroy();
+  });
+
   it.each(["terminal", "readback", "foreign"] as const)("keeps only the failed Codex turn's native usage in the %s case", async mode => {
     const f = await foregroundFixture();
     const stateDir = await mkdtemp(path.join(os.tmpdir(), "codex-failed-usage-"));

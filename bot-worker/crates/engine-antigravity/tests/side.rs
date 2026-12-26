@@ -81,7 +81,7 @@ impl SideNative for Native {
         match method {
             "session/resume" => {
                 self.emit(CHILD, "replay");
-                Ok(json!({ "sessionId": self.scenario.resume }))
+                Ok(json!({ "sessionId": self.scenario.resume, "configOptions": [{ "id": "model", "currentValue": "gemini-4-neon", "options": [] }] }))
             }
             "session/set_mode" => {
                 assert_eq!(params["modeId"], "plan");
@@ -122,8 +122,9 @@ impl SideHost for Host {
         Box::pin(async move { same })
     }
 
-    fn usage(&self, _result: &Value) -> Option<AdapterUsage> {
-        None
+    fn usage(&self, _result: &Value, config_options: Option<&Value>) -> Option<AdapterUsage> {
+        assert_eq!(config_options.unwrap()[0]["currentValue"], "gemini-4-neon");
+        Some(AdapterUsage { input_tokens: 12, output_tokens: 1, ..Default::default() })
     }
 
     fn clean(&self, args: &[&str]) -> Promise<String> {
@@ -164,6 +165,7 @@ fn resumes_just_the_fork_on_every_question_and_cleans_once() {
         let side = open(&scenario, None).await.unwrap();
         for _ in 0..2 {
             let answer = ask(&side).await.unwrap();
+            assert_eq!(answer.usage.unwrap().input_tokens, 12);
             assert_eq!((answer.text.as_str(), answer.session_id.as_deref()), ("onetwo", Some(CHILD)));
         }
         let prompt = || ("prompt".to_owned(), CHILD.to_owned());

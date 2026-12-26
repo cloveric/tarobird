@@ -135,6 +135,18 @@ export interface AdapterUsage {
   costUsd?: number;
 }
 
+/** A process exit can reject several turns; each gets its own error properties. */
+export function copyEngineError(error: Error): Error {
+  // DOMException reads its name, message and code from internal slots.
+  const copy = error instanceof DOMException ? new DOMException(error.message, error.name) : new Error(error.message);
+  Object.setPrototypeOf(copy, Object.getPrototypeOf(error));
+  const properties = Object.getOwnPropertyDescriptors(error);
+  // V8 computes its stack from the receiver's internal frames.
+  if (properties.stack?.get) properties.stack = { value: error.stack, writable: true, configurable: true, enumerable: properties.stack.enumerable };
+  Object.defineProperties(copy, properties);
+  return copy;
+}
+
 const FAILED_TURN_USAGE = Symbol.for("tarobird.failedTurnUsage");
 /**
  * Attach what the engine already reported for model calls of a turn that then
@@ -145,8 +157,13 @@ export function withFailedTurnUsage<T>(error: T, usage: AdapterUsage | undefined
   // All zero is a request that was refused or aborted before anything was billed (Pi zeroes a provider error's
   // usage): it is not a metered request and is not counted as one.
   const billed = usage && (usage.inputTokens > 0 || usage.outputTokens > 0 || (usage.cachedTokens ?? 0) > 0 || (usage.costUsd ?? 0) > 0);
-  if (billed && error && typeof error === "object") Object.defineProperty(error, FAILED_TURN_USAGE, { value: { ...usage }, enumerable: false, configurable: true });
-  return error;
+  if (!billed || !error || typeof error !== "object") return error;
+  // The same AbortSignal or process failure can reach several independent turns.
+  // Never write a receipt onto the shared reason, even on the first rejection.
+  const own = error instanceof Error || error instanceof DOMException
+    ? copyEngineError(error)
+    : Object.create(Object.getPrototypeOf(error), Object.getOwnPropertyDescriptors(error));
+  return Object.defineProperty(own, FAILED_TURN_USAGE, { value: { ...usage }, enumerable: false, configurable: true });
 }
 /** The usage attached by `withFailedTurnUsage`, also when a wrapper keeps the engine error as its cause. */
 export function failedTurnUsage(error: unknown): AdapterUsage | undefined {

@@ -530,8 +530,10 @@ impl SideHost for HistorySideHost {
         Box::pin(async move { same_history_workspace(&cwd, &workspace).await })
     }
 
-    fn usage(&self, result: &Value) -> Option<AdapterUsage> {
-        usage_from_prompt(result, None)
+    fn usage(&self, result: &Value, config_options: Option<&Value>) -> Option<AdapterUsage> {
+        let options = super::parse::read_select_options(config_options);
+        let model = super::parse::find_option(&options, "model").and_then(|option| option.current_value.as_deref());
+        usage_from_prompt(result, model)
     }
 
     fn clean(&self, args: &[&str]) -> Promise<String> {

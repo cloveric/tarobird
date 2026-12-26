@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { CoreSideSessions, SideSessionError } from "../src/core/side-sessions.js";
-import type { EngineSideSession } from "../src/codex/adapter.js";
+import { withFailedTurnUsage, type EngineSideSession } from "../src/codex/adapter.js";
 import { SIDE_ANSWER_LIMIT, SIDE_LEASE_MS, type SideView } from "../src/client-protocol/side.js";
 
 const scope = { userId: "owner", deviceId: "desktop", conversationId: "main" };
@@ -65,6 +65,17 @@ describe("temporary side lifecycle", () => {
     expect(() => f.manager.open(scope, "open", capability)).toThrow("expired");
     expect((await f.finished(await f.start("new"))).exchanges).toEqual([]);
   });
+  it("records a failed side answer's measured usage once", async () => {
+    const usage = { inputTokens: 5, outputTokens: 3, estimatedCostUsd: 0.001 };
+    const f = fixture(async () => { throw withFailedTurnUsage(new Error("provider failed"), usage); });
+    const id = await f.start();
+    f.manager.ask(scope, id, "one", "question");
+    f.manager.ask(scope, id, "one", "question");
+    expect((await f.finished(id)).exchanges[0]?.status).toBe("error");
+    expect(f.record).toHaveBeenCalledTimes(1);
+    expect(f.record).toHaveBeenCalledWith(scope, usage, "error");
+  });
+
   it("keeps device and conversation ownership independent even for the same user", async () => {
     const f = fixture(), id = await f.start();
     for (const other of [{ ...scope, deviceId: "phone" }, { ...scope, userId: "guest" }, { ...scope, conversationId: "other" }]) {

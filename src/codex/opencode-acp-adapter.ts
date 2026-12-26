@@ -59,7 +59,7 @@ import {
   EngineTurnCancelledError,
   ExtraWorkspacesUnsupportedError,
   lastErrorLine,
-  withFailedTurnUsage,
+  failedTurnUsage, withFailedTurnUsage,
   type AdapterUsage,
   type CodexAdapter,
   type CodexAdapterResponse,
@@ -261,6 +261,7 @@ type Turn = {
   costUsd: number | undefined;
   /** Its answer names the cost: what comes later is counted with the next turn. */
   costTaken?: boolean;
+  lastCostUpdate?: Promise<void>;
   /** The owner has declined an action. */
   declined?: boolean;
   toolSeen: boolean;
@@ -2290,7 +2291,17 @@ export class OpenCodeAcpAdapter implements CodexAdapter {
       }
     }
     worker.lastActivityAt = Date.now();
-    if (outcome instanceof Error) turn.reject(outcome);
+    const deliver = () => {
+      if (outcome instanceof Error) {
+        const usage = this.mergeTurnUsage(turn, failedTurnUsage(outcome) ?? turn.usage);
+        turn.reject(withFailedTurnUsage(outcome, usage));
+      } else {
+        const usage = this.mergeTurnUsage(turn, outcome.usage);
+        turn.resolve(usage ? { ...outcome, usage } : outcome);
+      }
+    };
+    if (turn.lastCostUpdate) void turn.lastCostUpdate.then(deliver, deliver);
+    else if (outcome instanceof Error) turn.reject(outcome);
     else turn.resolve(outcome);
   }
 
@@ -3209,17 +3220,18 @@ export class OpenCodeAcpAdapter implements CodexAdapter {
       worker.contextUsage = { used, size };
     }
     const cost = asRecord(update.cost);
-    const amount = typeof cost?.amount === "number" && Number.isFinite(cost.amount) ? cost.amount : undefined;
+    const amount = cost?.currency === "USD" && typeof cost.amount === "number" && Number.isFinite(cost.amount) && cost.amount >= 0 ? cost.amount : undefined;
     const sessionId = worker.sessionId;
-    if (!turn || !sessionId || amount === undefined) return;
+    if (!turn || turn.done || turn.costTaken || !sessionId || amount === undefined) return;
     // The amount is what the whole session has cost, in every process it ever had.
     // What work between two turns has cost comes with the next turn.
-    turn.eventChain = turn.eventChain.then(async () => {
-      if (turn.costTaken) return;
-      const recorded = await this.sessionUsage.recordResult({ sessionId, totalCostUsd: amount, freshLedger: worker.freshCostLedger });
+    // Accept the measurement before an exit can seal the turn. An unrelated
+    // progress callback may stay pending even after the child has gone.
+    const costUpdate = this.sessionUsage.recordResult({ sessionId, totalCostUsd: amount, freshLedger: worker.freshCostLedger }).then(recorded => {
       if (recorded.baselineSaved) worker.freshCostLedger = false;
       if (recorded.costUsd !== undefined) turn.costUsd = (turn.costUsd ?? 0) + recorded.costUsd;
     });
+    turn.lastCostUpdate = turn.lastCostUpdate ? Promise.all([turn.lastCostUpdate, costUpdate]).then(() => {}) : costUpdate;
   }
 
   private handleToolUpdate(worker: Worker, turn: Turn, update: Record<string, unknown>): void {

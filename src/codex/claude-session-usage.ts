@@ -26,13 +26,6 @@ export interface ClaudeResultCost {
   baselineSaved: boolean;
 }
 
-function bounded<T>(operation: Promise<T>, timeoutMs: number): Promise<T> {
-  return new Promise((resolve, reject) => {
-    const timer = setTimeout(() => reject(new Error("Session usage I/O timed out")), timeoutMs);
-    operation.then(value => { clearTimeout(timer); resolve(value); }, error => { clearTimeout(timer); reject(error); });
-  });
-}
-
 /** Pure accounting step. The stored total only rises: a lower total is a late
  * frame or a ledger reset, so it is unknown and cannot reopen an already counted
  * interval. A session without a baseline is unknown unless the CLI created it in
@@ -64,9 +57,9 @@ function applyResult(state: State, key: string, total: number, resultId: string 
  * With a file, every result is a mutex-guarded transaction that re-reads the
  * baselines and durably writes the new one before its cost is released, so
  * concurrent adapters or processes on the same ledger cannot lose each other's
- * baselines, and a crash can only drop a cost, never count it twice. A failed or
- * slow write releases no cost and leaves the old baseline, which charges that
- * interval once with the next recorded result.
+ * baselines. Queueing and reads can time out. Once a write starts we wait for
+ * its result: returning unknown while it succeeds would lose that interval.
+ * A crash between baseline persistence and recording the cost can still lose it.
  */
 export class ClaudeSessionUsage {
   private memory = emptyState();
@@ -112,22 +105,35 @@ export class ClaudeSessionUsage {
       return { costUsd: outcome.costUsd, baselineSaved: true };
     }
     let abandoned = false;
+    let writing = false;
     const transaction = this.queue.then(() => withFileMutex(this.file!, async (): Promise<ClaudeResultCost> => {
       if (abandoned) return { costUsd: undefined, baselineSaved: false };
       const outcome = applyResult(await this.readDurable(), key, total, resultId, input.freshLedger);
       // A caller that already gave up must not move the baseline past a cost it never released.
       if (abandoned) return { costUsd: undefined, baselineSaved: false };
-      if (outcome.next) await this.store!.write(outcome.next);
+      if (outcome.next) {
+        writing = true;
+        await this.store!.write(outcome.next);
+      }
       return { costUsd: outcome.costUsd, baselineSaved: true };
     }, { waitTimeoutMs: this.ioTimeoutMs }));
     // Keep one transaction at a time even after a caller times out.
     this.queue = transaction.catch(() => undefined);
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const deadline = new Promise<never>((_, reject) => {
+      timer = setTimeout(() => {
+        if (writing) return;
+        abandoned = true;
+        reject(new Error("Session usage I/O timed out"));
+      }, this.ioTimeoutMs);
+    });
     try {
-      return await bounded(transaction, this.ioTimeoutMs);
+      return await Promise.race([transaction, deadline]);
     } catch {
-      abandoned = true;
       this.warn("Session usage baselines could not be saved; affected costs are reported as unknown.");
       return { costUsd: undefined, baselineSaved: false };
+    } finally {
+      clearTimeout(timer);
     }
   }
 

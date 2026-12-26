@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use tb_config::instance_config::{ReadOptions, read_validated_config_file, resolve_engine_override, unsupported_engine_effort_error};
 use tb_config::opencode_model_discovery::to_opencode_effort;
-use tb_engine_api::errors::{Incomplete, incomplete, steering_rejected, turn_cancelled, with_failed_turn_usage};
+use tb_engine_api::errors::{Incomplete, failed_turn_usage, incomplete, steering_rejected, turn_cancelled, with_failed_turn_usage};
 use tb_engine_api::{
     AdapterResponse, AdapterUsage, Engine, EngineOverride, EngineStreamEvent, SteerInput, SteeringApplication, TextEvent, UserMessageInput, is_aborted,
 };
@@ -127,7 +127,27 @@ impl Worker {
             }
         }
         self.touch();
-        turn.response.settle(outcome);
+        // Seal and clean up immediately. Only the result waits for already
+        // accepted cost updates, independently of any blocked event observer.
+        let Some(update) = turn.last_cost_update.borrow_mut().take() else {
+            turn.response.settle(outcome);
+            return;
+        };
+        let turn = turn.clone();
+        spawn(async move {
+            let _ = update.await;
+            let result = match outcome {
+                Ok(mut answer) => {
+                    answer.usage = Self::merge_turn_usage(&turn, answer.usage);
+                    Ok(answer)
+                }
+                Err(error) => {
+                    let known = failed_turn_usage(&error).or_else(|| turn.usage.borrow().clone());
+                    Err(with_failed_turn_usage(error, Self::merge_turn_usage(&turn, known).as_ref()))
+                }
+            };
+            turn.response.settle(result);
+        });
     }
 
     fn fail_turn(self: &Rc<Self>, turn: &Rc<Turn>, error: JsError, usage: Option<&AdapterUsage>) {

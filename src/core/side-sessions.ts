@@ -1,6 +1,6 @@
 import { SIDE_TOOL_INSTRUCTIONS } from "../codex/side-instructions.js";
 import { createHash, randomUUID } from "node:crypto";
-import { KimiPromptBusyError, KimiPromptFailureError, KimiTurnFailedError } from "../codex/adapter.js";
+import { failedTurnUsage, KimiPromptBusyError, KimiPromptFailureError, KimiTurnFailedError } from "../codex/adapter.js";
 import type { AdapterUsage, AppPlatformTools, EngineSideAttachment, EngineSideSession, EngineStreamEvent, SideCapability } from "../codex/adapter.js";
 import type { SideDelivery } from "../client-protocol/side.js";
 import { SIDE_ANSWER_LIMIT, SIDE_ATTACHMENT_FILE_BYTES, SIDE_ATTACHMENT_IMAGE_BYTES, SIDE_ATTACHMENT_TOTAL_BYTES, SIDE_HISTORY_LIMIT, SIDE_LEASE_MS, sideErrorSchema, type SideAttachmentRef, type SideCapabilityView, type SideErrorCode, type SideReply, type SideScope, type SideView } from "../client-protocol/side.js";
@@ -193,6 +193,7 @@ export class CoreSideSessions {
       if (!slot.closed && !controller.signal.aborted) { setText(result.text); exchange.status = "complete"; }
       else exchange.status = "stopped";
     } catch (error) {
+      usage = failedTurnUsage(error);
       const code = controller.signal.aborted || slot.closed ? "cancelled" : sideErrorCode(error);
       exchange.status = code === "cancelled" ? "stopped" : "error"; exchange.error = code;
     } finally {

@@ -56,17 +56,20 @@ type IsolatedChild = {
 type Frame = {
   type?: unknown; subtype?: unknown; tools?: unknown; mcp_servers?: unknown; is_error?: unknown; result?: unknown; errors?: unknown;
   message?: { content?: unknown }; total_cost_usd?: unknown;
-  usage?: { input_tokens?: unknown; output_tokens?: unknown; cache_read_input_tokens?: unknown };
+  usage?: { input_tokens?: unknown; output_tokens?: unknown; cache_read_input_tokens?: unknown; cache_creation_input_tokens?: unknown };
 };
 
-const count = (value: unknown) => typeof value === "number" && Number.isFinite(value) && value > 0 ? value : 0;
+const count = (value: unknown) => typeof value === "number" && Number.isSafeInteger(value) && value > 0 ? value : 0;
 function frameUsage(frame: Frame): AdapterUsage | undefined {
-  if (!frame.usage || typeof frame.usage !== "object") return undefined;
+  const costUsd = typeof frame.total_cost_usd === "number" && Number.isFinite(frame.total_cost_usd) && frame.total_cost_usd >= 0 ? frame.total_cost_usd : undefined;
+  const usage = frame.usage && typeof frame.usage === "object" ? frame.usage : undefined;
+  if (!usage && costUsd === undefined) return undefined;
+  // A single isolated result can report its charge without a token breakdown.
   return {
-    inputTokens: count(frame.usage.input_tokens),
-    outputTokens: count(frame.usage.output_tokens),
-    cachedTokens: count(frame.usage.cache_read_input_tokens),
-    ...(typeof frame.total_cost_usd === "number" && Number.isFinite(frame.total_cost_usd) ? { costUsd: frame.total_cost_usd } : {}),
+    inputTokens: count(usage?.input_tokens),
+    outputTokens: count(usage?.output_tokens),
+    cachedTokens: count(count(usage?.cache_read_input_tokens) + count(usage?.cache_creation_input_tokens)),
+    ...(costUsd !== undefined ? { costUsd } : {}),
   };
 }
 const isEmptyList = (value: unknown) => Array.isArray(value) && value.length === 0;

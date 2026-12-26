@@ -36,7 +36,7 @@ pub trait SideHost {
     /// Runs `run` on a connection of its own and settles once that is closed.
     fn connect(&self, signal: AbortSignal, run: SideRun, update: Option<SideUpdate>) -> Promise<()>;
     fn same_workspace(&self, cwd: &str) -> LocalFuture<'static, bool>;
-    fn usage(&self, result: &Value) -> Option<AdapterUsage>;
+    fn usage(&self, result: &Value, config_options: Option<&Value>) -> Option<AdapterUsage>;
     fn clean(&self, args: &[&str]) -> Promise<String>;
 }
 
@@ -193,6 +193,7 @@ pub struct AgySide {
 struct Question {
     text: RefCell<String>,
     answering: Cell<bool>,
+    config_options: RefCell<Option<Value>>,
 }
 
 impl AgySide {
@@ -208,15 +209,21 @@ impl AgySide {
             return Promise::rejected(JsError::new(reason));
         }
         let signal = AbortSignal::any([self.lifetime.signal(), input.abort_signal.clone()]);
-        let question = Rc::new(Question { text: RefCell::default(), answering: Cell::new(false) });
+        let question = Rc::new(Question { text: RefCell::default(), answering: Cell::new(false), config_options: RefCell::default() });
         let reply: Rc<RefCell<Option<AdapterResponse>>> = Rc::default();
         let update: SideUpdate = {
             let (question, id, signal, on_engine_event) = (question.clone(), self.id.clone(), signal.clone(), input.on_engine_event.clone());
             Rc::new(move |notification| {
                 let update = notification.prop("update");
+                if notification.str_prop("sessionId") != Some(id.as_str()) || signal.is_aborted() {
+                    return;
+                }
+                if let Some(config) = update.filter(|u| u.str_prop("sessionUpdate") == Some("config_option_update")) {
+                    *question.config_options.borrow_mut() = if question.answering.get() { None } else { config.prop("configOptions").cloned() };
+                }
                 let content = update.filter(|update| update.str_prop("sessionUpdate") == Some("agent_message_chunk")).and_then(|update| update.prop("content"));
                 let Some(content) = content.filter(|content| content.str_prop("type") == Some("text")) else { return };
-                if notification.str_prop("sessionId") != Some(id.as_str()) || !question.answering.get() || signal.is_aborted() {
+                if !question.answering.get() {
                     return;
                 }
                 let said = content.str_prop("text").unwrap_or_default().to_owned();
@@ -237,6 +244,7 @@ impl AgySide {
                         bail!("invalid side id");
                     }
                     native.opened(&id);
+                    *question.config_options.borrow_mut() = loaded.prop("configOptions").cloned();
                     native.call("session/set_mode", json!({ "sessionId": id, "modeId": "plan" }), false).await?;
                     signal.throw_if_aborted()?;
                     let cancel = {
@@ -256,15 +264,17 @@ impl AgySide {
                     let params = json!({ "sessionId": id, "prompt": [{ "type": "text", "text": prompt }] });
                     let answered = native.call("session/prompt", params, true).await;
                     question.answering.set(false);
-                    let result = answered.and_then(|result| signal.throw_if_aborted().map(|()| result));
                     drop(cancel);
-                    let result = result?;
+                    let result = answered?;
+                    let usage = options.host.usage(&result, question.config_options.borrow().as_ref());
+                    let with_usage = |error| tb_engine_api::errors::with_failed_turn_usage(error, usage.as_ref());
+                    signal.throw_if_aborted().map_err(with_usage)?;
                     let text = question.text.take();
                     if result.str_prop("stopReason") != Some("end_turn") || trim(&text).is_empty() {
-                        bail!("Antigravity side answer incomplete");
+                        return Err(with_usage(JsError::new("Antigravity side answer incomplete")));
                     }
                     *reply.borrow_mut() =
-                        Some(AdapterResponse { text, session_id: Some(id), usage: options.host.usage(&result), ..AdapterResponse::default() });
+                        Some(AdapterResponse { text, session_id: Some(id), usage, ..AdapterResponse::default() });
                     Ok(())
                 })
             })

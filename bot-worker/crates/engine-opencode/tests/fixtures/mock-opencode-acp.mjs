@@ -798,9 +798,15 @@ rl.on("line", async (line) => {
         const report = (amount) => send({
           jsonrpc: "2.0",
           method: "session/update",
-          params: { sessionId: s.sessionId, update: { sessionUpdate: "usage_update", used: 100, size: 200000, cost: { amount: Number(amount), currency: "USD" } } },
+          params: { sessionId: s.sessionId, update: { sessionUpdate: "usage_update", used: 100, size: 200000, cost: { amount: Number(amount), currency: text.includes("[EUR]") ? "EUR" : "USD" } } },
         });
+        if (text.includes("[EXIT]")) {
+          send({ jsonrpc: "2.0", method: "session/update", params: { sessionId: s.sessionId, update: {
+            sessionUpdate: "agent_message_chunk", content: { type: "text", text: "partial" },
+          } } });
+        }
         report(cost[1]);
+        if (text.includes("[EXIT]")) { process.stdout.write("", () => process.exit(1)); return; }
         send({ jsonrpc: "2.0", id, result: { stopReason: "end_turn", usage: { inputTokens: 10, outputTokens: 1 } } });
         if (cost[3]) setTimeout(report, 50, cost[3]);
         return;

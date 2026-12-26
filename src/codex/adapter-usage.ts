@@ -28,7 +28,9 @@ export function addUsage(first: AdapterUsage | undefined, second: AdapterUsage |
 export function readAcpUsage(value: unknown): { usage: AdapterUsage; cacheWrites?: number; exact: boolean } | undefined {
   if (!value || typeof value !== "object") return undefined;
   const raw = value as Record<string, unknown>;
-  const known = (key: string) => typeof raw[key] === "number" && Number.isFinite(raw[key]) && (raw[key] as number) >= 0;
+  const keys = ["inputTokens", "outputTokens", "cachedReadTokens", "cachedWriteTokens", "thoughtTokens", "totalTokens"];
+  if (keys.some(key => typeof raw[key] === "number" && (!Number.isSafeInteger(raw[key]) || (raw[key] as number) < 0))) return undefined;
+  const known = (key: string) => typeof raw[key] === "number";
   const number = (key: string) => known(key) ? raw[key] as number : 0;
   const input = number("inputTokens"), output = number("outputTokens"), thoughts = number("thoughtTokens"), total = number("totalTokens");
   const cached = number("cachedReadTokens") + number("cachedWriteTokens");
@@ -39,6 +41,7 @@ export function readAcpUsage(value: unknown): { usage: AdapterUsage; cacheWrites
     outputTokens: separateThoughts ? output + thoughts : output,
     ...(known("cachedReadTokens") || known("cachedWriteTokens") ? { cachedTokens: cached } : {}),
   };
+  if (!Number.isSafeInteger(tokens(usage))) return undefined;
   return {
     usage, ...(known("cachedWriteTokens") ? { cacheWrites: number("cachedWriteTokens") } : {}),
     exact: known("inputTokens") && known("outputTokens") && (total ? total === tokens(usage) : !cached && !thoughts),

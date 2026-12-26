@@ -1,6 +1,7 @@
 import { randomBytes } from "node:crypto";
 import { setTimeout as sleep } from "node:timers/promises";
 
+import { antigravityUsage } from "./usage-pricing.js";
 import { antigravityPreset } from "../client-protocol/antigravity-presets.js";
 import { withFailedTurnUsage, type AdapterUsage } from "./adapter.js";
 import type { SpawnAgyAcp } from "./antigravity-acp-adapter.js";
@@ -68,6 +69,10 @@ function parse(text: string): Fields | undefined {
  * when agy lists one. A model agy does not list is not replaced by another.
  */
 export function antigravityTitleModel(catalog: unknown, model?: string, effort?: string): string | undefined {
+  return selectTitleModel(catalog, model, effort)?.native;
+}
+
+function selectTitleModel(catalog: unknown, model?: string, effort?: string): { id: string; native: string } | undefined {
   const list = fields(fields(catalog)?.models), fallback = fields(catalog)?.defaultAgentModelId;
   const chosen = model ?? (typeof fallback === "string" ? fallback : undefined);
   if (!list || !chosen) return undefined;
@@ -75,17 +80,25 @@ export function antigravityTitleModel(catalog: unknown, model?: string, effort?:
   const family = antigravityPreset(chosen)?.family ?? (Object.hasOwn(list, chosen) ? undefined : chosen);
   for (const id of [...(family ? [`${family}-low`] : []), chosen, ...(effort ? [`${chosen}-${effort}`] : [])]) {
     const name = Object.hasOwn(list, id) ? fields(list[id])?.model : undefined;
-    if (typeof name === "string" && name) return name;
+    if (typeof name === "string" && name) return { id, native: name };
   }
   return undefined;
 }
 
 /** Counts arrive as strings. `inputTokens` leaves out what came from the cache; `outputTokens` includes thinking. */
-function readUsage(value: unknown): AdapterUsage | undefined {
+function readUsage(value: unknown, model: string): AdapterUsage | undefined {
   const usage = fields(value);
   if (!usage) return undefined;
-  const count = (key: string) => { const number = Number(usage[key] ?? 0); return Number.isFinite(number) && number > 0 ? number : 0; };
-  return { inputTokens: count("inputTokens"), outputTokens: count("outputTokens"), cachedTokens: count("cacheReadTokens") };
+  const count = (key: string) => {
+    const raw = usage[key];
+    const n = typeof raw === "number" || (typeof raw === "string" && /^\d+$/.test(raw)) ? Number(raw) : NaN;
+    return Number.isSafeInteger(n) && n >= 0 ? n : undefined;
+  };
+  const input = count("inputTokens"), output = count("outputTokens"), read = count("cacheReadTokens"), writes = count("cacheWriteTokens");
+  const counts = { inputTokens: input ?? 0, outputTokens: output ?? 0, cachedTokens: (read ?? 0) + (writes ?? 0) };
+  if (input === undefined || output === undefined || (usage.cacheReadTokens !== undefined && read === undefined)
+    || (usage.cacheWriteTokens !== undefined && writes === undefined)) return counts;
+  return antigravityUsage(counts, model, { cacheWrites: writes });
 }
 
 /** Starts the process and reads its model list. Nothing of the conversation is written to it before `ask`. */
@@ -112,7 +125,7 @@ export async function openAntigravityTitle(options: AntigravityTitleOptions): Pr
     headers: { "connect-protocol-version": "1", "x-antigravity-csrf-token": token },
   });
 
-  let port: number, model: string;
+  let port: number, model: { id: string; native: string };
   try {
     const starting = AbortSignal.any([closed.signal, AbortSignal.timeout(STARTUP_TIMEOUT_MS), ...(options.signal ? [options.signal] : [])]);
     // The replies are not needed, but an unread pipe would block agy.
@@ -137,7 +150,7 @@ export async function openAntigravityTitle(options: AntigravityTitleOptions): Pr
       catalog = reply.status === 200 ? parse(reply.text)?.response : undefined;
       if (!catalog) await sleep(CATALOG_RETRY_MS, undefined, { signal: starting });
     }
-    const chosen = antigravityTitleModel(catalog, options.model, options.effort);
+    const chosen = selectTitleModel(catalog, options.model, options.effort);
     if (!chosen) throw new AntigravityTitleError("failed");
     model = chosen;
   } catch (error) {
@@ -153,11 +166,11 @@ export async function openAntigravityTitle(options: AntigravityTitleOptions): Pr
       let usage: AdapterUsage | undefined;
       try {
         const reply = await call(port, "GetModelResponse", {
-          model, systemPrompt: SYSTEM, messages: [{ role: "GET_MODEL_RESPONSE_MESSAGE_ROLE_USER", text }],
+          model: model.native, systemPrompt: SYSTEM, messages: [{ role: "GET_MODEL_RESPONSE_MESSAGE_ROLE_USER", text }],
         }, AbortSignal.any([signal, closed.signal]));
         if (reply.status === 404) throw new AntigravityTitleError("unsupported");
         const body = parse(reply.text);
-        usage = readUsage(body?.usage);
+        usage = readUsage(body?.usage, model.id);
         if (reply.status !== 200 || typeof body?.response !== "string" ||
             (Array.isArray(body.toolCalls) && body.toolCalls.length)) throw new AntigravityTitleError("failed");
         return { text: body.response, ...(usage ? { usage } : {}) };

@@ -4,7 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { ISOLATED_PAYLOAD_BYTES } from "../src/client-protocol/isolated-answer.js";
-import type { IsolatedAnswerInput, IsolatedAnswerResult } from "../src/codex/adapter.js";
+import { failedTurnUsage, type IsolatedAnswerInput, type IsolatedAnswerResult } from "../src/codex/adapter.js";
 import { claudeIsolatedAnswerArgs, isolatedChildEnv, isolatedPrompt, runClaudeIsolatedAnswer } from "../src/codex/claude-isolated-answer.js";
 import { ClaudeStreamAdapter } from "../src/codex/claude-stream-adapter.js";
 import { gatewayIsolatedAnswers, ISOLATED_CHAT_INSTRUCTIONS, parseIsolatedResult } from "../src/gateway/isolated-answer.js";
@@ -18,7 +18,7 @@ class FakeChild extends EventEmitter {
   json(...frames: object[]) { for (const frame of frames) this.stdout.emit("data", `${JSON.stringify(frame)}\n`); }
 }
 const init = { type: "system", subtype: "init", tools: [], mcp_servers: [] };
-const success = (result: string) => ({ type: "result", subtype: "success", is_error: false, result, usage: { input_tokens: 5, output_tokens: 7 }, total_cost_usd: 0.01 });
+const success = (result: string) => ({ type: "result", subtype: "success", is_error: false, result, usage: { input_tokens: 5, output_tokens: 7, cache_read_input_tokens: 3, cache_creation_input_tokens: 8 }, total_cost_usd: 0.01 });
 
 function start(options: { signal?: AbortSignal; timeoutMs?: number; input?: unknown } = {}) {
   const child = new FakeChild(), spawned: Array<{ args: string[]; cwd: string; env: NodeJS.ProcessEnv }> = [];
@@ -42,9 +42,20 @@ describe("a Claude answer without tools, files or context", () => {
     expect(await stat(cwd)).toBeTruthy();
     run.child.json(init, { type: "assistant", message: { content: [{ type: "thinking" }, { type: "text", text: "好" }] } }, success("好"));
     run.child.emit("close", 0);
-    await expect(run.answer).resolves.toEqual({ text: "好", usage: { inputTokens: 5, outputTokens: 7, cachedTokens: 0, costUsd: 0.01 } });
+    await expect(run.answer).resolves.toEqual({ text: "好", usage: { inputTokens: 5, outputTokens: 7, cachedTokens: 11, costUsd: 0.01 } });
     // Its empty working folder is gone afterwards.
     await expect(stat(cwd)).rejects.toThrow();
+  });
+
+  it("keeps a reported cost on failure without trusting missing or invalid token counters", async () => {
+    for (const usage of [undefined, { input_tokens: 0.5, output_tokens: 2 ** 53, cache_read_input_tokens: Number.MAX_SAFE_INTEGER, cache_creation_input_tokens: 1 }]) {
+      const run = start();
+      await run.ready();
+      run.child.json(init, { type: "result", subtype: "error", is_error: true, total_cost_usd: 0.25, usage });
+      run.child.emit("close", 1);
+      const error = await run.answer.catch(error => error);
+      expect(failedTurnUsage(error)).toEqual({ inputTokens: 0, outputTokens: 0, cachedTokens: 0, costUsd: 0.25 });
+    }
   });
 
   it("leaves the CLI no @file or /command to expand", async () => {

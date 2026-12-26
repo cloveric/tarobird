@@ -98,6 +98,15 @@ impl<T: 'static> JsonStore<T> {
     where
         T: Serialize,
     {
+        self.write_if(value, || Ok(()))
+    }
+
+    /// A caller may still withdraw while the temporary file is being written.
+    /// Check immediately before submitting the atomic replacement.
+    pub(crate) fn write_if(&self, value: &T, before_rename: impl FnOnce() -> Res + 'static) -> Promise<()>
+    where
+        T: Serialize,
+    {
         // Attach the current schema version on write so future loads can detect
         // incompatibility without every caller remembering to add it.
         let versioned = match serde_json::to_value(value) {
@@ -107,7 +116,7 @@ impl<T: 'static> JsonStore<T> {
         };
         let text = tb_js::json::stringify_pretty(&versioned);
         let path = self.0.file_path.clone();
-        Promise::start(async move { replace(&path, text).await })
+        Promise::start(async move { replace(&path, text, before_rename).await })
     }
 
     /// Moves an unreadable file aside. `None` when there is no file.
@@ -148,13 +157,14 @@ pub(crate) fn validated<T: DeserializeOwned>(schema: fn() -> Schema, message: &'
     move |value| schema().ok(&value).and_then(typed).ok_or_else(|| JsError::new(message))
 }
 
-async fn replace(path: &str, text: String) -> Res {
+async fn replace(path: &str, text: String, before_rename: impl FnOnce() -> Res) -> Res {
     let directory = tb_js::path::dirname(path);
     ensure_state_directory(&directory).await?;
     let temporary = join(&directory, &format!("{}.{}.tmp", tb_js::path::basename(path), tb_js::hash::uuid()));
     let written = async {
         files::write(&temporary, text, STATE_FILE_MODE, Flag::Replace).await?;
         files::sync_file(&temporary).await?;
+        before_rename()?;
         files::rename(&temporary, path).await
     };
     if let Err(error) = written.await {

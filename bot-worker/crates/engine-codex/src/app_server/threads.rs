@@ -88,8 +88,23 @@ impl CodexAppServerAdapter {
         pending
     }
 
+    /// Ephemeral threads can run a different model and tier from the foreground.
+    pub(super) fn side_pricing(result: &Value) -> CodexPricing {
+        let tier = match result.prop("serviceTier") {
+            Some(Value::Null) => Some(SpeedTier::Default),
+            other => normalize_codex_service_tier(other),
+        };
+        match (trimmed(result, "model"), trimmed(result, "modelProvider"), tier) {
+            (Some(model), Some(provider), Some(tier)) => CodexPricing { model: Some(model), provider: Some(provider), tier: Some(tier.as_str().to_owned()) },
+            _ => CodexPricing::default(),
+        }
+    }
+
     /// What the tokens of a turn that starts now are priced by.
     pub(super) fn turn_pricing(&self, thread_id: &str, model: Option<&str>) -> CodexPricing {
+        if let Some(side) = self.side_threads.borrow().get(thread_id) {
+            return side.pricing.clone();
+        }
         let current = self.current_model_settings.borrow();
         let of_thread = |models: &RefCell<HashMap<String, String>>| models.borrow().get(thread_id).cloned();
         let tier = self.thread_observed_speed.borrow().get(thread_id).map(|speed| speed.service_tier).or(current.service_tier);

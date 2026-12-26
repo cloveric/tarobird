@@ -841,6 +841,7 @@ impl Turn {
         let (slot, host) = (&self.slot, &self.sessions.0.host);
         let (invoked, usage) = (Cell::new(false), RefCell::new(None));
         if let Err(error) = self.answer(&invoked, &usage).await {
+            usage.replace(tb_engine_api::errors::failed_turn_usage(&error));
             let stopped = self.controller.signal().is_aborted() || slot.closed.get();
             let code = if stopped { "cancelled".to_owned() } else { side_error_code(&error) };
             let mut exchange = self.exchange.borrow_mut();
