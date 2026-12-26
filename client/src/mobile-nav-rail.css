@@ -56,14 +56,14 @@
     border-radius: 8px;
     background: url("./brand/apple-touch-icon.png") center / cover;
   }
-  .mobile-home .mh-rail-group { display: grid; flex: none; gap: 6px; }
-  .mobile-home .mh-rail-group + .mh-rail-group { margin-top: 9px; padding-top: 9px; }
+  .mobile-home .mh-rail-group { display: grid; flex: none; gap: 6px; --divider-space: 9px; }
+  .mobile-home .mh-rail-group + .mh-rail-group { margin-top: var(--divider-space); padding-top: var(--divider-space); }
   .mobile-home .mh-rail-group + .mh-rail-group::before {
     content: "";
     position: absolute;
     width: 22px;
     height: 1px;
-    margin: -9px 0 0 calc(var(--mh-rail-item) / 2 - 11px);
+    margin: calc(-1 * var(--divider-space)) 0 0 calc(var(--mh-rail-item) / 2 - 11px);
     background: var(--border-strong, var(--border));
     opacity: .8;
   }
@@ -176,6 +176,14 @@
   .mobile-home[data-rail=open] .mh-bot-copy { flex-direction: column; align-items: flex-start; gap: 0; }
   .mobile-home[data-rail=open] .mh-bot-copy > .host-source-badge { max-width: 100%; margin-left: 0; }
   .mobile-home .mh-bot-head .mh-bot-settings { display: grid; place-items: center; margin-left: 0; }
+}
+
+@media (max-width: 760px) and (orientation: portrait) {
+  /* Keep the full button height and the space for pinned avatars. */
+  .mobile-home .mh-rail-group { gap: 0; --divider-space: 3px; }
+  /* Leave room for touch hit testing between the handle and the page buttons. */
+  .mobile-home[data-rail=open] .mh-rail-toggle { left: calc(var(--app-safe-left) + (var(--mh-rail-width) + var(--mh-rail-item)) / 2 + 3px); }
+  .mobile-home[data-rail=open] .mh-rail-toggle::before { left: 0; right: -4px; }
 }
 
 /* Beside the rail the filters still share one row on a narrow phone. */

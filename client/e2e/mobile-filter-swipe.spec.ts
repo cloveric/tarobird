@@ -192,6 +192,12 @@ test('swiping through All, Unread, Pending, Working and Groups keeps chip and li
     await expect(pager(page)).toHaveAttribute('data-filter', 'all');
     await expect(mobileHome(page).locator('.mh-row')).toHaveCount(4);
 
+    // Compare layout sizes, independent of the avatar's animated rotation.
+    const avatarSize = (title: string) => mobileHome(page).locator('.mh-row').filter({ hasText: title })
+      .locator('.mh-avatar > .profile-avatar').evaluate((el: HTMLElement) => [el.offsetWidth, el.offsetHeight]);
+    const unreadSize = await avatarSize('未读提醒对话');
+    const pendingSize = await avatarSize('待审批工单');
+
     // 1. From All, outward right swipe stays on All (never wraps around).
     await cdpSwipe(cdp, page, { x: 110, y: 320 }, { x: 260, y: 322 });
     await expect(pager(page)).toHaveAttribute('data-swipe-phase', 'idle');
@@ -245,6 +251,8 @@ test('swiping through All, Unread, Pending, Working and Groups keeps chip and li
     await expect(mobileHome(page).locator('.mh-row')).toHaveCount(1);
     await expect(mobileHome(page).locator('.mh-row')).toContainText('未读提醒对话');
 
+    expect(await avatarSize('未读提醒对话')).toEqual(unreadSize);
+
     // 3. From Unread, swipe left -> Pending (attention) slides in from right.
     let midDragUnreadToPending: { tx: number; currentX: number; adjacentX: number; adjacentFilter: string | null } | undefined;
     await cdpSwipe(cdp, page, { x: 290, y: 360 }, { x: 110, y: 362 }, {
@@ -271,11 +279,15 @@ test('swiping through All, Unread, Pending, Working and Groups keeps chip and li
     await expect(activeFilterChip(page)).toContainText('待处理');
     await expect(mobileHome(page).locator('.mh-row')).toContainText('待审批工单');
 
+    expect(await avatarSize('待审批工单')).toEqual(pendingSize);
+
     // 4. From Pending, swipe left to Working (the last filter; 群组 is no longer a separate filter).
     await cdpSwipe(cdp, page, { x: 290, y: 360 }, { x: 110, y: 360 });
     await expect(pager(page)).toHaveAttribute('data-swipe-phase', 'idle');
     await expect(activeFilterChip(page)).toHaveText('工作中1');
     await expect(mobileHome(page).locator('.mh-row')).toContainText('待审批工单');
+
+    expect(await avatarSize('待审批工单')).toEqual(pendingSize);
 
     // 5. At Working (right boundary), outward left swipe stays on Working.
     await cdpSwipe(cdp, page, { x: 290, y: 360 }, { x: 100, y: 360 });

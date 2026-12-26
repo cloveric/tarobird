@@ -74,8 +74,23 @@ test('the phone rail names pages by icon, keeps the Host choice as the title and
     expect(Math.abs(bird.centre - await centre(hosts))).toBeLessThanOrEqual(2);
     expect(await centre(mobileNavItem(page, 'chats'))).toBeGreaterThan(780 / 2);
     expect(await centre(mobileNavItem(page, 'me'))).toBeGreaterThan(780 - 60);
+    const spacing = async () => [
+      await centre(mobileNavItem(page, 'byBot')) - await centre(mobileNavItem(page, 'chats')),
+      await centre(mobileNavItem(page, 'overview')) - await centre(mobileNavItem(page, 'recent')),
+    ];
+    // Centre the collapse handle alongside the first row and tap inside its right edge.
+    for (const width of [320, 360, 390]) {
+      await page.setViewportSize({ width, height: 620 });
+      expect(await spacing()).toEqual([44, 50]);
+      const row = (await mobileNavItem(page, 'chats').boundingBox())!;
+      const y = await centre(home.locator('.mh-rail-toggle'));
+      expect(Math.abs(row.y + row.height / 2 - y)).toBeLessThan(10);
+      await page.touchscreen.tap(row.x + row.width - 2, y);
+      await expect(home).toHaveAttribute('data-rail', 'open');
+    }
     // A short screen scrolls the rail instead of squeezing or hiding a page.
     await page.setViewportSize({ width: 344, height: 340 });
+    expect(await spacing()).toEqual([50, 62]);
     await mobileNavItem(page, 'me').scrollIntoViewIfNeeded();
     await expect(mobileNavItem(page, 'me')).toBeInViewport({ ratio: 1 });
     expect((await mobileNavItem(page, 'me').boundingBox())!.height).toBe(44);
