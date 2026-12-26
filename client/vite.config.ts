@@ -1,3 +1,4 @@
+import { uploadHashModule } from "./upload-hash-build.js";
 import { designAssets } from "./design-assets.js";
 import { defineConfig } from "vite";
 import react from "@vitejs/plugin-react";
@@ -9,7 +10,7 @@ import { excalidrawAssets } from "./excalidraw-assets.js";
 import { vditorAssets } from "./vditor-assets.js";
 import { uiCatalogAssets } from "./ui-catalog-assets.js";
 
-export default defineConfig({ plugins: [react(), uiCatalogAssets(), designAssets(), pdfAssets(), excalidrawAssets(), vditorAssets(), widgetRuntime(), {
+export default defineConfig({ define: { __TAROBIRD_UPLOAD_WASM__: JSON.stringify(uploadHashModule()) }, plugins: [react(), uiCatalogAssets(), designAssets(), pdfAssets(), excalidrawAssets(), vditorAssets(), widgetRuntime(), {
   name: "tarocub-offline-shell",
   // Vite removes CSS-only JavaScript chunks after normal user plugins. Capture
   // the final output, or one missing file makes Cache.addAll reject installation.

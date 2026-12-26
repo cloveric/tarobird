@@ -6153,7 +6153,7 @@ export class HubServer {
         "Content-Security-Policy": "default-src 'none'; script-src 'unsafe-inline' 'unsafe-eval'; worker-src 'none'; style-src 'unsafe-inline' data:; img-src data: blob:; media-src data:; font-src data:; connect-src 'none'; child-src about:; frame-src about:; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'self'; sandbox allow-scripts" });
       res.end(await readFile(file)); return;
     }
-    if (/^assets\/canvas-node\.worker-[A-Za-z0-9_-]+\.js$/.test(relative)) {
+    if (/^assets\/(?:canvas-node|upload-hash)\.worker-[A-Za-z0-9_-]+\.js$/.test(relative)) {
       res.writeHead(200, { "Content-Type": mime, "X-Content-Type-Options": "nosniff",
         "Content-Security-Policy": "default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; connect-src 'none'; worker-src 'none'" });
       res.end(await readFile(file)); return;

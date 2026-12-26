@@ -245,3 +245,19 @@ test('html preview sandbox stays off the App origin, offline and confined on the
   assert.equal(blocked(guest.url, guest, guest), true);
   assert.equal(blocked('tarobot://app/html-preview-sandbox.html', relay, app), true);
 });
+
+test('only hashed upload worker assets can compile the bundled module, with no network', async t => {
+  const { dist } = await fixture(t);
+  const handler = assetHandler(dist, async () => new Response('worker'));
+  for (const name of ['upload-hash.worker-Ab_12.js', 'upload-hash.worker.js']) {
+    await writeFile(path.join(dist, name), 'worker');
+    const response = await handler({ method: 'GET', url: 'tarobot://app/' + name });
+    const policy = response.headers.get('Content-Security-Policy');
+    if (name === 'upload-hash.worker.js') assert.equal(policy, APP_CSP);
+    else {
+      assert.match(policy, /'wasm-unsafe-eval'/);
+      assert.match(policy, /connect-src 'none'/);
+      assert.match(policy, /worker-src 'none'/);
+    }
+  }
+});

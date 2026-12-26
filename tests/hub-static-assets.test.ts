@@ -38,6 +38,7 @@ it('negotiates and reuses gzip for public built scripts without changing decoded
     ['plugin-sandbox.html', 'sandbox allow-scripts allow-forms', "form-action 'none'", "script-src 'unsafe-inline' 'wasm-unsafe-eval'", "worker-src 'none'"],
     ['html-preview-sandbox.html', 'sandbox allow-scripts', "connect-src 'none'", "object-src 'none'", "form-action 'none'", "worker-src 'none'"],
     ['widget-sandbox.html', 'sandbox allow-scripts', 'media-src https:'],
+    ['assets/upload-hash.worker-fixture.js', "script-src 'self' 'wasm-unsafe-eval'", "connect-src 'none'", "worker-src 'none'"],
     ['assets/canvas-node.worker-fixture.js', "connect-src 'none'", "worker-src 'none'"],
   ] as const;
   for (const [file] of restrictedAssets) await writeFile(path.join(clientDir, file), old);

@@ -55,7 +55,7 @@ export function assetHandler(root, fetchFile, { widget = false } = {}) {
       const base = path.basename(file);
       headers.set('Content-Security-Policy', widget
         ? (base === 'design-loader.html' ? "frame-ancestors tarobot://app" : base === 'plugin-sandbox.html' ? PLUGIN_CSP : base === 'html-preview-sandbox.html' ? HTML_PREVIEW_CSP : WIDGET_CSP)
-        : /^canvas-node\.worker-[A-Za-z0-9_-]+\.js$/.test(base) ? "default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; connect-src 'none'; worker-src 'none'" : APP_CSP);
+        : /^(?:canvas-node|upload-hash)\.worker-[A-Za-z0-9_-]+\.js$/.test(base) ? "default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; connect-src 'none'; worker-src 'none'" : APP_CSP);
       if (widget && (base === 'plugin-sandbox.html' || base === 'html-preview-sandbox.html')) headers.set('X-DNS-Prefetch-Control', 'off');
       headers.set('X-Content-Type-Options', 'nosniff');
       headers.set('Referrer-Policy', 'no-referrer');
