@@ -6,7 +6,7 @@ use std::collections::VecDeque;
 use tb_engine_api::{EngineAdapter, OpenTitleInput, SideMessage, event_sink};
 use tb_engine_kit::child::fake::FakeChild;
 use tb_engine_kit::loopback_json::fake::{Answer, Asked, LoopbackServer};
-use tb_js::AbortController;
+use tb_js::{AbortController, re};
 
 use super::*;
 use crate::opencode_acp_adapter::{OpenCodeAcpAdapter, OpenCodeAcpAdapterOptions};
