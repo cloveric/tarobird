@@ -143,20 +143,17 @@ impl OmpRpcAdapter {
         }
         turn.clear_timers();
         turn.abort_scope.abort();
-        loop {
-            let next = worker.pending_ui.borrow_mut().shift_remove_index(0);
-            let Some((id, dialog)) = next else { break };
-            dialog.abort();
-            worker.client.send_extension_ui_response(&obj! { "type": "extension_ui_response", "id": id, "cancelled": true });
-        }
         self.drop_pending_steers(turn, "stopped", None);
-        let (client, aborted) = (worker.client.clone(), worker.client.abort_and_restore_queue());
+        let (owner, target, aborted) = (turn.clone(), worker.clone(), worker.client.abort_and_restore_queue());
         tb_js::spawn(async move {
             if let Err(error) = aborted.await
                 && error.is(OMP_RPC_COMMAND_ERROR)
-                && client.alive()
+                && !owner.settled.get()
+                && !owner.finalizing.get()
+                && target.active_turn().is_some_and(|turn| Rc::ptr_eq(&turn, &owner))
+                && target.client.alive()
             {
-                let _ = client.abort().await;
+                let _ = target.client.abort().await;
             }
         });
         let (adapter, stopping, active) = (self.clone(), worker.clone(), turn.clone());
@@ -203,9 +200,17 @@ impl OmpRpcAdapter {
         .into_iter()
         .find_map(|(command, pattern)| Some((command, trim(pattern.exec(&authored)?.at(1)).to_owned())));
 
+        let compact = slash_command.filter(|(name, _)| name.eq_ignore_ascii_case("compact"));
+        // Do not retire the process for a different set of folders mid-change.
+        self.assert_goal_allows_message(&session_id, compact.is_some())?;
         let workspace = input.workspace_override.as_deref();
         let worker = if native_speed.is_some() {
-            self.ensure_worker_for_existing_session(&session_id, workspace, signal).await?
+            let worker = self.ensure_worker_for_existing_session(&session_id, workspace, signal).await?;
+            if let Some(worker) = &worker {
+                worker.message_turns.set(worker.message_turns.get() + 1);
+                held.0 = Some(worker.clone());
+            }
+            worker
         } else {
             let worker =
                 self.get_or_start_worker(&session_id, workspace, signal, input.conversation_key.as_deref(), Some(&input.extra_workspaces), None).await?;
@@ -218,9 +223,7 @@ impl OmpRpcAdapter {
         let Some(worker) = worker else { return say(host_t!(input.locale, "请先在当前对话发送一条消息，再使用 OMP Fast Mode。")) };
         self.assert_open(&worker)?;
         let assert_free = || {
-            if worker.goal_watcher.borrow().as_ref().is_some_and(|watcher| watcher.settled.get()) {
-                return Err(JsError::new(OMP_GOAL_BLOCKED));
-            }
+            self.assert_goal_allows_message(&session_id, compact.is_some())?;
             if worker.active_turn.borrow().is_some() { Err(JsError::new(OMP_TURN_IN_FLIGHT)) } else { Ok(()) }
         };
         assert_free()?;
@@ -233,7 +236,8 @@ impl OmpRpcAdapter {
         self.apply_gate(&worker, runtime.gate, host_tools.unwrap_or_default()).await?;
         self.assert_usable(&worker, signal)?;
 
-        if let Some((_, arguments)) = slash_command.filter(|(name, _)| name.to_lowercase() == "compact") {
+        if let Some((_, arguments)) = compact {
+            assert_free()?;
             let instructions = Some(arguments).filter(|text| !text.is_empty()).map(str::to_owned);
             return self.run_compact_turn(&worker, session_id, input, instructions).await;
         }

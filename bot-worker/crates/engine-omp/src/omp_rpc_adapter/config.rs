@@ -93,12 +93,13 @@ impl OmpRpcAdapter {
                 "omp tool approval is unavailable for this session (the TaroBird approval bridge did not connect), so the turn was not started. Start a new conversation or restart the Bot to connect it again. Native access (bypass) also starts the turn, but then omp runs tools without asking.",
             ));
         }
+        // A late bridge starts gated. Only an acknowledged policy belongs in the cache.
+        let Some(bridge) = bridge else { return Ok(()) };
         if worker.gate.get() == Some(gate) && worker.bridge_host_tools.borrow().as_ref() == Some(&host_tool_names) {
             return Ok(());
         }
-        if let Some(bridge) = bridge {
-            bridge.set_policy(gate, Some(host_tool_names.clone())).await?;
-        }
+        worker.gate.set(None);
+        bridge.set_policy(gate, Some(host_tool_names.clone())).await?;
         self.assert_open(worker)?;
         worker.gate.set(Some(gate));
         *worker.bridge_host_tools.borrow_mut() = Some(host_tool_names);

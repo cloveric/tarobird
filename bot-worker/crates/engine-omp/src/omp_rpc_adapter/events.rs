@@ -174,7 +174,7 @@ impl OmpRpcAdapter {
             }
             "message_end" if message_role() == Some("assistant") => {
                 let Some(message) = event.prop("message") else { return };
-                if let Some(watcher) = worker.unsettled_watcher() {
+                if let Some(watcher) = worker.unsettled_watcher().filter(|watcher| watcher.started.get()) {
                     let failed = message.str_prop("stopReason") == Some("error");
                     *watcher.failure.borrow_mut() = message.str_prop("errorMessage").filter(|_| failed).map(str::to_owned);
                 }
