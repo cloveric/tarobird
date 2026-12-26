@@ -71,6 +71,8 @@ fn finish(child: &FakeChild, code: i64, stdout: &str, stderr: &str) {
     child.exit(Some(code), None);
 }
 
+const LINUX_MARKER: &str = "home/.gemini/antigravity-cli/antigravity-oauth-token-unified-session";
+
 struct Fixture {
     root: TempDir,
     env: Env,
@@ -102,16 +104,28 @@ impl Fixture {
         let env: Env = [("UserProfile", root.path("home")), ("HOME", root.text())].into_iter().collect();
         Self::with(root, env, Platform::Win32)
     }
+    fn linux() -> Self {
+        let root = TempDir::new("quota-linux");
+        root.write(LINUX_MARKER, "");
+        let env: Env = [("HOME", root.path("home")), ("PATH", root.text())].into_iter().collect();
+        Self::with(root, env, Platform::Linux)
+    }
+    async fn passive(&self, programs: &Programs) -> QuotaResult {
+        read_owned_antigravity_quota(self.input(programs, QuotaOptions { timeout_ms: Some(2_000), ..Default::default() })).await.unwrap()
+    }
     fn scope(&self) -> AdapterQuotaScope {
         self.cache.capture(&self.generation.borrow())
     }
     fn input(&self, programs: &Programs, options: QuotaOptions) -> AntigravityQuotaRead {
+        self.with_spawn(programs.spawn(), options)
+    }
+    fn with_spawn(&self, spawn: SpawnFn, options: QuotaOptions) -> AntigravityQuotaRead {
         let (cache, generation) = (self.cache.clone(), self.generation.clone());
         AntigravityQuotaRead {
             executable: "agy".to_owned(),
             cwd: self.root.text(),
             env: Rc::new(self.env.clone()),
-            spawn: programs.spawn(),
+            spawn,
             cache: self.cache.clone(),
             memory: self.memory.clone(),
             scope: self.scope(),
@@ -186,6 +200,234 @@ fn revalidates_a_unified_login_before_returning_a_cached_quota() {
         std::fs::remove_file(fixture.root.path("home/.gemini/antigravity-unified-session")).unwrap();
         let signed_out = read_owned_antigravity_quota(fixture.input(&programs, QuotaOptions::default())).await.unwrap();
         assert_eq!(state(&signed_out), ("login_required", "login_required", 0));
+    });
+}
+
+#[test]
+fn linux_unified_marker_is_only_a_hint_for_the_cli() {
+    run(async {
+        let fixture = Fixture::linux();
+        fixture.root.write("home/.gemini/antigravity-cli/cache/onboarding.json", "{malformed");
+        let scope = fixture.scope();
+        assert!(scope.verifiable && scope.antigravity_unified);
+        let programs = Programs::answering("1.6.4", |args| if args[0] == "login" { signed_in("first@example.test") } else { usage_payload().to_string() });
+        let first = fixture.refresh(&programs).await;
+        assert_eq!(state(&first), ("ready", "", 2));
+        assert_eq!(fixture.passive(&programs).await, first);
+        assert_eq!(programs.calls(), ["--version", "login --status", "usage --json", "login --status", "--version", "login --status"]);
+        fixture.root.write(LINUX_MARKER, "replacement");
+        assert_eq!(state(&fixture.passive(&programs).await), ("unknown", "not_loaded", 0));
+        assert_ne!(fixture.scope().revision, scope.revision);
+        for (key, mode) in [("GEMINI_API_KEY", "api_key"), ("GOOGLE_APPLICATION_CREDENTIALS", "adc")] {
+            let mut env = fixture.env.clone();
+            env.set(key, "synthetic");
+            let cache = AdapterQuotaCache::new(Engine::Antigravity, "agy", env, QuotaCacheOptions { platform: Platform::Linux, ..Default::default() });
+            let scope = cache.capture("process");
+            assert_eq!(scope.auth_mode, mode);
+            assert!(!scope.antigravity_unified);
+            assert_eq!(state(&cache.response(&scope, &refresh()).unwrap()), ("unsupported", "mode_not_supported", 0));
+        }
+    });
+}
+
+#[test]
+fn linux_rejects_non_file_markers_and_other_platforms_ignore_the_linux_path() {
+    let fixture = Fixture::linux();
+    for platform in [Platform::Darwin, Platform::Win32] {
+        let cache = AdapterQuotaCache::new(Engine::Antigravity, "agy", fixture.env.clone(), QuotaCacheOptions { platform, ..Default::default() });
+        let scope = cache.capture("process");
+        assert!(!scope.antigravity_unified);
+        assert_eq!(scope.auth_mode, "unknown");
+    }
+    let marker = fixture.root.path(LINUX_MARKER);
+    std::fs::remove_file(&marker).unwrap();
+    fixture.root.write("home/.gemini/oauth_creds.json", "legacy");
+    assert_eq!(fixture.scope().auth_mode, "subscription");
+    std::fs::create_dir(&marker).unwrap();
+    assert!(!fixture.scope().verifiable);
+    #[cfg(unix)]
+    {
+        std::fs::remove_dir(&marker).unwrap();
+        let target = fixture.root.write("other", "synthetic");
+        std::os::unix::fs::symlink(&target, &marker).unwrap();
+        assert!(!fixture.scope().verifiable);
+        std::fs::remove_file(&marker).unwrap();
+        std::fs::hard_link(&target, &marker).unwrap();
+        assert!(!fixture.scope().verifiable);
+    }
+}
+
+#[test]
+fn passive_unified_timeout_hides_then_rechecks_the_account() {
+    run_paused(async {
+        for fixture in [Fixture::unified(), Fixture::linux()] {
+            let login = Rc::new(Cell::new("first@example.test"));
+            let current = login.clone();
+            let programs = Programs::new(move |child, args| match args[0].as_str() {
+                "--version" => finish(child, 0, "1.6.4", ""),
+                "login" if current.get().is_empty() => {}
+                "login" => finish(child, 0, &signed_in(current.get()), ""),
+                "usage" => finish(child, 0, &usage_payload().to_string(), ""),
+                _ => unreachable!(),
+            });
+            let first = fixture.refresh(&programs).await;
+            assert_eq!(state(&first), ("ready", "", 2));
+            for account in ["first@example.test", "second@example.test"] {
+                login.set("");
+                let failed = fixture.passive(&programs).await;
+                assert_eq!(state(&failed), ("unavailable", "timeout", 0));
+                assert!(failed.snapshot.get("observedAt").is_none() && failed.proof.is_none());
+                assert_eq!(failed.revision, first.revision, "a timeout must not reset the refresh cooldown");
+                login.set(account);
+                let next = fixture.passive(&programs).await;
+                if account == "first@example.test" {
+                    assert_eq!(next, first);
+                } else {
+                    assert_eq!(state(&next), ("unknown", "auth_changed", 0));
+                    assert_ne!(next.revision, first.revision);
+                }
+                assert_eq!(programs.calls().last().unwrap(), "login --status");
+            }
+            assert_eq!(programs.calls().iter().filter(|call| *call == "usage --json").count(), 1);
+        }
+    });
+}
+
+#[test]
+fn passive_timeout_replies_before_cleanup_and_the_retry_waits_within_its_budget() {
+    run_paused(async {
+        let fixture = Fixture::unified();
+        let ok = Programs::answering("1.6.4", |args| if args[0] == "login" { signed_in("first@example.test") } else { usage_payload().to_string() });
+        let first = fixture.refresh(&ok).await;
+        let slow = Programs::new(|child, _| {
+            child.on_kill(|_| true);
+            let child = child.clone();
+            tb_js::spawn(async move {
+                time::sleep(2_800).await;
+                finish(&child, 0, "1.6.4", "");
+            });
+        });
+        let start = tokio::time::Instant::now();
+        let hidden = fixture.passive(&slow).await;
+        assert_eq!(state(&hidden), ("unavailable", "timeout", 0));
+        assert_eq!(hidden.revision, first.revision);
+        assert!((2_000..2_050).contains(&start.elapsed().as_millis()));
+        assert!(fixture.cache.begin_owned_read().is_none(), "the helper still owns the read");
+        let short = fixture.input(&ok, QuotaOptions { timeout_ms: Some(100), ..Default::default() });
+        assert_eq!(state(&read_owned_antigravity_quota(short).await.unwrap()), ("unavailable", "timeout", 0));
+        assert_eq!(ok.calls().len(), 4);
+        assert_eq!(fixture.passive(&ok).await, first);
+        assert!(start.elapsed().as_millis() >= 2_800);
+        assert_eq!(ok.calls()[4..], ["--version", "login --status"]);
+    });
+}
+
+#[test]
+fn unified_timeout_cannot_revive_an_expired_or_unconfirmed_reading() {
+    run_paused(async {
+        for scenario in ["ttl", "reset", "expires_before_retry", "scope", "no_proof", "refresh", "second_status", "logout"] {
+            let fixture = Fixture::unified();
+            let ok = Programs::answering("1.6.4", |args| if args[0] == "login" { signed_in("first@example.test") } else { usage_payload().to_string() });
+            let first = fixture.refresh(&ok).await;
+            assert_eq!(state(&first).0, "ready");
+            let observed = time::parse(first.snapshot.str_prop("observedAt").unwrap()).unwrap();
+            let generation = fixture.generation.clone();
+            let statuses = Cell::new(0);
+            let slow = Programs::new(move |child, args| match args[0].as_str() {
+                "--version" => finish(child, 0, "1.6.4", ""),
+                "login" if scenario == "scope" => {
+                    *generation.borrow_mut() = "restarted".to_owned();
+                    child.on_kill(|_| true);
+                    let child = child.clone();
+                    tb_js::spawn(async move {
+                        time::sleep(120).await;
+                        finish(&child, 0, "", "");
+                    });
+                }
+                "login" if scenario == "second_status" && statuses.replace(1) == 0 => finish(child, 0, &signed_in("first@example.test"), ""),
+                "login" => {}
+                "usage" => finish(child, 0, &usage_payload().to_string(), ""),
+                _ => unreachable!(),
+            });
+            let active = matches!(scenario, "refresh" | "second_status");
+            let mut input = fixture.input(&slow, QuotaOptions { refresh: active, timeout_ms: Some(30), ..Default::default() });
+            if scenario == "ttl" {
+                input.now = Rc::new(move || observed + 60_000);
+            }
+            if scenario == "reset" {
+                let mut snapshot = first.snapshot.clone();
+                snapshot["pools"][0]["windows"][0]["resetsAt"] = time::iso(observed).into();
+                fixture.cache.store(&fixture.scope(), snapshot, None, None);
+            }
+            if scenario == "no_proof" {
+                input.memory = Rc::default();
+            }
+            let failed = read_owned_antigravity_quota(input).await.unwrap();
+            let reason = if scenario == "scope" { "auth_changed" } else { "timeout" };
+            assert_eq!((state(&failed).1, state(&failed).2), (reason, 0), "{scenario}");
+            if scenario == "scope" {
+                // Even a change reverted before the helper closes invalidates the old reading.
+                *fixture.generation.borrow_mut() = "process".to_owned();
+            }
+            if scenario == "second_status" {
+                assert_eq!(slow.calls(), ["--version", "login --status", "usage --json", "login --status"]);
+            }
+            let logout =
+                Programs::new(|child, args| if args[0] == "--version" { finish(child, 0, "1.6.4", "") } else { finish(child, 1, "Not signed in.", "") });
+            let mut retry = fixture.input(if scenario == "logout" { &logout } else { &ok }, QuotaOptions::default());
+            if scenario == "expires_before_retry" {
+                retry.now = Rc::new(move || observed + 60_000);
+            }
+            let result = read_owned_antigravity_quota(retry).await.unwrap();
+            assert_eq!(state(&result).2, 0, "{scenario}");
+            if scenario == "logout" {
+                assert_eq!(state(&result).1, "login_required");
+                assert_eq!(state(&fixture.refresh(&ok).await).1, "login_required");
+            }
+        }
+    });
+}
+
+#[cfg(unix)]
+#[test]
+fn unified_revalidation_with_a_real_cli_process() {
+    use std::os::unix::fs::PermissionsExt;
+    use tb_engine_kit::engine_process::spawn_engine_fn;
+    run(async {
+        let fixture = Fixture::linux();
+        let program = fixture.root.write(
+            "agy",
+            r#"#!/bin/sh
+echo "$*" >> calls
+case "$*" in
+  --version) echo 1.6.4 ;;
+  "login --status")
+    if [ -f slow ]; then exec /bin/sleep 10; fi
+    echo 'Signed in as first@example.test (Google OAuth).' ;;
+  "usage --json") /bin/cat usage ;;
+  *) exit 2 ;;
+esac
+"#,
+        );
+        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o700)).unwrap();
+        fixture.root.write("usage", usage_payload().to_string());
+        let read = |options| {
+            let mut input = fixture.with_spawn(spawn_engine_fn(), options);
+            input.executable = program.clone();
+            read_owned_antigravity_quota(input)
+        };
+        let first = read(refresh()).await.unwrap();
+        assert_eq!(state(&first), ("ready", "", 2));
+        let slow = fixture.root.write("slow", "");
+        let hidden = read(QuotaOptions { timeout_ms: Some(2_000), ..Default::default() }).await.unwrap();
+        assert_eq!(state(&hidden), ("unavailable", "timeout", 0));
+        std::fs::remove_file(slow).unwrap();
+        assert_eq!(read(QuotaOptions::default()).await.unwrap(), first);
+        let calls = std::fs::read_to_string(fixture.root.path("calls")).unwrap();
+        assert_eq!(
+            calls.lines().collect::<Vec<_>>(),
+            ["--version", "login --status", "usage --json", "login --status", "--version", "login --status", "--version", "login --status"]
+        );
     });
 }
 

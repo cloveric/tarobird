@@ -20,7 +20,7 @@ use tb_engine_kit::{Env, Platform};
 use tb_js::json::ValueExt;
 use tb_js::string::trim;
 use tb_js::{AbortController, AbortSignal, Deferred, Promise, Res, Value, hash, json, re, time, timer};
-use tb_protocol::engine_quota::ENGINE_QUOTA_REFRESH_MS;
+use tb_protocol::engine_quota::{ENGINE_QUOTA_REFRESH_MS, quota_reading_expired};
 use tokio::time::Instant;
 
 use crate::antigravity_local_server::{AntigravityLocalProbeDeps, LocalQuotaProbe, probe_antigravity_local_server_quota};
@@ -45,6 +45,10 @@ pub struct QuotaMemory {
     /// saw it. A marker can survive a keyring-only account switch. Compare the
     /// CLI identity privately.
     unified_account: RefCell<Option<(String, String)>>,
+    /// A missed identity check must never bring back an expired reading.
+    retry_pending: Cell<bool>,
+    /// A timed-out passive check can still be reaping its private CLI child.
+    closing: RefCell<Option<Promise<QuotaResult>>>,
     /// The last model list, for a reading that cannot wait for the next one.
     catalog: RefCell<Vec<CatalogModel>>,
 }
@@ -296,36 +300,58 @@ pub async fn read_owned_antigravity_quota(input: AntigravityQuotaRead) -> Res<Qu
 }
 
 struct Read {
-    input: AntigravityQuotaRead,
+    input: Rc<AntigravityQuotaRead>,
     abort: AbortSignal,
     timed_out: Rc<Cell<bool>>,
     unified: bool,
     remembered: Option<String>,
+    cached: Option<QuotaResult>,
     runner: Runner,
     /// On the clock of the timers, so that both run together.
     deadline: Instant,
 }
 
-impl Read {
-    fn scope(&self) -> AdapterQuotaScope {
-        (self.input.capture_scope)()
-    }
-
-    /// Fails when the account changed since the start.
+impl AntigravityQuotaRead {
+    /// Invalidate as soon as a change is seen, even while an old child is
+    /// stopping. Its original scope could be restored before it closes.
     fn unchanged(&self) -> Result<AdapterQuotaScope, Box<QuotaResult>> {
-        let after = self.scope();
-        if after.revision == self.input.scope.revision { Ok(after) } else { Err(Box::new(self.input.cache.failure(&after, "auth_changed"))) }
+        let after = (self.capture_scope)();
+        if after.revision == self.scope.revision {
+            return Ok(after);
+        }
+        if self.scope.antigravity_unified {
+            self.cache.invalidate();
+            self.memory.unified_account.take();
+            self.memory.retry_pending.set(false);
+        }
+        Err(Box::new(self.cache.failure(&after, "auth_changed")))
+    }
+}
+
+impl Read {
+    fn fresh(&self, cached: &QuotaResult) -> bool {
+        cached.snapshot.str_prop("state") == Some("ready") && !quota_reading_expired(&cached.snapshot, (self.input.now)())
     }
 
     fn fail(&self, reason: QuotaReason) -> QuotaResult {
-        let mut after = match self.unchanged() {
+        let mut after = match self.input.unchanged() {
             Ok(scope) => scope,
             Err(changed) => return *changed,
         };
         if self.unified {
+            if reason == "timeout" && !self.input.options.refresh && self.remembered.is_some() {
+                // Return no values. Storing a failure would overwrite the verified
+                // reading or change the revision that owns the refresh cooldown.
+                if self.cached.as_ref().is_some_and(|cached| self.fresh(cached)) {
+                    self.input.memory.retry_pending.set(true);
+                } else {
+                    self.input.cache.invalidate();
+                }
+                return self.input.cache.failure(&after, reason);
+            }
             if self.remembered.is_some() {
                 self.input.cache.invalidate_unified_antigravity();
-                after = self.scope();
+                after = (self.input.capture_scope)();
             } else {
                 self.input.cache.invalidate();
             }
@@ -344,7 +370,7 @@ impl Read {
         if self.abort.is_aborted() {
             return self.fail(self.ended());
         }
-        match self.unchanged() {
+        match self.input.unchanged() {
             Ok(after) => self.input.cache.store(&after, with_antigravity_model_ids(&snapshot, &catalog), None, None),
             Err(changed) => *changed,
         }
@@ -372,7 +398,7 @@ impl Read {
         Ok(hash::hmac_sha256_hex(self.input.cache.proof_key(), identity.at(1)))
     }
 
-    async fn read(&self, cached: Option<QuotaResult>, timeout_ms: u64) -> Res<QuotaResult> {
+    async fn read(mut self, timeout_ms: u64) -> Res<QuotaResult> {
         let input = &self.input;
         if let Some(deps) = input.local_probe.as_ref().filter(|_| !self.unified && !input.preferred_pids.is_empty()) {
             // Leave time for the one-shot CLI if Windows ownership lookup or its
@@ -393,7 +419,7 @@ impl Read {
             if self.abort.is_aborted() {
                 return Ok(self.fail(self.ended()));
             }
-            if let Err(changed) = self.unchanged() {
+            if let Err(changed) = self.input.unchanged() {
                 return Ok(*changed);
             }
             if let Some(snapshot) = local {
@@ -416,7 +442,7 @@ impl Read {
         let Some(args) = args.filter(|_| version.error_code.is_none() && !version.overflow && version.code == Some(0)) else {
             return Ok(self.fail("native_unverified"));
         };
-        if let Err(changed) = self.unchanged() {
+        if let Err(changed) = self.input.unchanged() {
             return Ok(*changed);
         }
 
@@ -426,14 +452,21 @@ impl Read {
                 Ok(account) => account,
                 Err(reason) => return Ok(self.fail(reason)),
             };
-            if let Err(changed) = self.unchanged() {
+            if let Err(changed) = self.input.unchanged() {
                 return Ok(*changed);
             }
             if self.remembered.as_ref().is_some_and(|remembered| *remembered != account) {
                 return Ok(self.fail("auth_changed"));
             }
-            if let Some(cached) = cached {
-                return Ok(if self.remembered.is_some() { cached } else { self.fail("scope_unverifiable") });
+            if let Some(cached) = self.cached.take() {
+                if self.remembered.is_none() {
+                    return Ok(self.fail("scope_unverifiable"));
+                }
+                if input.memory.retry_pending.replace(false) && !self.fresh(&cached) {
+                    input.cache.invalidate();
+                    return Ok(input.cache.failure(&input.scope, "not_loaded"));
+                }
+                return Ok(cached);
             }
             unified_account = Some(account);
         }
@@ -462,7 +495,7 @@ impl Read {
             };
             return Ok(self.fail(reason));
         }
-        if let Err(changed) = self.unchanged() {
+        if let Err(changed) = self.input.unchanged() {
             return Ok(*changed);
         }
 
@@ -479,6 +512,7 @@ impl Read {
         }
         let result = self.publish(snapshot).await;
         if result.snapshot.str_prop("observedAt").is_some() {
+            input.memory.retry_pending.set(false);
             *input.memory.unified_account.borrow_mut() = Some((result.revision.clone(), account));
         }
         Ok(result)
@@ -487,6 +521,22 @@ impl Read {
 
 async fn read(input: AntigravityQuotaRead) -> Res<QuotaResult> {
     let unified = input.scope.antigravity_unified;
+    let mut timeout_ms = input.options.timeout_ms.unwrap_or(ENGINE_QUOTA_REFRESH_MS).clamp(1, ENGINE_QUOTA_REFRESH_MS);
+    let deadline = Instant::now() + Duration::from_millis(timeout_ms);
+    // A retry shares its budget with any cleanup still in progress. Never
+    // start two helpers or use the scope captured before a login change.
+    let closing = input.memory.closing.borrow().clone();
+    if let Some(closing) = closing.filter(|job| !job.is_settled()) {
+        let _ = tokio::time::timeout_at(deadline, closing).await;
+        let after = match input.unchanged() {
+            Ok(after) => after,
+            Err(changed) => return Ok(*changed),
+        };
+        timeout_ms = deadline.saturating_duration_since(Instant::now()).as_millis() as u64;
+        if timeout_ms == 0 {
+            return Ok(input.cache.failure(&after, "timeout"));
+        }
+    }
     let cached = input.cache.response(&input.scope, &input.options);
     if let Some(cached) = cached.as_ref().filter(|cached| !unified || cached.snapshot.str_prop("observedAt").is_none()) {
         return Ok(cached.clone());
@@ -494,8 +544,6 @@ async fn read(input: AntigravityQuotaRead) -> Res<QuotaResult> {
     let Some(owned) = input.cache.begin_owned_read() else {
         return Ok(input.cache.failure(&input.scope, if unified { "scope_unverifiable" } else { "timeout" }));
     };
-    let timeout_ms = input.options.timeout_ms.unwrap_or(ENGINE_QUOTA_REFRESH_MS).clamp(1, ENGINE_QUOTA_REFRESH_MS);
-    let deadline = Instant::now() + Duration::from_millis(timeout_ms);
     let abort: AbortController = owned.abort().clone();
     let timed_out = Rc::new(Cell::new(false));
 
@@ -511,6 +559,31 @@ async fn read(input: AntigravityQuotaRead) -> Res<QuotaResult> {
     let remembered = previous.filter(|(revision, _)| unified && *revision == input.scope.revision).map(|(_, fingerprint)| fingerprint);
     let runner =
         Runner { executable: input.executable.clone(), cwd: input.cwd.clone(), env: input.env.clone(), spawn: input.spawn.clone(), signal: abort.signal() };
-    let read = Read { abort: abort.signal(), timed_out, unified, remembered, runner, deadline, input };
-    read.read(cached, timeout_ms).await
+    let input = Rc::new(input);
+    let read = Read { abort: abort.signal(), timed_out: timed_out.clone(), unified, remembered, cached, runner, deadline, input: input.clone() };
+    if input.options.refresh || read.remembered.is_none() {
+        return read.read(timeout_ms).await;
+    }
+
+    // The Hub's reply margin is shorter than the process-close allowance.
+    // Send an empty timeout at the deadline but retain ownership until exit.
+    let signal = read.abort.clone();
+    let reading = Promise::start(async move {
+        let _owned = owned;
+        read.read(timeout_ms).await
+    });
+    tokio::select! {
+        biased;
+        result = reading.clone() => result,
+        _ = signal.cancelled() => {
+            if !timed_out.get() {
+                return reading.await;
+            }
+            input.memory.closing.replace(Some(reading));
+            Ok(match input.unchanged() {
+                Ok(after) => input.cache.failure(&after, "timeout"),
+                Err(changed) => *changed,
+            })
+        }
+    }
 }

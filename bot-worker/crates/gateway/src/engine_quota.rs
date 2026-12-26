@@ -74,14 +74,20 @@ impl GatewayEngineQuota {
 
     fn read(&self, refresh: bool, expected_revision: Option<&str>) -> impl Future<Output = Res<QuotaResult>> + use<> {
         let reading = self.options.read.as_ref().map(|read| {
+            // A passive Unified OAuth read runs both --version and login --status.
+            let timeout_ms = match (refresh, self.options.engine) {
+                (true, _) => ENGINE_QUOTA_REFRESH_MS,
+                (false, Engine::Antigravity) => 2_000,
+                (false, _) => 1_500,
+            };
             // A cancelled read must not stop a chatting worker. The adapters
             // own their helpers and watch this deadline themselves.
             read(QuotaOptions {
                 refresh,
                 expected_revision: expected_revision.map(str::to_owned),
                 account_proof_key: self.proof_key().map(|key| key.to_vec()),
-                signal: Some(AbortSignal::timeout(if refresh { ENGINE_QUOTA_REFRESH_MS + 500 } else { 2_000 })),
-                timeout_ms: Some(if refresh { ENGINE_QUOTA_REFRESH_MS } else { 1_500 }),
+                signal: Some(AbortSignal::timeout(timeout_ms + 500)),
+                timeout_ms: Some(timeout_ms),
             })
         });
         let (engine, revision, now) = (self.options.engine, self.unsupported_revision.clone(), self.options.now.clone());

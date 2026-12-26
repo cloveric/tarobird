@@ -335,3 +335,26 @@ it("excludes opencode Bots from /api/engine-quotas unless includeOpenCode=1 is r
   expect(modernScopeRes.status).toBe(200);
   expect(quotaScopeSchema.parse(await modernScopeRes.json())).toMatchObject({ id: "oc_bot", engine: "opencode", state: "offline" });
 });
+
+it("keeps a reply margin for passive Antigravity checks in both internal directories", async () => {
+  const secret = randomBytes(32).toString("base64url");
+  await hub.store.db.run("INSERT INTO bots(id,name,secret_hash,engine) VALUES('agy_bot','Quota fixture',?,'antigravity')", [hashSecret(secret)]);
+  const agy = new GatewayTransport({ stateDir: path.join(root, "agy"), url: hub.instanceUrl.replace("http", "ws") + "/instance", botId: "agy_bot", secret, engine: "antigravity" });
+  const ready = new Promise<void>(resolve => { agy.onBoot = async () => resolve(); });
+  agy.onCall = async () => ({ scopeId: "agy_bot", revision: "checked", value: {
+    ...unavailableQuota("antigravity", "timeout"), id: "agy_bot", revision: "checked", engine: "antigravity", label: "Fixture", botIds: ["agy_bot"], sharing: "unverified",
+  } });
+  const calls = vi.spyOn(hub as unknown as { callBot: typeof hub["callBot"] }, "callBot");
+  try {
+    await agy.connect(); await ready;
+    await hub.botMessages.readQuotaDirectory!();
+    await hub["remoteDispatchCtx"].quotaScopes!();
+    const limits = (bot: string) => calls.mock.calls.filter(([id, method]) => id === bot && method === "quota.get").map(([, , , ms]) => ms);
+    expect(limits("agy_bot")).toEqual([2_500, 2_500]);
+    expect(limits("quota_bot")).toEqual([2_000, 2_000]);
+    await request("/api/engine-quotas/quota_bot");
+    await request("/api/engine-quotas/agy_bot?refresh=1&revision=checked");
+    expect(limits("quota_bot").at(-1)).toBe(2_500);
+    expect(limits("agy_bot").at(-1)).toBe(18_000);
+  } finally { calls.mockRestore(); await agy.disconnect(); }
+});

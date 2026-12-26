@@ -17,7 +17,7 @@ const UNVERIFIABLE_PROOF_REASONS = new Set([
 export function hubEngineQuotas(options: {
   bots: () => Promise<Bot[]>;
   connection: (botId: string) => { key: object; supported: boolean; ready: boolean } | undefined;
-  call: (botId: string, request: { scopeId: string; refresh: boolean; expectedRevision?: string }) => Promise<unknown>;
+  call: (botId: string, request: { scopeId: string; refresh: boolean; expectedRevision?: string }, engine: QuotaEngine) => Promise<unknown>;
   validate: () => Promise<void>;
   accountProof?: (botId: string, revision: string) => Promise<string | undefined>;
   proofStore?: Map<string, HubQuotaProofEntry>;
@@ -88,7 +88,7 @@ export function hubEngineQuotas(options: {
     if (!initial.supported) { options.proofStore?.delete(bot.id); return fallback(bot, "host_upgrade_required"); }
     await options.validate();
     try {
-      const result = nativeQuotaReplySchema.parse(await options.call(bot.id, { scopeId: bot.id, refresh, ...(revision ? { expectedRevision: revision } : {}) }));
+      const result = nativeQuotaReplySchema.parse(await options.call(bot.id, { scopeId: bot.id, refresh, ...(revision ? { expectedRevision: revision } : {}) }, engine));
       await options.validate();
       if (options.connection(bot.id)?.key !== initial.key) { options.proofStore?.delete(bot.id); return fallback(bot, "offline"); }
       if (result.scopeId !== bot.id || result.value.id !== bot.id || result.value.engine !== engine || result.revision !== result.value.revision

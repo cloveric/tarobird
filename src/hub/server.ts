@@ -608,6 +608,14 @@ export class HubServer {
       stop: (botId, conversationId, userId, messageId) => this.callBot(botId, "stop", { conversationId, userId, messageId }),
       copyAttachment: (attachmentId, targetConversationId, ownerId) => attachments.copyToConversation(attachmentId, targetConversationId, ownerId),
     });
+    // A passive Antigravity check can take two seconds before its helper exits.
+    // Both internal directories need the same reply margin as the owner route.
+    const readQuotaDirectory = () => hubEngineQuotas({
+      bots: () => store.bots("owner"),
+      validate: async () => undefined,
+      connection: id => { const connection = this.bots.get(id); return connection ? { key: connection, supported: connection.engineQuota, ready: connection.ready } : undefined; },
+      call: (id, request, engine) => this.callBot(id, "quota.get", request, engine === "antigravity" ? 2_500 : 2_000),
+    }).directory();
     const remoteDispatchCtx: RemoteDispatchContext = {
       store,
       auth,
@@ -615,15 +623,7 @@ export class HubServer {
       attachments,
       get workers() { return server.botManager ?? server.dispatch.workers; },
       workerCapable: botId => { const connection = this.bots.get(botId); return connection?.ready ? connection.botMessages : undefined; },
-      quotaScopes: async () => {
-        const quotas = hubEngineQuotas({
-          bots: () => store.bots("owner"),
-          validate: async () => undefined,
-          connection: id => { const connection = this.bots.get(id); return connection ? { key: connection, supported: connection.engineQuota, ready: connection.ready } : undefined; },
-          call: (id, request) => this.callBot(id, "quota.get", request, 2_000),
-        });
-        return (await quotas.directory()).scopes;
-      },
+      quotaScopes: async () => (await readQuotaDirectory()).scopes,
       conversationCreated: (userId, conversation) => conversationsCreated(userId, [conversation]),
       stop: (botId, conversationId, userId, messageId) => this.callBot(botId, "stop", { conversationId, userId, messageId }),
     };
@@ -631,15 +631,7 @@ export class HubServer {
     this.remoteDispatchCtx = remoteDispatchCtx;
     this.botMessages.remoteDispatch = (passport, routePath, data, localAdmission) =>
       handleRemoteDispatchRequest(remoteDispatchCtx, passport.sourceKey, passport.source, passport.targetBot, routePath, data, localAdmission);
-    this.botMessages.readQuotaDirectory = async () => {
-      const quotas = hubEngineQuotas({
-        bots: () => store.bots("owner"),
-        validate: async () => undefined,
-        connection: id => { const connection = this.bots.get(id); return connection ? { key: connection, supported: connection.engineQuota, ready: connection.ready } : undefined; },
-        call: (id, request) => this.callBot(id, "quota.get", request, 2_000),
-      });
-      return quotas.directory();
-    };
+    this.botMessages.readQuotaDirectory = readQuotaDirectory;
     this.dispatch.remote = {
       ownHost: () => this.botMessages.ownSource(),
       networkPeers: async () => {
