@@ -5,7 +5,7 @@ use tb_engine_api::with_delta;
 use tb_js::AbortController;
 
 use super::*;
-use crate::testing::{Check, Events, TempDir, allow, approver, expect, message, run, sleep, sorted, until};
+use crate::testing::{Check, Events, TempDir, allow, approver, expect, message, run, sorted, until};
 
 fn agent(id: &str, name: &str, args: &[&str]) -> StoredCustomAgent {
     StoredCustomAgent {
@@ -34,6 +34,7 @@ fn turn(approval_mode: ApprovalMode, on_engine_event: Option<EventSink>, on_appr
         locale: None,
         declined: Cell::new(false),
         tools: RefCell::default(),
+        finished_tools: RefCell::default(),
         cost_before: Cell::default(),
         latest_cost: Cell::default(),
     })
@@ -91,7 +92,13 @@ fn keeps_the_state_of_a_live_process_and_cancels() {
         let stop = AbortController::new();
         let input = UserMessageInput { abort_signal: Some(stop.signal()), ..message("SLOW_CANCEL") };
         let running = Promise::start(adapter.clone().run_user_message(native.clone(), input));
-        sleep(80).await;
+        until("active prompt", || adapter.0.active_turns.borrow().contains_key(&native)).await;
+        let owner = adapter.0.active_turns.borrow()[&native].clone();
+        let cancelled = AbortController::new();
+        cancelled.abort();
+        let late = UserMessageInput { abort_signal: Some(cancelled.signal()), ..message("late") };
+        assert!(adapter.send_user_message(&native, late).await.unwrap_err().is(TURN_CANCELLED));
+        assert!(Rc::ptr_eq(&owner, &adapter.0.active_turns.borrow()[&native]));
         assert!(!running.is_settled());
         stop.abort();
         assert!(running.await.unwrap_err().is(TURN_CANCELLED));
@@ -447,9 +454,22 @@ fn vectors() {
             let turn = begin(ApprovalMode::Normal, Some(events.sink()), None);
             adapter.handle_update(&json!({ "sessionId": "ses", "update": row[0] }));
             check.same(&format!("text of {}", row[0]), &*turn.text.borrow(), &row[1]);
+            let mut actual = events.all();
+            if row[0]["sessionUpdate"] == "tool_call" && matches!(row[0].str_prop("status"), Some("completed" | "failed")) {
+                // The recording has only the announcement. The additional result must
+                // be exactly the one produced by a separate terminal update.
+                let result = actual.pop().unwrap();
+                let separate = Events::default();
+                begin(ApprovalMode::Normal, Some(separate.sink()), None);
+                let mut update = row[0].clone();
+                update["sessionUpdate"] = "tool_call_update".into();
+                adapter.handle_update(&json!({ "sessionId": "ses", "update": update }));
+                assert_eq!(result["type"], "tool_result");
+                assert_eq!(separate.of("tool_result"), [result]);
+            }
             check.same(
                 &format!("events of {}", row[0]),
-                events.all().iter().map(|event| sorted(&with_delta(event, false))).collect::<Vec<_>>(),
+                actual.iter().map(|event| sorted(&with_delta(event, false))).collect::<Vec<_>>(),
                 &json!(sorted_all(&with_delta(&row[2], true))),
             );
         }
@@ -484,4 +504,32 @@ fn vectors() {
 
 fn sorted_all(list: &Value) -> Vec<Value> {
     list.as_array().unwrap().iter().map(sorted).collect()
+}
+
+#[test]
+fn single_frame_results_are_final_per_tool_id() {
+    run(async {
+        let dir = TempDir::new("single-frame");
+        let adapter = CustomAcpAdapter::new(agent("g", "Generic", &[]), options(&dir));
+        let events = Events::default();
+        let active = turn(ApprovalMode::Normal, Some(events.sink()), None);
+        adapter.0.active_turns.borrow_mut().insert("s".to_owned(), active.clone());
+        for status in ["completed", "failed"] {
+            for kind in ["tool_call", "tool_call_update", "tool_call"] {
+                adapter.handle_update(&json!({"sessionId":"s","update":{
+                    "sessionUpdate":kind, "toolCallId":status, "status":status, "title":"Read", "rawOutput":"done"
+                }}));
+            }
+            assert!(active.tools.borrow().is_empty());
+        }
+        expect(
+            events.all(),
+            json!([
+                {"type":"tool_use","toolUseId":"completed"},
+                {"type":"tool_result","toolUseId":"completed","output":"done","isError":false},
+                {"type":"tool_use","toolUseId":"failed"},
+                {"type":"tool_result","toolUseId":"failed","output":"done","isError":true}
+            ]),
+        );
+    });
 }

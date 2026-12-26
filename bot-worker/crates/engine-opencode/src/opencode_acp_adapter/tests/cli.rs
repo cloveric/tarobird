@@ -661,3 +661,19 @@ fn sends_instructions_again_after_a_compaction_or_a_native_command() {
         adapter.destroy().await.unwrap();
     });
 }
+
+#[test]
+fn a_goal_read_failure_is_retried_instead_of_caching_an_empty_goal() {
+    run(async {
+        let bot = Bot::new("read-goal");
+        let adapter = bot.adapter();
+        let id = seed(&adapter, message("hello")).await;
+        say(&adapter, &id, "/goal Ship it").await;
+        adapter.destroy().await.unwrap();
+        let adapter = bot.with(OpenCodeAcpAdapterOptions { child_env: bot.env(&[("MOCK_GOAL_READ_FAILURE", "1")]), ..bot.options() });
+        let error = refusal(&adapter, &id, message("/goal")).await;
+        assert!(error.message().contains("Goal storage unavailable"), "{error:?}");
+        assert!(ask(&adapter, &id, message("/goal")).await.contains("Ship it"));
+        adapter.destroy().await.unwrap();
+    });
+}

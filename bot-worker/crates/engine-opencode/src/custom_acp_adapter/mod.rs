@@ -5,7 +5,7 @@
 //! `session/load`, `session/prompt`, `session/update`, `session/cancel`,
 //! `session/request_permission`) without requiring a built-in engine adapter.
 use std::cell::{Cell, RefCell};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 use async_trait::async_trait;
@@ -74,6 +74,7 @@ struct ActiveTurn {
     declined: Cell<bool>,
     /// Running tool calls; their parts come with different updates.
     tools: RefCell<HashMap<String, ToolCall>>,
+    finished_tools: RefCell<HashSet<String>>,
     /// The session's cost before this turn; unknown for a session that this process did not start.
     cost_before: Cell<Option<f64>>,
     latest_cost: Cell<Option<f64>>,
@@ -520,6 +521,17 @@ impl CustomAcpAdapter {
         let status = update.str_prop("status").unwrap_or_default();
         let ended = status == "completed" || status == "failed";
         if kind == "tool_call" || kind == "tool_call_update" {
+            // Some agents send the result on the initial call and repeat it as an update.
+            // Without an id, independent calls cannot be distinguished from repeats.
+            if !tool_key.is_empty() {
+                let mut finished = turn.finished_tools.borrow_mut();
+                if finished.contains(&tool_key) {
+                    return;
+                }
+                if ended {
+                    finished.insert(tool_key.clone());
+                }
+            }
             let mut tools = turn.tools.borrow_mut();
             let before = tools.get(&tool_key).map_or_else(|| "pending".to_owned(), |tool| tool.state.status.clone());
             let tool = tools.entry(tool_key.clone()).or_insert_with(|| ToolCall { state: ToolState::first_seen(update), ..ToolCall::default() });
@@ -571,7 +583,7 @@ impl CustomAcpAdapter {
                     turn.emit(EngineStreamEvent::Thinking(TextEvent { text, delta: true, session_id: session }));
                 }
             }
-            "tool_call_update" if ended => {
+            "tool_call" | "tool_call_update" if ended => {
                 let Some(ToolCall { state: tool, .. }) = turn.tools.borrow_mut().remove(&tool_key) else { return };
                 let raw = first([update.prop("rawOutput")]);
                 // `content` is what an agent shows of a result, `rawOutput` is its own record of it.
@@ -776,7 +788,6 @@ impl CustomAcpAdapter {
         let prompt = parts.join("\n");
 
         if input.abort_signal.as_ref().is_some_and(tb_js::AbortSignal::is_aborted) {
-            self.0.active_turns.borrow_mut().remove(&acp_session_id);
             return Err(turn_cancelled("Turn cancelled before prompt dispatch."));
         }
         let turn = Rc::new(ActiveTurn {
@@ -789,6 +800,7 @@ impl CustomAcpAdapter {
             locale: input.locale,
             declined: Cell::new(false),
             tools: RefCell::default(),
+            finished_tools: RefCell::default(),
             cost_before: Cell::new(self.0.session_costs.borrow().get(&acp_session_id).copied()),
             latest_cost: Cell::new(None),
         });

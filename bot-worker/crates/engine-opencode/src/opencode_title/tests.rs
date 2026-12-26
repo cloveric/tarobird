@@ -317,7 +317,15 @@ fn serves_the_bot_with_text_only_in_its_workspace_and_does_not_outlive_the_adapt
 #[test]
 fn stops_a_title_server_that_is_still_starting_when_the_adapter_goes_away() {
     run(async {
-        let f = fake(Script { silent: true, ..Script::default() });
+        let mut f = fake(Script { silent: true, ..Script::default() });
+        let kill = f.kill_fn.clone();
+        f.kill_fn = Rc::new(move |pid, grace| {
+            let kill = kill.clone();
+            Promise::start(async move {
+                tb_js::time::sleep(25).await;
+                kill(pid, grace).await
+            })
+        });
         let adapter = f.adapter();
         let opening = Promise::start({
             let adapter = adapter.clone();
@@ -325,7 +333,7 @@ fn stops_a_title_server_that_is_still_starting_when_the_adapter_goes_away() {
         });
         until("the process", || f.spawned.borrow().len() == 1).await;
         adapter.destroy().await.unwrap();
-        opening.await.unwrap_err();
         assert_eq!(f.exit_code(), Some(0));
+        opening.await.unwrap_err();
     });
 }

@@ -130,6 +130,7 @@ struct Inner {
     restarts: EngineSessionRestarts,
     side_processes: RefCell<Vec<Rc<SideProcess>>>,
     titles: RefCell<Vec<Rc<OpenCodeTitleServer>>>,
+    opening_titles: RefCell<Vec<Promise<Rc<OpenCodeTitleServer>>>>,
     /// Ends title servers that are still starting when the adapter goes away.
     retiring: AbortController,
     cached_commands: RefCell<Vec<(String, String)>>,
@@ -203,6 +204,7 @@ impl OpenCodeAcpAdapter {
             restarts: EngineSessionRestarts::new(),
             side_processes: RefCell::default(),
             titles: RefCell::default(),
+            opening_titles: RefCell::default(),
             retiring: AbortController::new(),
             cached_commands: RefCell::default(),
             received_commands: Cell::new(false),

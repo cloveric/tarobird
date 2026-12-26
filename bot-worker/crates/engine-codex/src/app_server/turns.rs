@@ -525,9 +525,8 @@ impl CodexAppServerAdapter {
                 let owned = terminal.str_prop("itemId").is_some_and(|id| this.live_commands.borrow().get(id) == Some(&owner));
                 if owned {
                     let params = json!({ "threadId": owner.0, "processId": terminal["processId"] });
-                    if this.request("thread/backgroundTerminals/terminate", params, options.clone()).await.is_err() {
-                        return;
-                    }
+                    // One terminal may already have exited. Still check the remaining owners.
+                    let _ = this.request("thread/backgroundTerminals/terminate", params, options.clone()).await;
                 }
             }
         });

@@ -342,12 +342,20 @@ impl OpenCodeAcpAdapter {
         let Some(session_id) = worker.session().filter(|_| offered) else { return Ok(()) };
         let params = json!({ "sessionId": session_id, "prompt": [{ "type": "text", "text": "/goal" }] });
         let answer = with_timeout(worker.connection().request("session/prompt", params), self.0.initialize_timeout_ms, "OpenCode ACP goal request timed out");
-        let told = match answer.await {
-            Ok(_) => String::new(),
+        let goal = match answer.await {
+            Ok(_) => return Ok(()),
             Err(error) if error.is(ACP_TIMEOUT) => return Err(error),
-            Err(error) => read_acp_error_message(&error),
+            Err(error) => {
+                let detail = read_acp_error_message(&error);
+                let goal = told_goal(&detail);
+                // Only the bare usage refusal or an explicit empty state means no goal.
+                if goal.is_none() && !re!(r"^(?:Internal error: )?(?:Usage: /goal\b.*|No goal is set\.)$").test(&detail) {
+                    return Err(as_acp_error(&error));
+                }
+                goal
+            }
         };
-        worker.set_goal(told_goal(&told));
+        worker.set_goal(goal);
         Ok(())
     }
 

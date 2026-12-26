@@ -48,7 +48,10 @@ impl OpenCodeAcpAdapter {
             None => self.load_runtime_config(None, None).await?.model,
         };
         let workspace = self.workspace(input.workspace_override.as_deref());
-        let title = open_opencode_title(OpenCodeTitleOptions {
+        if self.0.destroyed.get() {
+            bail!("expired");
+        }
+        let options = OpenCodeTitleOptions {
             executable: self.0.executable.clone(),
             env: self.build_spawn_env(Permission::ReadOnly, &workspace, &[]),
             cwd: workspace,
@@ -56,9 +59,17 @@ impl OpenCodeAcpAdapter {
             signal: Some(AbortSignal::any([self.0.retiring.signal()].into_iter().chain(input.abort_signal))),
             spawn_fn: self.0.spawn_fn.clone(),
             kill_process_tree_fn: self.0.kill_process_tree_fn.clone(),
+        };
+        let adapter = self.clone();
+        let pending = Promise::start(async move {
+            let title = Rc::new(open_opencode_title(options).await?);
+            adapter.0.titles.borrow_mut().push(title.clone());
+            Ok(title)
         });
-        let title = Rc::new(title.await?);
-        self.0.titles.borrow_mut().push(title.clone());
+        self.0.opening_titles.borrow_mut().push(pending.clone());
+        let opened = pending.clone().await;
+        self.0.opening_titles.borrow_mut().retain(|known| !known.same(&pending));
+        let title = opened?;
         if self.0.destroyed.get() {
             self.close_title(title).await?;
             bail!("expired");
