@@ -44,6 +44,8 @@ for (const [width, platform] of [[1360, "web"], [390, "ios"]] as const) test(`a 
     await expect(picture).toHaveClass(/is-working/);
     await expect(prop).toHaveCount(0);
     const size = async () => { const [a, b] = [await row.boundingBox(), await picture.boundingBox()]; return [Math.round(a!.height), b!.width, b!.height]; };
+    // The phone slide-in translates the entire chat and can skew the initial bounding box by a fraction of a pixel.
+    if (phone) await expect.poll(() => page.locator(".conversation-main").evaluate(el => el.getAnimations().length)).toBe(0);
     const before = await size();
 
     for (const [name, kind, input] of [["Read", "read", { file_path: "/app/auth.ts" }], ["Edit", "write", { file_path: "/app/auth.ts" }], ["Bash", "run", { description: "npm test" }], ["WebSearch", "web", { query: "token 过期" }], ["generate_image", "paint", {}]] as const) {
