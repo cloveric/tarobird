@@ -31,7 +31,7 @@ async function openTerminal(gh, execute, options, active) {
 
 export function projectLoginService({ platform = process.platform, exists = existsSync, execute = promisify(execFile) } = {}) {
   let busy = false;
-  return async active => {
+  return async (active, signal) => {
     if (busy) return 'busy';
     busy = true;
     try {
@@ -44,7 +44,9 @@ export function projectLoginService({ platform = process.platform, exists = exis
       const options = { cwd: homedir(), env, windowsHide: true, timeout: 10000, maxBuffer: 8192, shell: false };
       // The Host's last response can be stale or refer to an expired account.
       // Ask gh only for a count. Never re-authorize over any configured account.
-      const { stdout } = await execute(gh, ['auth', 'status', '--hostname', 'github.com', '--json', 'hosts', '--jq', '.hosts["github.com"] | length'], options);
+      // Only the read-only check can be aborted. Never send a signal to a
+      // terminal session already handed to the operating system.
+      const { stdout } = await execute(gh, ['auth', 'status', '--hostname', 'github.com', '--json', 'hosts', '--jq', '.hosts["github.com"] | length'], { ...options, signal });
       if (!active()) return 'unavailable';
       if (/^[1-9]\d*$/.test(stdout.trim())) return 'configured';
       if (stdout.trim() !== '0') return 'unavailable';

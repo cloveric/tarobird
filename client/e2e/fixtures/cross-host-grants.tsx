@@ -105,14 +105,15 @@ const connection = {
   identity: { hubPublicKey: publicKey("receiver") },
   state: { status: "online", bots: [], user: { id: "owner", role: "owner" } },
   subscribe: () => () => {},
-  http: async (route: string) => {
+  readBotMessageMesh: async () => { control.gets++; throw new HubHttpError(404, "not_found"); },
+  readBotMessageGrants: async () => {
     control.gets++;
-    if (route === "/api/bot-messages/cross-host-grants") {
-      if (control.failGet) { control.failGet--; throw new HubHttpError(503, "unavailable"); }
-      return structuredClone(snapshot());
-    }
-    if (route === "/api/bot-messages/grants") return { revision: revisionText(1), selfTargetSupported: true, bots: server.bots.filter(bot => !bot.deleted).map(({ id, name, online }) => ({ id, name, online })), grants: [] };
-    throw new HubHttpError(404, "not_found");
+    return { revision: revisionText(1), selfTargetSupported: true, bots: server.bots.filter(bot => !bot.deleted).map(({ id, name, online }) => ({ id, name, online })), grants: [] };
+  },
+  readCrossHostMessageGrants: async () => {
+    control.gets++;
+    if (control.failGet) { control.failGet--; throw new HubHttpError(503, "unavailable"); }
+    return structuredClone(snapshot());
   },
   saveCrossHostMessageGrants: async (command: CrossHostMessageGrantsCommand, _signal: AbortSignal, submitting?: () => void) => {
     submitting?.(); commands.push(structuredClone(command));

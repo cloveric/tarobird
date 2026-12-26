@@ -124,6 +124,7 @@ import { botMessageSteeringCommandSchema, botMessageSteeringProofPayload, botMes
 import { HubHttpError } from "./http-error.js";
 /** Bound for `screenStatus` / `screenOpen` / `screenStop` only. */
 export const SCREEN_REQUEST_TIMEOUT_MS = 15_000;
+const MESSAGE_GRANT_READ_BOUND = { ms: 10_000, code: "message_grants_read_timeout" };
 import { hubFetch, hubSocket, usesPinnedTransport, type HubSocket } from "./transport.js";
 import type { DownloadOptions } from "./downloads.js";
 import { PassiveAttachments, type AttachmentLease } from "./passive-attachments.js";
@@ -2540,6 +2541,17 @@ export class HubConnection {
     });
   }
 
+  // Bound both the initial snapshot and verification after a signed write.
+  // A timeout says nothing about the effective permissions or the write result.
+  async readBotMessageMesh(signal: AbortSignal) {
+    return botMessageMeshSnapshotSchema.parse(await this.httpRequest("/api/bot-messages/mesh", { signal }, MESSAGE_GRANT_READ_BOUND));
+  }
+  async readBotMessageGrants(signal?: AbortSignal) {
+    return botMessageGrantsSnapshotSchema.parse(await this.httpRequest("/api/bot-messages/grants", { signal }, MESSAGE_GRANT_READ_BOUND));
+  }
+  async readCrossHostMessageGrants(signal: AbortSignal) {
+    return crossHostMessageGrantsSnapshotSchema.parse(await this.httpRequest("/api/bot-messages/cross-host-grants", { signal }, MESSAGE_GRANT_READ_BOUND));
+  }
   async saveBotMessageMesh(raw: BotMessageMeshCommand, signal?: AbortSignal) {
     return this.duringMutation(async () => botMessageMeshSnapshotSchema.parse(await this.performMessageGrantRequest("/api/bot-messages/mesh", botMessageMeshCommandSchema.parse(raw), signal)));
   }
@@ -2596,7 +2608,7 @@ export class HubConnection {
     // Never replay after token renewal, route replacement, cancellation or reset.
     return this.httpRequest<T>(route, { ...init, body: JSON.stringify({ ...input, proof: { nonce: statement.nonce, signature } }) });
   }
-  /** `bound` (screen calls only): a shorter timeout whose expiry, like any
+  /** `bound`: a shorter timeout whose expiry, like any
    * abort, also ends the transport and body awaits here, so this request's own
    * cleanup runs at once even if a transport ignores abort. Without it the
    * request keeps the general 5-minute bound and unchanged semantics. */

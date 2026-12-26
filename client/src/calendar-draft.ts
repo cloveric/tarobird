@@ -4,11 +4,11 @@ import type { FollowedCalendar } from "./calendar-feeds.js";
 import { addDays, coveredDays, dayOf, momentOf, startOfDay, suggestedTime, timeOf } from "./calendar-dates.js";
 
 /** One entry on screen: from the owner's Hosts, from Google Calendar or from a calendar they follow by link. */
-export type CalendarEntry = { id: string; title: string; time: CalendarTime; notes: string; place?: string; repeats?: boolean; google?: GoogleCalendarEvent; feed?: FollowedCalendar };
+export type CalendarEntry = { id: string; title: string; time: CalendarTime; notes: string; place?: string; repeats?: boolean; google?: GoogleCalendarEvent; feed?: FollowedCalendar; privateSource?: { provider: string; account: string; name: string } };
 export const googleEntry = (event: GoogleCalendarEvent): CalendarEntry => ({ id: `google:${event.id}`, title: event.title, time: event.time, notes: event.notes, place: event.place, repeats: event.repeats, google: event });
 export const feedEntry = ({ event, feed }: { event: CalendarFeedEvent; feed: FollowedCalendar }): CalendarEntry => ({ id: event.id, title: event.title, time: event.time, notes: event.notes, place: event.place, repeats: event.repeats, feed });
 /** Changed where it comes from, not here. */
-export const isReadOnly = (entry: CalendarEntry): boolean => !!entry.feed || entry.google?.editable === false;
+export const isReadOnly = (entry: CalendarEntry): boolean => !!entry.privateSource || !!entry.feed || entry.google?.editable === false;
 
 /** What stands in the form. Empty text in a date or time field means that it is not filled in. */
 export type DraftFields = { title: string; allDay: boolean; fromDay: string; fromTime: string; toDay: string; toTime: string; notes: string };

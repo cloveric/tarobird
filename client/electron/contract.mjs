@@ -30,9 +30,9 @@ export const DESKTOP_COMMANDS = Object.freeze([
   'desktop_migration_inspect', 'desktop_migration_prepare', 'desktop_migration_read', 'desktop_migration_complete',
   'desktop_canvas_network', 'desktop_recover', 'desktop_native_state', 'desktop_window_read', 'desktop_window_size', 'desktop_window_position', 'desktop_window_side_minimum',
   'desktop_window_caption',
-  'desktop_window_fullscreen', 'desktop_window_focus', 'desktop_context_menu', 'desktop_open_url', 'desktop_project_star', 'desktop_project_login', 'desktop_clipboard_image',
+  'desktop_window_fullscreen', 'desktop_window_focus', 'desktop_context_menu', 'desktop_open_url', 'desktop_project_star', 'desktop_project_login', 'desktop_project_login_cancel', 'desktop_clipboard_image',
   DESKTOP_MEMORY_PRESSURE,
-  'desktop_cloud_account',
+  'desktop_cloud_account', 'desktop_calendar',
   'desktop_host_wake',
   'desktop_tray_activity',
   // The black tab at the top edge of the screen (macOS): switch, rows and results.

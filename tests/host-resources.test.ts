@@ -151,6 +151,17 @@ describe("host-resources parsers, Windows PS5.1 script, and formatting (#124)", 
 });
 
 describe("HubHostResources attribution, isolation, bounds, desktop detection, and stopping (#124)", () => {
+  it.runIf(process.platform === "darwin" || process.platform === "win32")("excludes the Hub's own process sampler from the process tree", async () => {
+    const hub = await HubServer.start({ stateDir: path.join(tempRoot, "hub-sampler") });
+    try {
+      const sample = await hub.hostResources.snapshot("owner", true, false, { includeMeta: true });
+      expect(sample.sampleMethod).toBe(process.platform === "win32" ? "win_perf_counter" : "ps_bsd_decay");
+      expect(sample.unattributed.some(p => p.ppid === process.pid && /^(ps|powershell\.exe)$/i.test(p.name))).toBe(false);
+    } finally {
+      await hub.close();
+    }
+  });
+
   it("attributes concurrent Bots accurately, isolates non-owner members and history, and separates turn_stop from process_tree kills", async () => {
     const hubPid = process.pid;
     const fakeSamples: OsProcessSample[] = [
@@ -739,6 +750,13 @@ describe("HubHostResources attribution, isolation, bounds, desktop detection, an
       expect(refreshed.sampleCached).toBe(false);
       expect(refreshed.sampledAt).toBe(fakeNow);
       expect(refreshed.history).toHaveLength(2);
+
+      // A host clock correction must not freeze the cache or history until wall time catches up.
+      fakeNow -= 60_000;
+      const corrected = await hub.hostResources.snapshot("owner", true, false, { includeMeta: true });
+      expect(corrected.sampleCached).toBe(false);
+      expect(corrected.sampledAt).toBe(fakeNow);
+      expect(corrected.history.map(point => point.at)).toEqual([fakeNow]);
     } finally {
       await hub.close();
     }

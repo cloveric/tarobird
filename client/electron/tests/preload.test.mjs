@@ -95,8 +95,8 @@ test('no project login or star request reaches IPC without an active user gestur
   assert.equal(requests, 0);
 });
 
-test('a project login made during a gesture goes to main once with only the expected key', async () => {
-  const requests = [], args = { publicKey: 'a'.repeat(60) };
+test('a project login made during a gesture forwards the Host key and request ID once', async () => {
+  const requests = [], args = { publicKey: 'a'.repeat(60), requestId: crypto.randomUUID() };
   const f = preload(async (channel, request) => {
     if (channel === NATIVE_BOOTSTRAP) return 'private-token';
     assert.equal(channel, NATIVE_REQUEST); requests.push(JSON.parse(JSON.stringify(request)));
@@ -106,4 +106,15 @@ test('a project login made during a gesture goes to main once with only the expe
   f.hide();
   await assert.rejects(f.api.invoke('desktop_project_login', f.clone(args)), /native_document_retired/);
   assert.deepEqual(requests, [{ command: 'desktop_project_login', args, token: 'private-token' }]);
+});
+
+test('unmount can withdraw its own login without a new gesture', async () => {
+  const requests = [], args = { publicKey: 'a'.repeat(60), requestId: crypto.randomUUID() };
+  const f = preload(async (channel, request) => {
+    if (channel === NATIVE_BOOTSTRAP) return 'private-token';
+    requests.push(JSON.parse(JSON.stringify(request)));
+    return { ok: true, result: null };
+  });
+  await f.api.invoke('desktop_project_login_cancel', f.clone(args));
+  assert.deepEqual(requests, [{ command: 'desktop_project_login_cancel', args, token: 'private-token' }]);
 });

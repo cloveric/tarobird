@@ -41,17 +41,41 @@ async function fixture(t, { platform = 'darwin', saved } = {}) {
 }
 const on = async (t, rows = [row('c1')]) => { const f = await fixture(t); await f.request({ action: 'set', enabled: true }); await f.update(rows); f.windows[0].page({ type: 'ready' }); return f; };
 
-test('the macOS switch is off by default, saved, and reported everywhere it can be changed', async t => {
+test('a new Mac stays idle without a greeting or writing a preference until the user makes a choice', async t => {
   const f = await fixture(t);
-  assert.deepEqual(await f.request({ action: 'get' }), { supported: true, enabled: false });
-  await f.update([row('c1')]); assert.equal(f.windows.length, 0, 'nothing opens while it is off');
-  const item = f.island.menuItems()[0]; assert.deepEqual([item.type, item.checked, item.label], ['checkbox', false, 'Show island at top of screen']);
-  item.click(); while (!f.island.enabled) await tick(); await tick();
-  assert.deepEqual(f.events.at(-1), ['desktop-island', { type: 'enabled', enabled: true }]); assert.ok(f.calls.includes('changed')); assert.equal(f.island.menuItems()[0].checked, true);
-  assert.deepEqual(JSON.parse(await readFile(path.join(f.profile, 'desktop-island.json'), 'utf8')), { version: 1, enabled: true });
+  assert.deepEqual(await f.request({ action: 'get' }), { supported: true, enabled: true });
+  await f.update([]); assert.equal(f.windows.length, 0);
+  await f.update([row('c1')]); f.windows[0].page({ type: 'ready' });
+  assert.equal(f.windows[0].shown, true);
+  assert.equal(f.windows[0].sent.at(-1).hello, false);
+  assert.deepEqual(await readdir(f.profile), []);
+});
+test('the macOS menu switch saves the off choice across launches and reports subsequent changes', async t => {
+  const f = await fixture(t);
+  const restart = () => new DesktopIsland({ electron: f.island.electron, profile: f.profile, platform: 'darwin' });
+  const item = f.island.menuItems()[0]; assert.deepEqual([item.type, item.checked, item.label], ['checkbox', true, 'Show island at top of screen']);
+  const changed = new Promise(resolve => { f.island.changed = resolve; });
+  await f.request({ action: 'get' }); item.click(); await changed;
+  assert.deepEqual(f.events.at(-1), ['desktop-island', { type: 'enabled', enabled: false }]);
+  assert.equal(f.island.menuItems()[0].checked, false);
+  assert.deepEqual(JSON.parse(await readFile(f.island.file, 'utf8')), { version: 1, enabled: false });
   assert.deepEqual(await readdir(f.profile), ['desktop-island.json'], 'no temporary file stays behind');
-  assert.deepEqual(await f.request({ action: 'set', enabled: false }), { supported: true, enabled: false });
-  assert.deepEqual(f.events.at(-1)[1], { type: 'enabled', enabled: false });
+  assert.equal(restart().enabled, false);
+  await f.update([row('c1')]); assert.equal(f.windows.length, 0, 'nothing opens while it is off');
+  assert.deepEqual(await f.request({ action: 'set', enabled: true }), { supported: true, enabled: true });
+  assert.deepEqual(f.events.at(-1)[1], { type: 'enabled', enabled: true });
+  assert.equal(restart().enabled, true);
+});
+test('a damaged or unreadable macOS preference stays off without being overwritten', async t => {
+  const f = await fixture(t);
+  const read = () => new DesktopIsland({ electron: f.island.electron, profile: f.profile, platform: 'darwin' }).enabled;
+  for (const saved of ['', 'null', '{}', '{"version":1,"enabled":"true"}', '{"version":2,"enabled":true}', '{"enabled":true}']) {
+    await writeFile(f.island.file, saved);
+    assert.equal(read(), false);
+    assert.equal(await readFile(f.island.file, 'utf8'), saved);
+  }
+  await rm(f.island.file); await mkdir(f.island.file);
+  assert.equal(read(), false);
 });
 test('a saved choice is read at start; damaged settings mean off; other systems have no island', async t => {
   assert.equal((await fixture(t, { saved: '{"version":1,"enabled":true}' })).island.enabled, true);
@@ -124,7 +148,7 @@ test('the window never takes focus, stays click-through, and gives the keyboard 
   await f.update([]); w.page({ type: 'idle', seq: seq() }); assert.equal(w.shown, false);
 });
 test('the greeting survives a page that reports itself empty before it has read anything', async t => {
-  const f = await fixture(t); await f.request({ action: 'set', enabled: true }); await f.update([]); const w = f.windows[0]; w.page({ type: 'ready' });
+  const f = await fixture(t, { saved: '{"version":1,"enabled":false}' }); await f.request({ action: 'set', enabled: true }); await f.update([]); const w = f.windows[0]; w.page({ type: 'ready' });
   assert.equal(w.sent.at(-1).hello, true); w.page({ type: 'idle', seq: 0 }); assert.equal(w.shown, true); w.page({ type: 'idle', seq: w.sent.at(-1).seq }); assert.equal(w.shown, false);
 });
 test('a press reaches the App only for what the shown row offers', async t => {

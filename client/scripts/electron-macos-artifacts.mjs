@@ -42,6 +42,7 @@ export async function verifyElectronMac(app, { team, production = false, arch, s
       'Contents/Resources/host/node',
       `Contents/Resources/host/dist/native/darwin-${arch}/tarobot-worker`,
       'Contents/Resources/native/tarobot-desktop-core',
+      'Contents/Resources/native/tarobird-calendar',
       'Contents/Resources/native/tarobot-desktop-native.node',
     ];
     for (const relative of required) await assertDarwinArch(path.join(app, relative), arch);

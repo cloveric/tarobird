@@ -176,14 +176,14 @@ backups still snapshot the database only; full bundles are explicit offline oper
 
 ## Google account
 
-A Google sign-in fills the workspace calendar. In
-**Settings → General → Google account**, or in the calendar tab, the host owner
-clicks **Sign in with Google** and allows access on Google's page. No file and no
-Google Cloud project is needed: release packages carry TaroBird's own sign-in client.
-It asks for one permission, events on calendars the person owns
-(`calendar.events.owned`). Events are shown in the App and changed only when the person
-does so; the host keeps no copy on disk and does not pass them to Bots or AI models.
-A build without it says so and shows no setup. Google returns to a loopback listener, so the sign-in must be finished in a browser on the
+The Host owner can connect the editable primary calendar in
+**Settings → General → Google account**. A package that includes TaroBird's
+desktop client requests access to events on calendars the person owns
+(`calendar.events.owned`). The Host keeps no event copy on disk and does not pass
+these events to Bots or AI models. If the package lacks a client, install a
+configured build or follow the Host configuration steps below. The Host gives an
+existing independent configuration priority over the packaged client.
+Google returns to a loopback listener, so the sign-in must be finished in a browser on the
 host computer; from another device the App says so instead of opening Google. Phones
 and other clients use the connected host's authorization. A sign-in made before the
 calendar existed keeps exporting documents and asks for one more consent before it
@@ -244,33 +244,44 @@ References: [Google installed-app OAuth](https://developers.google.com/identity/
 
 ## Workspace calendar
 
-The calendar tab of the desktop workspace shows three kinds of entries in one month
-and one agenda. Blue paper is Google, yellow Outlook, orange TaroBird, green another
-link and lavender a whole day; what is over fades. **My calendars** connects, removes
-and hides sources; a hidden one stays connected and is hidden on this device only.
+Open **Calendar → Add calendar account** or **My calendars → Add calendar account**.
+Choose the local Host in the desktop App for private accounts. The selected Host,
+owner and desktop profile scope the connection. Switching to another Host hides
+those accounts. The existing TaroBird calendar still syncs between the owner's Hosts.
 
-| Source | Where it is stored | In TaroBird |
-| --- | --- | --- |
-| TaroBird | the host's `hub.sqlite`, per user, included in backups | create, edit, delete |
-| Google | Google; the host keeps no copy on disk | create, edit, delete in the primary calendar |
-| Outlook or another calendar link | the publisher; the host stores only the address | view |
+| Source | Access and storage |
+| --- | --- |
+| TaroBird | Create, edit and delete in the owner's calendar. Included in Host backups. |
+| Host Google account | Existing primary-calendar editing and Docs consent in Settings are unchanged. |
+| Google | Desktop sign-in in the system browser. Read calendar lists and events only. |
+| Microsoft | Microsoft 365 work/school or personal Outlook.com via Microsoft Graph. Read basic calendar information only. |
+| Calendars on this Mac | macOS requires full calendar access to read. The App lists calendars, including configured Exchange and iCloud accounts, then reads events only from checked calendars. |
+| Other → Exchange Server | On macOS, enter the verified HTTPS EWS URL or origin. Uses FindFolder and FindItem with CalendarView. Requires an existing Basic challenge. NTLM, Kerberos, enterprise SSO and hybrid modern authentication aren't implemented. |
+| Other → CalDAV | On macOS, enter a verified HTTPS principal, home or calendar collection URL and username. Basic authentication with an app password is supported. Discovery follows current-user-principal and calendar-home-set on the same origin. |
+| Other → Subscribe by URL | Existing read-only ICS/webcal link on the selected Host. Anyone with the link may see the calendar. |
+| Other → Import an .ics file | One read-only snapshot in the desktop profile. Maximum 1 MB. Reimporting the same file is rejected. |
 
-Google and link sources are owner-only. A change to a repeating Google event applies
-to that one date. Google meetings with guests or another organizer are view-only here
-and open in Google Calendar.
+Use the server URL supplied by IT. Authentication is never downgraded automatically.
+Keep TLS verification enabled and use the corporate trust store or VPN where required.
+An organization that only supports integrated authentication can also make calendars
+available via an existing macOS account. Microsoft 365 sign-in requires no publication.
 
-An Outlook calendar is followed by the ICS address that Outlook on the web creates
-under **Settings → Shared calendars → Publish a calendar**. This also covers work
-accounts on a company domain, where a sign-in would need the IT administrator to
-approve calendar access first. The administrator can turn publishing off. Anyone who
-has the address can read the published calendar, so treat it like a password. Outlook
-publishes three months back and ahead unless the administrator changes it, and the
-publisher decides how soon a change appears.
+The desktop App uses the OS-backed Electron vault for private credentials, calendar
+selections and imported snapshots. No credentials are returned by the bridge. It
+does not store fetched private events on disk, expose an API to Bots, or add private
+events to synchronized TaroBird records. The desktop account actions have no CLI
+equivalent. Existing Host Google commands continue to require independent configuration.
+Disconnect removes the local account and its saved data. Manage upstream consent in
+Google or Microsoft account settings, or change macOS calendar permission in
+System Settings → Privacy & Security → Calendars. Disconnecting the separate
+Host Google sign-in may also stop Docs exports, as shown in its confirmation.
 
-The host reads an address over HTTPS from public addresses only, up to 10 MB, and
-keeps the events in memory. It reads an address again after ten minutes or when the
-person refreshes. A repetition rule it cannot read shows its first occurrence only.
-The calendar creates no reminders and no repeating entries.
+Select calendars after connecting. Use Refresh to discover new calendars and
+Reconnect after a permission change. At most 12 private accounts, 200 calendars
+per account, 24 selected calendars and 1,500 displayed private events per read
+are supported. A large calendar may need a smaller selection. Some recurrence
+rules in ICS files are unsupported and show only the initial occurrence.
+Links still use the Host's bounded public HTTPS reader and ten-minute refresh cache.
 
 ## Dual-route listeners and monitoring
 

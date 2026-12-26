@@ -1,4 +1,5 @@
 .workspace-rail-footer {
+  container: resources-footer / inline-size;
   display: flex;
   align-items: center;
   justify-content: flex-end;
@@ -64,6 +65,27 @@
   width: 1px;
   height: 10px;
   background: var(--border);
+}
+
+/* Leave space for the CLI update badge without losing either reading or the CPU scale. */
+@container resources-footer (max-width: 300px) {
+  .resources-footer-metrics {
+    display: inline-grid;
+    justify-items: end;
+    line-height: 12px;
+    row-gap: 0;
+  }
+
+  .resources-footer-metrics i {
+    display: none;
+  }
+}
+
+@container resources-footer (max-width: 380px) {
+  /* The history icon and timestamp in the button description still identify old readings. */
+  .resources-footer-stale {
+    display: none;
+  }
 }
 
 /* Centered desktop modal dialog matching PreferencesPanel / OperationsPanel */
@@ -252,12 +274,6 @@
   background: var(--bg);
   border: 1px solid var(--border);
   color: var(--text);
-}
-
-.resources-pill-note {
-  font-size: 11px;
-  font-weight: 450;
-  color: var(--muted);
 }
 
 .resources-meta-row {

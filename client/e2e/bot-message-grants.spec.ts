@@ -1135,3 +1135,91 @@ test("network-wide switch discards the stale state on disconnect and only reads 
     expect(posts).toBe(1);
   } finally { release.resolve(); await f.close(); }
 });
+
+// Hold one real snapshot past cancellation. The fetch and body variants both
+// ignore abort, so an AbortController timer alone cannot pass these tests.
+async function stallGrantRead(page: Page, path: string, stage: "fetch" | "body") {
+  await page.evaluate(({ path, stage }) => {
+    delete document.documentElement.dataset.grantHeld;
+    const request = window.fetch;
+    window.fetch = async (input, init) => {
+      if (!String(input).endsWith(path) || (init?.method ?? "GET") !== "GET") return request(input, init);
+      window.fetch = request;
+      const response = await request(input, init);
+      const snapshot = await response.json();
+      const wait = () => new Promise<void>(resolve => {
+        window.addEventListener("release-grant", () => resolve(), { once: true });
+        document.documentElement.dataset.grantHeld = "true";
+      });
+      if (stage === "fetch") await wait();
+      response.json = async () => {
+        if (stage === "body") await wait();
+        return snapshot;
+      };
+      return response;
+    };
+  }, { path, stage });
+}
+
+async function releaseGrantRead(page: Page) {
+  await page.evaluate(() => {
+    window.dispatchEvent(new Event("release-grant"));
+    return new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve())));
+  });
+}
+
+for (const afterSave of [false, true]) test(`network-wide switch bounds ${afterSave ? "readback" : "first read"} and retries only GET`, async ({ page }) => {
+  const f = await fixture(page, false, false, afterSave);
+  const settings = page.locator(".message-grants-settings"), toggle = settings.getByRole("switch");
+  const path = "/api/bot-messages/mesh";
+  let posts = 0;
+  page.on("request", request => { if (request.url().endsWith(path) && request.method() === "POST") posts++; });
+  try {
+    await stallGrantRead(page, path, afterSave ? "fetch" : "body");
+    if (afterSave) await toggle.click();
+    else await openGrants(page);
+    await expect(page.locator("html")).toHaveAttribute("data-grant-held", "true");
+    await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+    const alert = settings.getByRole("alert");
+    await expect(alert).toContainText("读取消息授权超时", { timeout: 13_000 });
+    if (afterSave) await expect(alert).toContainText("尚未确认保存结果");
+    await expect(settings).toHaveAttribute("aria-busy", "false");
+    await expect(toggle).toHaveCount(0);
+    await expect(panel(page)).toHaveCount(0);
+    // A second slow read on focus must not swallow an explicit retry.
+    await stallGrantRead(page, path, "body");
+    await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+    await expect(page.locator("html")).toHaveAttribute("data-grant-held", "true");
+    // Simulate another owner changing the Host while the first GET is stuck.
+    const current = await f.hub.botMessages.readMesh("owner", guard);
+    expect(current.enabled).toBe(afterSave);
+    await f.hub.botMessages.updateMesh("owner", "fixture", {
+      operation: "bot-message-mesh", enabled: !afterSave, revision: current.revision,
+    }, guard, guard);
+    await alert.getByRole("button", { name: "重新载入" }).click();
+    await expect(toggle).toBeEnabled();
+    await expect(toggle).toHaveAttribute("aria-checked", String(!afterSave));
+    await releaseGrantRead(page);
+    await expect(toggle).toHaveAttribute("aria-checked", String(!afterSave));
+    expect(posts).toBe(afterSave ? 1 : 0);
+  } finally { await f.close(); }
+});
+
+test("leaving cross-host permissions cancels the old read and preserves the new draft", async ({ page }) => {
+  const f = await fixture(page), remote = await crossPeer(f);
+  try {
+    await stallGrantRead(page, "/api/bot-messages/cross-host-grants", "body");
+    await page.getByRole("button", { name: "跨主机", exact: true }).click();
+    await expect(page.locator("html")).toHaveAttribute("data-grant-held", "true");
+    const navigation = page.getByRole("navigation", { name: "设置分类" });
+    await navigation.getByRole("button", { name: /^通用/ }).click();
+    await f.hub.botMessages.grant({ sourceHost: remote.id, sourceBot: "existing", targetBot: "alpha" }, guard);
+    await navigation.getByRole("button", { name: /^Bot 消息授权/ }).click();
+    const target = page.getByRole("checkbox", { name: "允许 来源电脑 · existing → 研究助手" });
+    await expect(target).toBeChecked();
+    await target.uncheck();
+    await releaseGrantRead(page);
+    await expect(target).not.toBeChecked();
+    await expect(page.getByRole("button", { name: "保存授权", exact: true })).toBeEnabled();
+  } finally { await remote.peer.close(); await f.close(); }
+});
