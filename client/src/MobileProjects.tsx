@@ -1,11 +1,12 @@
 import { ArrowLeft, ArrowUpRight, ChevronRight, CircleDot, GitPullRequest, Plus, Search, X } from "lucide-react";
 import { useState, useSyncExternalStore } from "react";
 import { GithubIcon } from "./GithubIcon.js";
+import { ProjectGitHub } from "./ProjectGitHub.js";
 import { t, useLocale } from "./i18n.js";
 import type { MobileInboxState } from "./mobile-inbox-store.js";
 import { RepositoryDialog } from "./ProjectDialogs.js";
 import { EntryPicture, hostLabel, kindLabel, ProjectUpdates, StateMark, stateLabel } from "./ProjectViews.js";
-import { pullLabel, workProblem } from "./ProjectWork.js";
+import { pullLabel } from "./ProjectWork.js";
 import { buildProjects, filterProjects, openWork, projectCandidates, projectSections, type ProjectHost, type ProjectView, type ProjectWorkflow, type PullRow, type WorkRow } from "./project-model.js";
 import { readProjects, subscribeProjects } from "./project-store.js";
 import { useProjectWork } from "./project-work.js";
@@ -64,7 +65,7 @@ export default function MobileProjects(props: Props) {
         <GithubIcon size={32}/><strong>{t("按 GitHub 项目整理对话")}</strong>
         <button type="button" className="primary" onClick={() => setPicking(true)}>{t("选择仓库")}</button>
       </div>)}
-      {picking && <RepositoryDialog phone key={scope.filter(host => host.connection.projectsAvailable).map(host => host.publicKey).join(",")} hosts={scope} close={() => setPicking(false)} added={ids => { setPicking(false); change({ query: "", id: ids[0] }); }}/>}
+      {picking && <RepositoryDialog phone key={filter} hosts={scope} close={() => setPicking(false)} added={ids => { setPicking(false); change({ query: "", id: ids[0] }); }}/>}
     </>}
   </div>;
 }
@@ -102,7 +103,7 @@ function Details({ project, hosts, state, change, select, openWorkflow }: Props 
         <ChevronRight size={16} aria-hidden="true"/>
       </button>)}
     </> : <>
-      {failed?.error && <p role="alert">{workProblem(failed.error, failed.name)} <button type="button" disabled={github.loading} onClick={github.retry}>{t("重试")}</button></p>}
+      {failed?.error && <ProjectGitHub key={failed.error.publicKey} source={failed.error} repository={failed.name} busy={github.loading} retry={github.retry}/>}
       {!read && !failed && <p role="status">{github.offered ? t("正在读取 PR 和 Issue…") : t("请连接支持 GitHub 项目的主机")}</p>}
       {read && !tasks.length && !failed && <p>{section === "pulls" ? t("没有打开的 PR") : t("没有打开的 Issue")}</p>}
       {tasks.map(row => <a className="mp-row mp-task" key={row.key} href={row.url} target="_blank" rel="noopener noreferrer">

@@ -5,7 +5,7 @@ import { HubHttpError } from './http-error.js';
 
 /** What is open on GitHub, by repository in lower case. One Host with a signed-in GitHub CLI is
  * enough for the lists; every Host says which of its conversations they belong to. */
-export type RepositoryWork = { work?: ProjectWork; links: Record<string, ProjectLinks>; error?: { code: string; host: string }; at: number };
+export type RepositoryWork = { work?: ProjectWork; links: Record<string, ProjectLinks>; error?: { code: string; host: string; publicKey: string }; at: number };
 export type WorkSnapshot = Readonly<Record<string, RepositoryWork>>;
 export type WorkHost = { name: string; publicKey: string; connection: Pick<HubConnection, 'projectWorkAvailable' | 'projectWork' | 'projectLinks' | 'subscribe'> };
 
@@ -41,7 +41,7 @@ async function refreshRepository(repository: string, hosts: readonly WorkHost[],
     try { work = await host.connection.projectWork(repository); }
     catch (reason) {
       const code = reason instanceof HubHttpError ? reason.code ?? 'failed' : 'failed';
-      if (!error || weight(code) > weight(error.code)) error = { code, host: host.name };
+      if (!error || weight(code) > weight(error.code)) error = { code, host: host.name, publicKey: host.publicKey };
       continue;
     }
     answered.set(key, host.publicKey);

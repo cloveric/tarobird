@@ -1,4 +1,4 @@
-import { expect, test, type Page } from "@playwright/test";
+import { expect, test, type Locator, type Page } from "@playwright/test";
 import { execFile } from "node:child_process";
 import { mkdtemp, rm } from "node:fs/promises";
 import os from "node:os";
@@ -20,6 +20,23 @@ const rail = (page: Page) => workspace(page).getByRole("group", { name: "列表�
 const repository = (name: string, daysAgo: number, fields = {}) => ({ name, fork: false, archived: false, private: false, pushedAt: Date.now() - daysAgo * 86_400_000, ...fields });
 
 const noWork = async (): Promise<ProjectWork> => ({ pulls: [], issues: [] });
+
+async function copyProjectLogin(page: Page, panel: Locator, host: string) {
+  const command = "gh auth login --hostname github.com --web --skip-ssh-key";
+  const writes: string[] = [];
+  await page.exposeFunction("recordProjectCopy", (text: string) => { writes.push(text); });
+  await page.evaluate(() => Object.defineProperty(navigator, "clipboard", { configurable: true,
+    value: { writeText: (window as Window & { recordProjectCopy?: (text: string) => Promise<void> }).recordProjectCopy } }));
+  await panel.getByRole("button", { name: "连接 GitHub", exact: true }).click();
+  await expect(panel.locator(".project-gh-help")).toContainText(host);
+  await expect(panel.locator(".project-gh-help code")).toHaveText(command);
+  // A paired Host at a loopback address is still remote to the browser.
+  await expect(panel.getByRole("button", { name: "在本机登录" })).toHaveCount(0);
+  expect(writes).toEqual([]);
+  await panel.getByRole("button", { name: "复制登录命令" }).click();
+  await expect(panel.getByText("已复制", { exact: true })).toBeVisible();
+  expect(writes).toEqual([command]);
+}
 
 async function pair(page: Page, hub: HubServer, name: string, add = false) {
   await hub.profile.update({ name, revision: (await hub.profile.read()).revision });
@@ -67,24 +84,31 @@ test("projects collect conversations, groups and Teamwork from every Host by rep
     await rail(page).getByRole("button", { name: "按项目", exact: true }).click();
     await expect(projectPage(page).getByRole("heading", { name: "按 GitHub 项目整理对话", exact: true })).toBeVisible();
     // Force both arrival orders: the Host where signing in is enough should be suggested first.
-    const reply = (hub: HubServer) => page.waitForResponse(response => response.url() === hub.url + "/api/projects/repositories" && response.status() === 409, { timeout: 10_000 });
-    const first = reply(b);
-    await projectPage(page).getByRole("button", { name: "选择仓库", exact: true }).click();
-
-    await (await first).finished();
+    const reply = (hub: HubServer) => page.waitForResponse(response => response.url() === hub.url + "/api/projects/repositories" && response.status() === 409);
+    const [first] = await Promise.all([reply(b), projectPage(page).getByRole("button", { name: "选择仓库", exact: true }).click()]);
+    await first.finished();
     releaseAlpha();
     // A signed-out GitHub CLI says so; repositories in use can still be picked.
     const picker = page.getByRole("dialog", { name: "选择要管理的仓库", exact: true });
-    await expect(picker.getByRole("alert")).toContainText("Fixture Alpha 上的 GitHub CLI 还没有登录");
+    await expect(picker.getByRole("alert").first()).toContainText("Fixture Alpha 上的 GitHub CLI 还没有登录");
     await expect(picker.locator("[data-repository='octo/demo']")).toContainText("2 个对话");
+    await expect(picker.getByRole("alert").last()).toContainText("Fixture Bravo 上没有安装");
+    await expect(picker.getByRole("link", { name: "安装 GitHub CLI" })).toHaveAttribute("href", "https://cli.github.com/");
+    await copyProjectLogin(page, picker, "Fixture Alpha");
+    const demo = picker.locator("[data-repository='octo/demo'] input");
+    await demo.check();
     reverse = true;
-    const second = reply(a);
-    await picker.getByRole("button", { name: "重试", exact: true }).click();
-    await (await second).finished();
+    const [second] = await Promise.all([reply(a), picker.getByRole("button", { name: "重试", exact: true }).click()]);
+    await second.finished();
     releaseBravo();
-    await expect(picker.getByRole("alert")).toContainText("Fixture Alpha 上的 GitHub CLI 还没有登录");
+    await expect(picker.getByRole("alert").first()).toContainText("Fixture Alpha 上的 GitHub CLI 还没有登录");
+    await expect(demo).toBeChecked();
     github.signedOut = false;
     await picker.getByRole("button", { name: "重试", exact: true }).click();
+    await expect(picker.getByText("Fixture Alpha 已连接 GitHub")).toBeVisible();
+    await expect(picker.getByRole("alert")).toContainText("Fixture Bravo 上没有安装");
+    await expect(picker.getByRole("button", { name: "连接 GitHub" })).toHaveCount(0);
+    await expect(demo).toBeChecked();
     // The signed-in account's repositories first, without archived ones.
     await expect(picker.locator("[data-repository]")).toHaveCount(2);
     await picker.getByRole("button", { name: "显示", exact: true }).click();
@@ -92,7 +116,7 @@ test("projects collect conversations, groups and Teamwork from every Host by rep
     await picker.getByLabel("仓库所有者", { exact: true }).selectOption({ label: "team" });
     await expect(picker.locator("[data-repository]")).toHaveCount(1);
     await picker.getByLabel("仓库所有者", { exact: true }).selectOption({ label: "全部所有者" });
-    await picker.locator("[data-repository='octo/demo']").click();
+    await expect(demo).toBeChecked();
     await picker.locator("[data-repository='octo/site']").click();
     await picker.getByRole("button", { name: "添加 2 个", exact: true }).click();
 
@@ -281,6 +305,12 @@ test("a project shows its open pull requests and Issues, and hands them to a con
 
     // One Host without the GitHub CLI and one that is signed out: the second is worth fixing.
     await expect(projectPage(page).getByRole("alert")).toContainText("Fixture Bravo 上的 GitHub CLI 还没有登录");
+    await copyProjectLogin(page, projectPage(page), "Fixture Bravo");
+    github.problem = "github_cli_failed";
+    await projectPage(page).getByRole("button", { name: "重试", exact: true }).click();
+    await expect(projectPage(page).getByRole("alert")).toContainText("Fixture Bravo 无法读取 octo/demo");
+    await expect(projectPage(page).getByRole("alert")).toContainText("仓库权限");
+    await expect(projectPage(page).getByRole("button", { name: "连接 GitHub" })).toHaveCount(0);
     github.problem = undefined;
     await projectPage(page).getByRole("button", { name: "重试", exact: true }).click();
     const work = (number: number) => projectPage(page).locator(`[data-work="octo/demo#${number}"]`);
@@ -348,9 +378,13 @@ test.describe("phone projects", () => {
 
   test("pick a repository, open its chat, return, and read issues and PRs", async ({ page }) => {
     const root = await mkdtemp(path.join(os.tmpdir(), "phone-projects-"));
+    let signedOut = true;
     const at = Date.now(), long = "octo/a-very-long-name-for-a-repository";
     const hub = await HubServer.start({ stateDir: path.join(root, "host"), clientDir: path.resolve("dist"), githubCli: {
-      repositories: async () => ({ login: "octo", repositories: [repository("octo/demo", 0), repository(long, 1)], truncated: false }),
+      repositories: async () => {
+        if (signedOut) throw new HubError("github_cli_signed_out", 409);
+        return { login: "octo", repositories: [repository("octo/demo", 0), repository(long, 1)], truncated: false };
+      },
       work: async () => ({ pulls: [{ number: 21, title: "Polish layout", state: "ready", updatedAt: at }], issues: [{ number: 8, title: "Slow start", updatedAt: at }] }),
     } });
     try {
@@ -367,6 +401,12 @@ test.describe("phone projects", () => {
       const dialog = page.getByRole("dialog", { name: "选择要管理的仓库" });
       await expect(dialog).toBeVisible();
       expect((await dialog.boundingBox())!.height).toBe(780);
+      await copyProjectLogin(page, dialog, "Fixture");
+      expect(await dialog.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
+      signedOut = false;
+      await button("重试").click();
+      await expect(dialog.getByText("Fixture 已连接 GitHub")).toBeVisible();
+      await expect(button("连接 GitHub")).toHaveCount(0);
       for (const repo of ["octo/demo", long]) await dialog.locator(`[data-repository="${repo}"] input`).check();
       await button("添加 2 个").click();
       const panel = page.locator(".mobile-projects:visible");

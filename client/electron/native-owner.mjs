@@ -110,7 +110,7 @@ export class NativeOwner {
       if (!this.services) throw new Error('desktop_service_unavailable');
       const serviceGeneration = this.#serviceGeneration;
       const active = () => serviceGeneration === this.#serviceGeneration && !this.#destroyed
-        && (!['desktop_tray_activity', 'desktop_calendar'].includes(request.command) || this.#token === request.token);
+        && (!['desktop_tray_activity', 'desktop_calendar', 'desktop_project_login', 'desktop_project_login_cancel'].includes(request.command) || this.#token === request.token);
       const result = await this.services.request(request.command, request.args, active);
       if (!active()) throw new Error('native_document_retired');
       return result;

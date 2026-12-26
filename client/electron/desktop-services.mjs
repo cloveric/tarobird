@@ -22,8 +22,13 @@ import { QUIT_HOST_COMMANDS } from './quit-host.mjs';
 import { nativePluginId } from './native-plugin-package.mjs';
 import { ISLAND_COMMAND } from './island.mjs';
 
+import { projectLoginService } from './project-login.mjs';
 import { projectStarService } from './project-star.mjs';
 
+const startProjectLogin = projectLoginService();
+const loginArgs = z.object({ publicKey: z.string().min(32).max(256), requestId: z.uuid() }).strict();
+// One local CLI across all controller windows. Claim it before any async Host lookup.
+let pendingProjectLogin;
 const projectStar = projectStarService();
 const empty = z.object({}).strict();
 const point = z.object({ x: z.number().finite().min(-100000).max(100000), y: z.number().finite().min(-100000).max(100000) }).strict();
@@ -45,6 +50,7 @@ const schemas = {
   desktop_window_side_minimum: z.object({ width: z.number().finite().min(100).max(20000).nullable() }).strict(),
   desktop_window_position: point, desktop_window_fullscreen: enabled, desktop_window_focus: empty,
   desktop_context_menu: z.object({ items: z.array(z.object({ item: z.enum([...Object.keys(menus), 'Separator']), text: z.string().max(80).optional() }).strict()).min(1).max(12), point }).strict(),
+  desktop_project_login: loginArgs, desktop_project_login_cancel: loginArgs,
   desktop_project_star: z.object({ login: z.string().regex(/^[a-zA-Z0-9-]{1,39}$/).optional() }).strict(),
   desktop_open_url: z.object({ url: z.string().max(8192) }).strict(),
   desktop_launch_links: empty, desktop_autostart_get: empty, desktop_autostart_set: enabled,
@@ -105,7 +111,8 @@ const readMemoryPressure = createMemoryPressureProbe();
 /** Main-owned OS operations. No renderer-selected executable, IPC channel,
  * filesystem root, arbitrary shell, or BrowserWindow object crosses the bridge. */
 export class DesktopServices {
-  constructor(window, electron, { nativeConfig, platform = process.platform, launchLinks = () => [], addon, badgeChanged = () => {}, trayActivityChanged, migration, autostart, setGlobalShortcut, updater, restart, reveal, devTools = false, screenService, cloudAccountOrigin, icon, quitHost, nativePlugins, island } = {}) {
+  constructor(window, electron, { nativeConfig, platform = process.platform, launchLinks = () => [], addon, badgeChanged = () => {}, trayActivityChanged, migration, autostart, setGlobalShortcut, updater, restart, reveal, devTools = false, screenService, cloudAccountOrigin, icon, quitHost, nativePlugins, island, localHostStatus, projectLogin = startProjectLogin } = {}) {
+    this.localHostStatus = localHostStatus; this.projectLogin = projectLogin;
     this.window = window; this.electron = electron; this.platform = platform; this.launchLinks = launchLinks; this.quitHost = quitHost; this.nativePlugins = nativePlugins; this.island = island;
     this.files = new DesktopFiles(window, electron, { platform, ...(addon ? { mark: file => addon.markSavedFile(file) } : {}) });
     this.addon = addon; this.screenService = screenService; this.screenEpoch = 0;
@@ -287,6 +294,33 @@ export class DesktopServices {
         finally { if (this.menu === menu) this.menu = undefined; }
         return null;
       }
+      case 'desktop_project_login_cancel': {
+        const pending = pendingProjectLogin;
+        if (pending?.owner === this && pending.publicKey === args.publicKey && pending.requestId === args.requestId) pending.controller.abort();
+        return null;
+      }
+      case 'desktop_project_login': {
+        const focused = () => active() && !w.isDestroyed() && w.isFocused();
+        if (!focused()) throw new Error('user_gesture_required');
+        if (pendingProjectLogin) return 'busy';
+        const controller = new AbortController(), { signal } = controller;
+        pendingProjectLogin = { owner: this, ...args, controller };
+        // A late status response must not launch a terminal or hold the lock
+        // for the Host helper's much longer general command timeout.
+        const timeout = setTimeout(() => controller.abort(), 10_000);
+        try {
+          const cancelled = new Promise(resolve => signal.addEventListener('abort', () => resolve(null), { once: true }));
+          const host = await Promise.race([this.localHostStatus?.(), cancelled]);
+          clearTimeout(timeout);
+          if (signal.aborted) return 'unavailable';
+          if (!host || host.publicKey !== args.publicKey) throw new Error('local_host_required');
+          if (!focused()) throw new Error('user_gesture_required');
+          return await this.projectLogin(() => !signal.aborted && focused(), signal);
+        } finally {
+          clearTimeout(timeout);
+          pendingProjectLogin = undefined;
+        }
+      }
       case 'desktop_project_star':
         if (args.login && (!active() || !w.isFocused())) throw new Error('user_gesture_required');
         return projectStar(args.login);
@@ -371,7 +405,11 @@ export class DesktopServices {
     this.sideMinimum = undefined;
   }
   retireScreen() { this.screenEpoch++; this.screenViewers?.retire(); }
-  retire() { this.calendar.retire(); this.trayActivityChanged?.(this.window); this.island?.retire(this.window); this.restoreSideMinimum(); this.retireScreen(); this.menu?.closePopup(this.window); this.menu = undefined; this.files.retire(); this.notifications.retire(); this.migration?.retire(); this.browser.retire(); }
+  retire() {
+    if (pendingProjectLogin?.owner === this) pendingProjectLogin.controller.abort();
+    this.calendar.retire();
+    this.trayActivityChanged?.(this.window); this.island?.retire(this.window); this.restoreSideMinimum(); this.retireScreen(); this.menu?.closePopup(this.window); this.menu = undefined; this.files.retire(); this.notifications.retire(); this.migration?.retire(); this.browser.retire();
+  }
   dispose() { this.retire(); this.browser.dispose(); this.notifications.dispose(); for (const stop of this.cleanups.splice(0)) stop(); }
   finishInstall(installed) {
     // A verified replacement can still report Host restart failure. Retain the

@@ -2,6 +2,7 @@ import { LoaderCircle, Search } from "lucide-react";
 import { useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { isProject, PROJECT_ITEMS_LIMIT, PROJECTS_LIMIT, sameRepository, type ProjectRepositories, type ProjectRepository } from "../../src/client-protocol/projects.js";
 import { formatRowTime } from "./conversation-inbox.js";
+import { ProjectGitHub } from "./ProjectGitHub.js";
 import { CreationDialog } from "./CreationDialog.js";
 import { HubHttpError } from "./http-error.js";
 import { t, useLocale } from "./i18n.js";
@@ -10,12 +11,6 @@ import { changeProject, readProjects, saveProject, subscribeProjects } from "./p
 
 const ROWS = 200, REPOSITORIES_LIMIT = 50;
 type HostRepositories = { host: ProjectHost; value?: ProjectRepositories; error?: string };
-
-function problem({ host, error }: HostRepositories): string {
-  return error === "github_cli_missing" ? t("{0} 上没有安装 GitHub CLI（gh）。安装并登录后，就能从全部仓库里选。", host.name)
-    : error === "github_cli_signed_out" ? t("{0} 上的 GitHub CLI 还没有登录。在那台电脑的终端运行 gh auth login，然后重试。", host.name)
-      : t("{0} 暂时读不到 GitHub 仓库，请重试。", host.name);
-}
 
 /** Pick repositories: new projects from the list, or (with `project`) the repositories of one project.
  * The list comes from the GitHub CLI signed in on the Hosts; TaroBird never sees its token. */
@@ -26,15 +21,24 @@ export function RepositoryDialog({ hosts, project, close, added, phone = false }
   const [query, setQuery] = useState(""), [owner, setOwner] = useState<string>(), [hidden, setHidden] = useState(false), [together, setTogether] = useState(false);
   const [initial] = useState(() => [...project?.repositories ?? []]);
   const [selection, setChosen] = useState<string[]>(initial);
-  const search = useRef<HTMLInputElement>(null), reachable = useRef(hosts.filter(host => host.connection.projectsAvailable)).current;
+  const search = useRef<HTMLInputElement>(null);
+  // The picker can open before a paired Host has supplied its directory or capabilities.
+  // Observe the set of usable Hosts without resetting the user's choices on reconnect.
+  const available = () => hosts.filter(host => host.connection.projectsAvailable);
+  const ready = useSyncExternalStore(listener => {
+    const stops = hosts.map(host => host.connection.subscribe(listener));
+    return () => { for (const stop of stops) stop(); };
+  }, () => available().map(host => host.publicKey).join("\n"), () => "");
+  const latest = useRef(available); latest.current = available;
   useEffect(() => {
     let alive = true;
+    const reachable = latest.current();
     setLoading(true); setAnswers([]);
     void Promise.all(reachable.map(host => host.connection.projectRepositories().then((value): HostRepositories => ({ host, value }),
       (error: unknown): HostRepositories => ({ host, error: error instanceof HubHttpError ? error.code ?? "failed" : "failed" })).then(answer => { if (alive) setAnswers(old => [...old, answer].sort((a, b) => reachable.indexOf(a.host) - reachable.indexOf(b.host))); })))
       .then(() => { if (alive) setLoading(false); });
     return () => { alive = false; };
-  }, [reachable, attempt]);
+  }, [ready, attempt]);
 
   const repositories = new Map<string, ProjectRepository>();
   for (const { value } of answers) for (const repository of value?.repositories ?? []) repositories.set(repository.name.toLowerCase(), repository);
@@ -42,11 +46,12 @@ export function RepositoryDialog({ hosts, project, close, added, phone = false }
   // Without a signed-in GitHub CLI, the repositories conversations already work in can still be picked.
   for (const [key, item] of used) if (!repositories.has(key)) repositories.set(key, { name: item.name, fork: false, archived: false, private: false, pushedAt: 0 });
   for (const name of project?.repositories ?? []) if (!repositories.has(name.toLowerCase())) repositories.set(name.toLowerCase(), { name, fork: false, archived: false, private: false, pushedAt: 0 });
-  const login = answers.find(answer => answer.value?.login)?.value?.login;
+  const logins = new Set(answers.flatMap(answer => answer.value?.login ? [answer.value.login] : []));
+  const login = logins.size === 1 ? [...logins][0] : undefined;
   const ownerOf = (name: string) => name.split("/")[0]!;
   const owners = [...new Map([...(login ? [login] : []), ...[...repositories.values()].map(repository => ownerOf(repository.name))].map(name => [name.toLowerCase(), name])).values()];
   // The signed-in account first; "" stands for every owner.
-  const shownOwner = owner ?? (login && owners.length > 1 ? login : "");
+  const shownOwner = owner === undefined ? (login && owners.length > 1 ? login : "") : owners.includes(owner) ? owner : "";
   const words = query.trim().toLowerCase();
   const inOwner = [...repositories.values()].filter(repository => !shownOwner || sameRepository(ownerOf(repository.name), shownOwner));
   const dormant = (repository: ProjectRepository) => (repository.fork || repository.archived) && !used.has(repository.name.toLowerCase());
@@ -65,11 +70,11 @@ export function RepositoryDialog({ hosts, project, close, added, phone = false }
   const adding = together && chosen.length > 1 ? 1 : chosen.length, full = !project && projects.length + adding > PROJECTS_LIMIT;
   const repositoryLimit = project ? editProjectRepositories(project.repositories, initial, chosen).length > REPOSITORIES_LIMIT
     : together && chosen.length > REPOSITORIES_LIMIT;
-  // Network timing must not decide which Host we suggest. Prefer a sign-in to an installation.
-  const failed = !loading && !answers.some(answer => answer.value)
-    ? answers.find(answer => answer.error === "github_cli_signed_out") ?? answers.find(answer => answer.error)
-    : undefined;
-
+  // List each connection separately. The owner filter above applies to the union of repositories.
+  const problems = answers.filter(answer => answer.error).sort((a, b) =>
+    Number(b.error === "github_cli_signed_out") - Number(a.error === "github_cli_signed_out"));
+  const connected = answers.filter(answer => answer.value);
+  const retry = () => setAttempt(old => old + 1);
   const submit = () => {
     if (full || repositoryLimit || (!project && !chosen.length)) return;
     // Re-render against the latest selection before accepting a concurrent update.
@@ -104,12 +109,16 @@ export function RepositoryDialog({ hosts, project, close, added, phone = false }
     <div className="project-dialog-search"><div className="search-box"><Search size={16}/><input ref={search} aria-label={t("搜索仓库")} placeholder={inOwner.length ? t("搜索 {0} 个仓库…", inOwner.length) : t("搜索仓库…")} maxLength={140} value={query} onChange={event => setQuery(event.target.value)}/></div>
       {owners.length > 1 && <select aria-label={t("仓库所有者")} value={shownOwner} onChange={event => setOwner(event.target.value)}><option value="">{t("全部所有者")}</option>{owners.map(name => <option key={name} value={name}>{name}</option>)}</select>}</div>
     <div className="project-dialog-list">
+      {!loading && <>
+        {connected.map(({ host }) => <p key={host.publicKey} className="project-dialog-note">{t("{0} 已连接 GitHub", host.name)}</p>)}
+        {problems.map(({ host, error }) => <ProjectGitHub key={host.publicKey} source={{ host: host.name, publicKey: host.publicKey, code: error! }}/>)}
+        {problems.length > 0 && <div className="project-gh"><button type="button" onClick={retry}>{t("重试")}</button></div>}
+      </>}
       {inUse.length > 0 && <><h3>{t("已有对话在用")}</h3><ul>{inUse.slice(0, ROWS).map(row)}</ul></>}
       {others.length > 0 && <><h3>{words ? t("其他仓库") : t("最近更新")}</h3><ul>{others.slice(0, ROWS).map(row)}</ul></>}
       {loading && <p className="project-dialog-note" role="status"><LoaderCircle className="spin" size={14}/>{t("正在读取 GitHub 仓库…")}</p>}
-      {failed && <p className="project-dialog-note" role="alert">{problem(failed)} <button type="button" onClick={() => setAttempt(old => old + 1)}>{t("重试")}</button></p>}
-      {!reachable.length && <p className="project-dialog-note">{hosts.some(host => host.connection.state.status === "online") ? t("主机更新到新版本后，就能从 GitHub 选择仓库。") : t("主机连接后，就能从 GitHub 选择仓库。")}</p>}
-      {!loading && !failed && reachable.length > 0 && !matching.length && <p className="project-dialog-note">{t("没有找到仓库")}</p>}
+      {!ready && <p className="project-dialog-note">{hosts.some(host => host.connection.state.status === "online") ? t("主机更新到新版本后，就能从 GitHub 选择仓库。") : t("主机连接后，就能从 GitHub 选择仓库。")}</p>}
+      {!loading && connected.length > 0 && !matching.length && <p className="project-dialog-note">{t("没有找到仓库")}</p>}
       {others.length > ROWS && <p className="project-dialog-note">{t("只列出前 {0} 个，请用搜索缩小范围。", ROWS)}</p>}
       {dormantCount > 0 && <p className="project-dialog-note">{hidden ? t("已显示归档和 Fork") : t("已隐藏归档和 Fork")} · <button type="button" onClick={() => setHidden(!hidden)}>{hidden ? t("隐藏") : t("显示")}</button></p>}
     </div>
