@@ -1,5 +1,10 @@
 .engine-tasks{flex:none;min-width:0;padding:2px 12px}
 .engine-tasks-live-strip{display:flex;flex-direction:column;margin:0 0 4px;border:1px solid var(--border);border-radius:9px;background:var(--raised);overflow:hidden}
+.engine-tasks-live-toggle{display:flex;align-items:center;gap:7px;flex:none;min-height:40px;width:100%;padding:4px 10px;border:0;background:transparent;color:var(--text);font-size:13px;font-weight:550;text-align:start}
+.engine-tasks-live-toggle[aria-expanded=true]{border-bottom:1px solid var(--border)}
+.engine-tasks-live-toggle small{margin-inline-start:auto;color:var(--muted);font-size:12px;font-weight:400}
+.engine-tasks-live-toggle svg{flex:none;color:var(--muted)}
+.engine-tasks-live-toggle+.engine-tasks-live-list{max-height:144px;overflow-y:auto}
 .engine-tasks-live-row{display:flex;align-items:center;gap:7px;width:100%;min-height:28px;padding:4px 10px;border:0;border-bottom:1px solid var(--border);background:transparent;color:var(--text);font-size:11.5px;text-align:start}
 .engine-tasks-live-row:last-child{border-bottom:0}
 .engine-tasks-live-row:hover{background:var(--hover)}
@@ -12,7 +17,7 @@
 .engine-tasks-live-arrow{flex:none;color:var(--muted)}
 .engine-tasks-live-more{display:block;width:100%;min-height:26px;padding:3px 10px;border:0;background:transparent;color:var(--muted);font-size:11px;text-align:start}
 .engine-tasks-live-more:hover{background:var(--hover);color:var(--text)}
-@media(max-width:760px){.engine-tasks-live-strip{max-height:144px;overflow-y:auto}.engine-tasks-live-row{min-height:36px}.engine-tasks-live-name{max-width:65%}.engine-tasks-live-model{display:none}}
+@media(max-width:760px){.engine-tasks-live-list{max-height:144px;overflow-y:auto}.engine-tasks-live-row{min-height:36px}.engine-tasks-live-name{max-width:65%}.engine-tasks-live-model{display:none}}
 @media(max-width:560px){.engine-tasks-live-step{display:none}.engine-tasks-live-name{max-width:none;flex:1 1 auto}}
 .engine-tasks-trigger{display:flex;align-items:center;gap:6px;max-width:100%;min-height:28px;border:0;background:none;color:var(--muted);font-size:12px;padding:2px 0;text-align:start}
 .engine-tasks-trigger>span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}

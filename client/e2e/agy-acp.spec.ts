@@ -286,6 +286,30 @@ for (const theme of ["light", "dark"] as const) for (const phone of [false, true
     // Screenshot 1: collapsed RunPlanDock + live subagents strip + compact send-choice.
     await shot(page, info, `live-dock-collapsed-${phone ? "phone" : "desktop"}-${theme}`);
 
+    const toggle = strip.locator(".engine-tasks-live-toggle");
+    const rows = strip.locator(".engine-tasks-live-row");
+    if (phone) {
+      await expect(toggle).toHaveAttribute("aria-expanded", "false");
+      await expect(toggle).toContainText("后台任务 3");
+      await expect(rows).toHaveCount(0);
+      expect(await strip.evaluate(el => el.clientHeight)).toBeLessThanOrEqual(44);
+      await toggle.tap();
+      await expect(toggle).toHaveAttribute("aria-expanded", "true");
+      await expect(rows).toHaveCount(3);
+      await expect(dockHeader).toHaveAttribute("aria-expanded", "false");
+      await rows.first().tap();
+      const detail = page.getByRole("dialog", { name: "子代理与后台任务", exact: true });
+      await expect(detail).toBeVisible();
+      await detail.getByRole("button", { name: "关闭任务列表", exact: true }).tap();
+      await expect(toggle).toHaveAttribute("aria-expanded", "true");
+      await toggle.tap();
+      await expect(rows).toHaveCount(0);
+      await expect(sendChoice).toBeVisible();
+    } else {
+      await expect(toggle).toHaveCount(0);
+      await expect(rows).toHaveCount(3);
+    }
+
     // 3. Expand RunPlanDock inline right above the composer: verify all 8 steps + failed/skipped badges.
     await dockHeader.click();
     await expect(dockHeader).toHaveAttribute("aria-expanded", "true");
