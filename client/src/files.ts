@@ -1,5 +1,6 @@
 import { t } from "./i18n.js";
 import { rememberUploadedAttachment } from "./pending-messages.js";
+import { workerHash } from "./upload-hash.js";
 import { sha256 } from "@noble/hashes/sha2.js";
 import { bytesToHex } from "@noble/hashes/utils.js";
 import { CHUNK_BYTES, MAX_FILE_BYTES } from "../../src/client-protocol/index.js";
@@ -44,6 +45,7 @@ async function hashFile(
   file: File | UploadSource,
   read: (start: number, end: number) => Promise<Blob>,
   check: () => void,
+  signal?: AbortSignal,
 ): Promise<string> {
   const subtle = globalThis.crypto?.subtle;
   const maxDirect = "readChunk" in file ? CHUNK_BYTES : WEBCRYPTO_HASH_MAX_BYTES;
@@ -59,6 +61,10 @@ async function hashFile(
       // Fall back to pure-JS SHA-256 when WebCrypto is unavailable (e.g. non-secure context).
       return bytesToHex(sha256(new Uint8Array(buffer)));
     }
+  }
+  if (file.size > maxDirect) {
+    const digest = await workerHash(file.size, CHUNK_BYTES, read, check, signal);
+    if (digest) return digest;
   }
   const hash = sha256.create();
   for (let start = 0; start < file.size; start += CHUNK_BYTES) {
@@ -95,7 +101,7 @@ export async function uploadFile(connection: UploadConnection, conversationId: s
     };
     let fileHash = "readChunk" in file ? file.stagedSha256 : undefined;
     if (!fileHash || !/^[0-9a-f]{64}$/.test(fileHash)) {
-      fileHash = await hashFile(file, read, () => checkUpload(connection, options.signal));
+      fileHash = await hashFile(file, read, () => checkUpload(connection, options.signal), options.signal);
     }
     const mime = (file.type.split(";")[0] || "application/octet-stream").trim();
     const metadata = JSON.stringify({ conversationId, name: file.name, mime, size: file.size, sha256: fileHash, ...(connection.state.audioRecordingMarkerAvailable && /^audio\//i.test(mime) ? { recording: isRecordedVoiceFile(file) } : {}) });
