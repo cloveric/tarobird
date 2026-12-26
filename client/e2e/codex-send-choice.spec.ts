@@ -200,6 +200,48 @@ test('selection stays in its conversation; attachments and quotes force queue an
   } finally { await page.close(); await f.close(); }
 });
 
+for (const uncertain of [false, true]) test(`${uncertain ? 'unknown' : 'accepted'} Codex receipt distinguishes sending from a second click waiting locally`, async ({ page }) => {
+  const f = await codexSendChoiceFixture();
+  let forward = () => {}, release = () => {};
+  const uplink = new Promise<void>(resolve => { forward = resolve; });
+  const receipt = new Promise<void>(resolve => { release = resolve; });
+  try {
+    const input = await open(page, f), send = page.getByRole('button', { name: '发送消息', exact: true });
+    await expect(page.locator('[data-mode=current]')).toBeChecked();
+    const status = page.locator('.composer-send-status');
+    f.options.loseAdmission = uncertain;
+    let posts = 0;
+    await page.route('**/steer', async route => {
+      if (route.request().method() !== 'POST' || ++posts > 1) return route.continue();
+      await uplink;
+      const response = await route.fetch();
+      await receipt;
+      await route.fulfill({ response });
+    });
+    await input.fill('第一条'); await send.click();
+    await expect(status).toHaveText('发送中…'); await expect(send).toBeDisabled();
+    await expect(send).toHaveAttribute('aria-busy', 'true');
+    expect(f.inputs).toEqual([]);
+    forward();
+    await expect(input).toHaveValue(''); await expect(status).toHaveCount(0);
+    await input.fill('第二条'); await send.click();
+    await expect(status).toHaveText('本条待发送，正在确认上一条…'); await expect(status).toBeInViewport();
+    await send.click(); expect(posts).toBe(1); expect(f.inputs).toEqual(['第一条']);
+    release();
+    if (uncertain) {
+      await expect(status).toHaveText('上一条结果待确认，本条未发送');
+      await expect(input).toHaveValue('第二条'); await expect(send).not.toHaveAttribute('aria-busy', 'true');
+      await input.fill('改稿'); await expect(status).toHaveCount(0);
+      expect(posts).toBe(1); expect(f.inputs).toEqual(['第一条']);
+    } else {
+      await expect(input).toHaveValue(''); await expect(status).toHaveCount(0);
+      await expect.poll(() => f.inputs).toEqual(['第一条', '第二条']); expect(posts).toBe(2);
+    }
+    expect(f.turns).toHaveLength(1);
+    await expect(page.getByRole('button', { name: /管理待执行消息/ })).toHaveCount(0);
+  } finally { forward(); release(); await page.close(); await f.close(); }
+});
+
 test('uncertain supplement cannot become a duplicate queue message, including after reload and task completion', async ({ page }) => {
   const f = await codexSendChoiceFixture();
   try {
@@ -252,7 +294,7 @@ test('failed supplement preflight keeps the draft; unsupported engines retain or
     const input = await open(page, f), send = page.getByRole('button', { name: '发送消息', exact: true });
     await page.getByRole('radio', { name: /^(补充当前|补充)$/ }).check(); await input.fill('连接恢复后核对');
     await page.route('**/steer?botId=bot', route => route.fulfill({ status: 503, body: 'offline' }));
-    await send.click(); await expect(page.locator('.error-banner')).toBeVisible(); await expect(send).toBeEnabled();
+    await send.click(); await expect(page.locator('.error-banner')).toContainText('本次补充未发送'); await expect(send).toBeEnabled();
     await expect(input).toHaveValue('连接恢复后核对'); expect(f.inputs).toEqual([]); expect(f.turns).toHaveLength(1);
     await expect(page.getByRole('button', { name: /管理待执行消息/ })).toHaveCount(0);
     await page.unroute('**/steer?botId=bot'); f.options.supported = false;
