@@ -1,5 +1,5 @@
 import { forwardRef, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type RefObject } from "react";
-import { Activity, ChevronDown, ChevronRight, Monitor, RefreshCw, Square, X } from "lucide-react";
+import { Activity, ChevronDown, ChevronRight, History, Monitor, RefreshCw, Square, X } from "lucide-react";
 import {
   formatCpuPercent,
   formatMemoryBytes,
@@ -168,14 +168,15 @@ function useHostResources(connection: HubConnection | undefined, active: boolean
     }
   }, [connection]);
 
-  useEffect(() => {
+  // Clear the previous Host's figures before paint, including on reconnect.
+  useLayoutEffect(() => {
     requestSeqRef.current += 1;
     inflightRef.current?.controller.abort();
     inflightRef.current = null;
     setSnapshot(undefined);
     setError("");
     setLoading(false);
-  }, [connection]);
+  }, [connection, ready]);
 
   useEffect(() => {
     if (!active || !connection || !ready) {
@@ -205,6 +206,32 @@ function useHostResources(connection: HubConnection | undefined, active: boolean
     available,
     ready,
     refresh: useCallback(() => { void load(true); }, [load]),
+  };
+}
+
+// The rail and overview share the Host's denominator. Detail rows and history retain the single-core scale.
+function resourceCpu({ summary, cpuCores, sampleMethod }: HostResourcesSnapshot) {
+  if (sampleMethod === "fallback_self") {
+    const note = t("进程表暂不可用，仅显示主机自身内存估算");
+    return { name: "CPU", value: "—", note, title: note, basis: note };
+  }
+  const raw = `${summary.totalCpuPercent}%`;
+  if (!cpuCores) {
+    const note = t("主机未提供逻辑核数，CPU 按单核计（100% = 1 核）");
+    return {
+      name: t("单核 CPU"), value: raw, note,
+      title: t("TaroBird 按单核计占用 CPU {0}，主机未提供逻辑核数", raw),
+      basis: t("按单核等效百分比计（100% = 1 核，多核合计可超过 100%）"),
+    };
+  }
+  const share = Math.min(100, summary.totalCpuPercent / cpuCores);
+  const value = share > 0 && share < 0.1 ? "<0.1%" : formatCpuPercent(share);
+  return {
+    name: t("TaroBird CPU 占比"),
+    basis: t("按单核等效百分比计（100% = 1 核，共 {0} 逻辑核，多核合计可超过 100%）", cpuCores),
+    value,
+    note: t("单核合计 {0} · 明细按单核计（100% = 1 核，共 {1} 个逻辑核）", raw, cpuCores),
+    title: t("TaroBird 占整机 CPU {0}（单核合计 {1}，共 {2} 个逻辑核）", value, raw, cpuCores),
   };
 }
 
@@ -256,17 +283,11 @@ function ResourceTreeBody({
   const readOnly = forceReadOnly || !snapshot.canStop;
   const canStop = !readOnly;
   const toggleBot = (botId: string) => setCollapsed((old) => ({ ...old, [botId]: !old[botId] }));
-  const cpuCores = snapshot.cpuCores;
-  const systemNormalizedPct = cpuCores && cpuCores > 1
-    ? Math.min(100, Math.round((snapshot.summary.totalCpuPercent / cpuCores) * 10) / 10)
-    : undefined;
+  const cpu = resourceCpu(snapshot);
   const sampleAgeMs = Math.max(0, Date.now() + serverTimeOffset - snapshot.sampledAt);
   const sampleStale = !!error || sampleAgeMs >= Math.max(2 * POLL_OPEN_MS, (snapshot.cacheTtlMs ?? 2_500) * 3);
   const sampleEstimated = snapshot.sampleMethod === "fallback_self" || snapshot.sampleMethod === "ps_lifetime_avg";
   const sampledTimeLabel = new Intl.DateTimeFormat(locale, { timeStyle: "medium" }).format(snapshot.sampledAt);
-  const cpuBasisTitle = cpuCores
-    ? t("按单核等效百分比计（100% = 1 核，共 {0} 逻辑核，多核合计可超过 100%）", cpuCores)
-    : t("按单核等效百分比计（100% = 1 核，多核合计可超过 100%）");
 
   return (
     <div className="resources-body">
@@ -279,21 +300,12 @@ function ResourceTreeBody({
             </span>
           </div>
           <div className="resources-card-totals">
-            <span className="resources-metric-pill" title={cpuBasisTitle}>
-              {formatCpuPercent(snapshot.summary.totalCpuPercent)} CPU
-              {snapshot.summary.totalCpuPercent > 100 && systemNormalizedPct !== undefined && (
-                <small className="resources-pill-note"> · {t("整机约 {0}%", systemNormalizedPct)}</small>
-              )}
-            </span>
+            <span className="resources-metric-pill" title={cpu.title}>{cpu.name} {cpu.value}</span>
             <span className="resources-metric-pill">{formatMemoryBytes(snapshot.summary.totalMemoryBytes)}</span>
           </div>
         </header>
         <div className="resources-meta-row">
-          <span className="resources-meta-item" title={cpuBasisTitle}>
-            {cpuCores
-              ? t("CPU 按单核计（100% = 1 核 · 共 {0} 核）", cpuCores)
-              : t("CPU 按单核计（100% = 1 核）")}
-          </span>
+          <span className="resources-meta-item" title={cpu.basis}>{cpu.note}</span>
           <span className="resources-meta-item">
             {t("采样于 {0}", sampledTimeLabel)}
           </span>
@@ -1000,7 +1012,7 @@ function resourceSampleAge(ageMs: number, locale: string): string {
 }
 
 /** Workspace Rail footer button that opens the shared Resource Manager dialog.
- * With a `connection`, it also shows TaroBird's total CPU and memory (Host service plus engine processes),
+ * With a `connection`, it also shows TaroBird's share of Host CPU and total memory usage,
  * refreshed every 15 s while the rail is mounted. It pauses while the dialog is open, which polls on its own.
  * Without one (the WelcomeHome status bar) it stays an icon and never polls. */
 export const ResourcesTriggerButton = forwardRef<HTMLButtonElement, {
@@ -1038,11 +1050,11 @@ export const ResourcesTriggerButton = forwardRef<HTMLButtonElement, {
     };
   }, [sampledAt, serverOffset, error]);
 
-  const cpu = reading ? formatCpuPercent(reading.summary.totalCpuPercent) : "";
+  const cpu = reading && resourceCpu(reading);
   const memory = reading ? formatMemoryBytes(reading.summary.totalMemoryBytes) : "";
   const ageMs = sampledAt === undefined ? 0 : Math.max(0, now + serverOffset - sampledAt);
   const stale = sampledAt !== undefined && (!!error || ageMs >= FOOTER_STALE_MS);
-  const description = reading && t("资源管理 · TaroBird 占用 CPU {0}，内存 {1}", cpu, memory);
+  const description = cpu && t("资源管理 · {0}，内存 {1}", cpu.title, memory);
   const label = stale
     ? `${description} · ${t("上次采样于 {0}（{1}）",
       new Intl.DateTimeFormat(locale, { dateStyle: "short", timeStyle: "medium" }).format(sampledAt),
@@ -1064,15 +1076,15 @@ export const ResourcesTriggerButton = forwardRef<HTMLButtonElement, {
       onClick={onOpen}
     >
       {label && <span id={descriptionId} hidden>{label}</span>}
-      {reading && (
+      {cpu && (
         <span className="resources-footer-metrics" aria-hidden="true">
-          {stale && <span>{t("旧读数")}</span>}
-          <span>CPU <b>{cpu}</b></span>
+          {stale && <span className="resources-footer-stale">{t("旧读数")}</span>}
+          <span>{cpu.name} <b>{cpu.value}</b></span>
           <i />
           <span>{t("内存")} <b>{memory}</b></span>
         </span>
       )}
-      <Activity size={15} aria-hidden="true" />
+      {stale ? <History size={15} aria-hidden="true" /> : <Activity size={15} aria-hidden="true" />}
     </button>
   );
 });
