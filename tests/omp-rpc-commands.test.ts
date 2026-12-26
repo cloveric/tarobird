@@ -21,6 +21,9 @@ class FakeOmp extends EventEmitter {
   readonly commands: string[] = [];
   readonly prompts: Frame[] = [];
   goal: Frame | null = FakeOmp.left;
+  holdAbort = false;
+  releaseAbort?: () => void;
+  failDrop = false;
   busy = false;
 
   constructor(readonly args: string[]) {
@@ -53,6 +56,13 @@ class FakeOmp extends EventEmitter {
     if (command.type === "get_state") return reply({ isStreaming: this.busy, isSettled: !this.busy, sessionFile: "" });
     if (command.type === "get_entries") return reply({ entries: [], leafId: null });
     if (command.type === "get_available_commands") return reply({ commands: [{ name: "fresh", source: "builtin" }] });
+    if (command.type === "abort_and_restore_queue" && this.holdAbort) {
+      this.releaseAbort = () => { this.busy = false; reply({}); };
+      return;
+    }
+    if (command.type === "goal" && command.op === "drop" && this.failDrop) {
+      return this.send({ id: command.id, type: "response", command: command.type, success: false, error: "drop refused" });
+    }
     if (command.type === "goal") {
       if (command.op === "create") this.goal = { objective: command.objective, status: "active", tokensUsed: 0, timeUsedSeconds: 0 };
       if (command.op === "resume") this.goal = { ...this.goal, status: "active" };
@@ -146,6 +156,51 @@ it("pauses a goal that omp has stopped working on, and tells why when the model 
   omp().settle();
   await expect(watched).rejects.toThrow("402 Insufficient balance");
   expect(omp().goal).toMatchObject({ status: "paused" });
+});
+
+it("reserves the session before starting a goal and refuses to replace its watcher", async () => {
+  const first = watch();
+  await expect(watch({ mode: "observe" })).rejects.toThrow(/work in the background/);
+  await runs();
+  const before = [...omp().commands];
+  await expect(watch({ objective: "second" })).rejects.toThrow(/work in the background/);
+  await expect(adapter.setThreadGoal("s", { objective: "second" })).rejects.toThrow(/work in the background/);
+  expect(omp().commands).toEqual(before);
+  omp().change("complete");
+  omp().settle();
+  expect((await first).goal?.objective).toBe("Ship it");
+});
+
+it.each(["abort", "clear"])("holds ownership through %s and cancels the goal's confirmation", async kind => {
+  let signal: AbortSignal | undefined;
+  const watched = watch({ onApprovalRequest: request => new Promise(resolve => {
+    signal = request.abortSignal;
+    signal?.addEventListener("abort", () => resolve({ behavior: "deny" }), { once: true });
+  }) });
+  await runs();
+  omp().send({ type: "extension_ui_request", method: "confirm", id: "ask", title: "Continue?" });
+  await expect.poll(() => signal?.aborted).toBe(false);
+  omp().holdAbort = true;
+  const clearing = kind === "clear" ? adapter.clearThreadGoal("s") : stop.abort();
+  await expect.poll(() => !!omp().releaseAbort).toBe(true);
+  expect(signal?.aborted).toBe(true);
+  expect(adapter.hasPendingNativeWork()).toBe(true);
+  await expect(watch({ abortSignal: undefined })).rejects.toThrow(/work in the background/);
+  await expect(adapter.sendUserMessage("s", { text: "next", files: [] })).rejects.toThrow(/work in the background/);
+  omp().releaseAbort!();
+  await clearing;
+  expect((await watched).goal?.status ?? null).toBe(kind === "clear" ? null : "paused");
+  expect(adapter.hasPendingNativeWork()).toBe(false);
+});
+
+it("does not report a cleared goal when the native drop fails", async () => {
+  const watched = watch();
+  await runs();
+  omp().failDrop = true;
+  await Promise.all([
+    expect(watched).rejects.toThrow(/drop refused/),
+    expect(adapter.clearThreadGoal("s")).rejects.toThrow(/drop refused/),
+  ]);
 });
 
 it("ends the run with its goal", async () => {

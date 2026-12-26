@@ -161,6 +161,24 @@ it("never forks or prompts with uncertain settings after a restoration fails, an
   expect(prompts()).toEqual([10000, 10002]); expect(f.preferences.get("model")).toBe("chosen-model");
   expect(f.children.map(child => child.dead)).toEqual([true, true, false]);
 });
+it("waits for the uncertain source process to release its session before loading it again", async () => {
+  const f = await fixture();
+  const input = { text: "hello", files: [], engineOverride: { model: "chosen-model" } };
+  await f.adapter.sendUserMessage("source", input);
+  f.failRestore();
+  expect(await f.history.forkHistory!("source")).toMatchObject({ outcome: "rejected" });
+  f.allowRestore();
+  f.holdKill();
+  const next = f.adapter.sendUserMessage("source", input);
+  await vi.waitFor(() => expect(f.requestedKills.has(10000)).toBe(true));
+  expect(f.children).toHaveLength(1);
+  expect(f.adapter.sessionRestartPending("source")).toBeDefined();
+  expect(await f.history.forkHistory!("source")).toMatchObject({ outcome: "rejected", reason: "busy" });
+  f.releaseKills();
+  await next;
+  expect(f.requests.filter(r => r.method === "session/prompt").map(r => r.process)).toEqual([10000, 10001]);
+});
+
 it("retains a distinct but unverifiable native fork as unknown without deleting it", async () => {
   const f = await fixture(); f.corruptFork();
   expect(await f.history.forkHistory!("source")).toEqual({ outcome: "unknown", candidateSessionId: "fork-1" });

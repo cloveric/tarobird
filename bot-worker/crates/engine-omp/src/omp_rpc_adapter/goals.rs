@@ -30,7 +30,28 @@ fn paused(goal: ThreadGoal) -> ThreadGoal {
     ThreadGoal { status: GoalStatus::Paused, ..goal }
 }
 
+/// Reserve the session before starting or reconfiguring its process.
+struct GoalChange<'a> {
+    adapter: &'a OmpRpcAdapter,
+    session: String,
+}
+
+impl Drop for GoalChange<'_> {
+    fn drop(&mut self) {
+        self.adapter.0.goal_changes.borrow_mut().shift_remove(&self.session);
+    }
+}
+
 impl OmpRpcAdapter {
+    fn reserve_goal(&self, session: &str, allow_watched: bool) -> Res<GoalChange<'_>> {
+        let busy =
+            self.worker(session).is_some_and(|worker| worker.goal_watcher.borrow().as_ref().is_some_and(|watcher| !allow_watched || watcher.settled.get()));
+        if busy || !self.0.goal_changes.borrow_mut().insert(session.to_owned()) {
+            return Err(JsError::new(OMP_GOAL_BLOCKED));
+        }
+        Ok(GoalChange { adapter: self, session: session.to_owned() })
+    }
+
     pub(super) async fn read_goal(self, session_id: String, workspace: Option<String>) -> Res<ThreadGoalResponse> {
         let worker = self.existing_worker(&session_id, workspace.as_deref(), None).await;
         let Some(worker) = worker.filter(|worker| worker.client.alive()) else { return Ok(ThreadGoalResponse::default()) };
@@ -42,6 +63,7 @@ impl OmpRpcAdapter {
 
     pub(super) async fn create_goal(self, session_id: String, input: SetGoal) -> Res<ThreadGoalResponse> {
         let worker = self.get_or_start_worker(&session_id, input.workspace_override.as_deref(), None, None, None, None).await?;
+        let _change = self.reserve_goal(&session_id, false)?;
         let answer = worker.client.goal("create", Some(&input.objective), budget(input.token_budget)).await?;
         worker.touch();
         let goal = goal_in(&session_id, &answer);
@@ -50,6 +72,7 @@ impl OmpRpcAdapter {
 
     pub(super) async fn change_goal(self, session_id: String, input: UpdateGoal) -> Res<ThreadGoalResponse> {
         let worker = self.get_or_start_worker(&session_id, input.workspace_override.as_deref(), None, None, None, None).await?;
+        let _change = self.reserve_goal(&session_id, input.objective.is_none() && input.token_budget.is_none())?;
         if let Some(is_current) = &input.is_current_session
             && !is_current().await?
         {
@@ -115,6 +138,12 @@ impl OmpRpcAdapter {
         let signal = input.abort_signal.clone();
         let signal = signal.as_ref();
         throw_if_aborted_with(signal, GOAL_WATCH_ABORTED)?;
+        let preparing = self.reserve_goal(&session_id, false)?;
+        if let Some(is_current) = &input.is_current_session
+            && !is_current().await?
+        {
+            return Err(JsError::new("Session changed before goal watch"));
+        }
         let observes = input.mode == Some(GoalWatchMode::Observe);
         let workspace = input.workspace_override.as_deref();
         let worker = if observes {
@@ -133,7 +162,7 @@ impl OmpRpcAdapter {
         throw_if_aborted_with(signal, GOAL_WATCH_ABORTED)?;
 
         let watcher = Rc::new(GoalWatcher {
-            abort_signal: input.abort_signal.clone(),
+            abort_scope: AbortController::new(),
             on_engine_event: input.on_engine_event.clone(),
             on_approval_request: input.on_approval_request.clone(),
             done: Deferred::new(),
@@ -150,10 +179,12 @@ impl OmpRpcAdapter {
         }
         // The goal runs from the next command on, so its first event must already find the watcher.
         *worker.goal_watcher.borrow_mut() = Some(watcher.clone());
+        drop(preparing);
         if let Err(error) = start_goal(&worker, &watcher, &input).await
             && !watcher.settled.replace(true)
         {
             worker.release_watcher(&watcher);
+            watcher.abort_scope.abort();
             drop(watcher.abort_listener.take());
             return Err(error);
         }
@@ -161,6 +192,7 @@ impl OmpRpcAdapter {
     }
 
     pub(super) async fn drop_goal(self, session_id: String, input: ClearGoal) -> Res<(bool, Option<String>)> {
+        let _change = self.reserve_goal(&session_id, true)?;
         let worker = self.existing_worker(&session_id, input.workspace_override.as_deref(), None).await;
         let Some(worker) = worker.filter(|worker| worker.client.alive()) else { return Ok((false, Some(session_id))) };
         if let Some(is_current) = &input.is_current_session
@@ -168,10 +200,13 @@ impl OmpRpcAdapter {
         {
             return Ok((false, Some(session_id)));
         }
+        if worker.goal_watcher.borrow().as_ref().is_some_and(|watcher| watcher.settled.get()) {
+            return Err(JsError::new(OMP_GOAL_BLOCKED));
+        }
         let watcher = worker.unsettled_watcher();
         if let Some(watcher) = &watcher {
             watcher.settled.set(true);
-            worker.goal_watcher.take();
+            watcher.abort_scope.abort();
             // The run would go on without its goal, so it ends too, unless it also answers a message.
             if worker.active_turn().is_none() {
                 let _ = worker.client.abort_and_restore_queue().await;
@@ -179,7 +214,8 @@ impl OmpRpcAdapter {
         }
         let dropped = worker.client.goal("drop", None, None).await;
         if let Some(watcher) = watcher {
-            watcher.finish(Ok(response(session_id.clone(), None)));
+            worker.release_watcher(&watcher);
+            watcher.finish(dropped.clone().map(|_| response(session_id.clone(), None)));
         }
         dropped?;
         worker.touch();
@@ -212,6 +248,9 @@ async fn start_goal(worker: &Worker, watcher: &GoalWatcher, input: &WatchGoal) -
     } else {
         client.goal(if observes { "get" } else { "resume" }, None, None).await?
     };
+    if watcher.settled.get() {
+        return Ok(());
+    }
     if watcher.goal.borrow().is_none() {
         *watcher.goal.borrow_mut() = Some(goal_in(&worker.session_key, &current));
     }
@@ -238,20 +277,25 @@ pub(super) fn settle_watcher(worker: &Worker) {
     let Some(watcher) = worker.unsettled_watcher() else { return };
     let Some(goal) = watcher.goal.borrow().clone() else { return };
     watcher.settled.set(true);
-    worker.goal_watcher.take();
+    watcher.abort_scope.abort();
     worker.touch();
     let session_id = worker.session_key.clone();
     let goal = match goal {
         Some(goal) if goal.status == GoalStatus::Active => goal,
-        goal => return watcher.finish(Ok(response(session_id, goal))),
+        goal => {
+            worker.release_watcher(&watcher);
+            return watcher.finish(Ok(response(session_id, goal)));
+        }
     };
     // The model made no more progress, or could not answer. Nobody watches this goal from here on.
+    let worker = worker.clone();
     let pausing = worker.client.goal("pause", None, None);
     tb_js::spawn(async move {
         let goal = match pausing.await {
             Ok(answer) => goal_in(&session_id, &answer),
             Err(_) => Some(paused(goal)),
         };
+        worker.release_watcher(&watcher);
         let failure = watcher.failure.take();
         watcher.finish(match failure {
             Some(message) if !message.is_empty() => Err(JsError::new(message)),
@@ -265,20 +309,22 @@ fn stop_watching(worker: &Worker, watcher: &Rc<GoalWatcher>) {
     if watcher.settled.replace(true) {
         return;
     }
-    worker.release_watcher(watcher);
-    let client = worker.client.clone();
-    let (stopped, pausing) = (client.abort_and_restore_queue(), client.goal("pause", None, None));
+    watcher.abort_scope.abort();
+    // Keep ownership through both replies. An old fallback abort must
+    // never be sent after another goal or message has been admitted.
+    let stopped = worker.active_turn().is_none().then(|| worker.client.abort_and_restore_queue());
+    let pausing = worker.client.goal("pause", None, None);
+    let (worker, watcher) = (worker.clone(), watcher.clone());
     tb_js::spawn(async move {
-        if stopped.await.is_err() {
-            let _ = client.abort().await;
+        if let Some(stopped) = stopped
+            && stopped.await.is_err()
+            && worker.active_turn().is_none()
+            && worker.client.alive()
+        {
+            let _ = worker.client.abort().await;
         }
-    });
-    let (watcher, session_id) = (watcher.clone(), worker.session_key.clone());
-    tb_js::spawn(async move {
-        let goal = match pausing.await {
-            Ok(answer) => goal_in(&session_id, &answer),
-            Err(_) => watcher.goal.take().flatten().map(|goal| if goal.status == GoalStatus::Active { paused(goal) } else { goal }),
-        };
-        watcher.finish(Ok(response(session_id, goal)));
+        let result = pausing.await.map(|answer| response(worker.session_key.clone(), goal_in(&worker.session_key, &answer)));
+        worker.release_watcher(&watcher);
+        watcher.finish(result);
     });
 }

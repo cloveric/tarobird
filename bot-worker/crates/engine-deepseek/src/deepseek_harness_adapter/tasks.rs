@@ -22,7 +22,7 @@ fn job_key(job: &Job) -> String {
 }
 
 fn goal_key(goal: &BackgroundTurn) -> String {
-    format!("goal:{}", goal.task_id)
+    format!("goal:{}", goal.watcher.claim.id)
 }
 
 /// `rows.slice(-room)`, and less room for the next.
@@ -41,6 +41,15 @@ fn control(outcome: ControlOutcome, reason: Option<&str>) -> TaskControlResult {
 }
 
 impl Adapter {
+    // session.cancel cannot name a turn. Between rounds (or while a
+    // different turn owns the session) there is no safe cancellation.
+    fn can_stop_goal(&self, session_id: &str, goal: &BackgroundTurn) -> bool {
+        goal.goal_active.get()
+            && self.pending(session_id).is_none()
+            && self.watcher(session_id).is_none()
+            && self.open_turn(session_id).and_then(|turn| self.claim_of_turn(session_id, turn)).is_some_and(|claim| claim.id == goal.watcher.claim.id)
+    }
+
     pub(super) fn list_tasks(&self, session_id: &str) -> TaskSnapshot {
         let snapshot = |tasks| TaskSnapshot { supported: true, tasks, foreground_stop_scope: Some("subagents".to_owned()), recovery: None, swarm: None };
         if self.destroyed.get() {
@@ -115,7 +124,7 @@ impl Adapter {
                 id: self.task_token(session_id, &goal_key(goal)),
                 label: goal.label.clone(),
                 kind: "unknown".to_owned(),
-                can_stop: true,
+                can_stop: self.can_stop_goal(session_id, goal),
                 started_at: Some(goal.started_at as f64),
                 updated_at: goal.started_at as f64,
                 owner: owner(true),
@@ -136,7 +145,16 @@ impl Adapter {
         if let Some(job_id) = native_id.as_deref().and_then(|native_id| native_id.strip_prefix("job:")) {
             return self.stop_job(session_id, job_id, source_input_id).await;
         }
-        if native_id.as_deref().is_some_and(|native_id| native_id.starts_with("goal:")) {
+        if let Some(key) = native_id.as_deref().filter(|key| key.starts_with("goal:")) {
+            let Some(goal) = self.background_turn(session_id) else { return stale };
+            if key != goal_key(&goal) || !self.can_stop_goal(session_id, &goal) {
+                return stale;
+            }
+            if let Some(source) = source_input_id.filter(|source| !source.is_empty())
+                && task_event_input(goal.origin.on_engine_event.as_ref()).as_deref() != Some(source)
+            {
+                return stale;
+            }
             let stopped = self.stop_background_work(session_id, StopBackground::default()).await;
             return match stopped {
                 Ok(result) if result.stopped => control(ControlOutcome::Accepted, None),

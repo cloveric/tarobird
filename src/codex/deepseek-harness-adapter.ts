@@ -256,6 +256,7 @@ type PendingTurn = {
   liveSubagents: Set<string>;
   needsBackgroundReview: boolean;
   sawBackground: boolean;
+  backgroundLost?: boolean;
   awaitingReview: boolean;
   settling: boolean;
   settled: boolean;
@@ -954,7 +955,7 @@ export class DeepSeekHarnessAdapter implements CodexAdapter {
     const goal = background?.goalActive ? background : undefined;
     const visibleIds = new Set<string>([
       ...visibleSubIds,
-      ...(goal ? [`goal:${goal.task.id}`] : []),
+      ...(goal ? [`goal:${goal.watcher.claimId}`] : []),
       ...[...keptRunningJobs, ...keptEndedJobs].map((job) => `job:${job.id}`),
     ]);
     const tokenMap = this.taskTokensBySession.get(sessionId);
@@ -1014,12 +1015,12 @@ export class DeepSeekHarnessAdapter implements CodexAdapter {
         ...keptRunningSubs.map(toSubagentTask),
         ...keptRunningJobs.map(toJobTask),
         ...(goal ? [bindEngineTask<EngineTask>({
-          id: this.taskToken(sessionId, `goal:${goal.task.id}`),
+          id: this.taskToken(sessionId, `goal:${goal.watcher.claimId}`),
           label: goal.task.label,
           kind: "unknown",
           mode: "background",
           status: "running",
-          canStop: true,
+          canStop: this.canStopGoal(sessionId, goal),
           startedAt: goal.startedAt,
           updatedAt: goal.startedAt,
           owner: "bound",
@@ -1029,12 +1030,24 @@ export class DeepSeekHarnessAdapter implements CodexAdapter {
     };
   }
 
+  // session.cancel has no expected-turn field. Only offer it for this goal's own round.
+  private canStopGoal(sessionId: string, goal: BackgroundTurn): boolean {
+    const routing = this.turnRouting.get(sessionId);
+    return goal.goalActive && !this.pendingTurns.has(sessionId) && !this.goalWatchers.has(sessionId)
+      && routing?.openTurn !== undefined && routing.claims.get(routing.openTurn)?.claimId === goal.watcher.claimId;
+  }
+
   async stopTask(sessionId: string, input: { taskId: string; sourceInputId?: string }): Promise<EngineTaskControlResult> {
     using _operation = this.useHarness();
     if (this.destroyed) return { outcome: "rejected", reason: "not_ready" };
     const nativeId = this.taskTokensBySession.get(sessionId)?.get(input.taskId);
     if (nativeId?.startsWith("job:")) return await this.stopJob(sessionId, nativeId.slice(4), input.sourceInputId);
     if (nativeId?.startsWith("goal:")) {
+      const goal = this.backgroundTurns.get(sessionId);
+      if (!goal || nativeId !== `goal:${goal.watcher.claimId}` || !this.canStopGoal(sessionId, goal)
+        || (input.sourceInputId && taskEventInput(goal.origin.onEngineEvent) !== input.sourceInputId)) {
+        return { outcome: "rejected", reason: "stale" };
+      }
       const stopped = await this.stopBackgroundWork(sessionId).then((result) => result.stopped, () => false);
       return stopped ? { outcome: "accepted" } : { outcome: "unknown", reason: "uncertain" };
     }
@@ -1763,7 +1776,7 @@ export class DeepSeekHarnessAdapter implements CodexAdapter {
           const priorWatcher = this.watcherForClaim(sessionId, prior);
           if (prior.owner === "background") {
             // A goal goes on; only this turn is no longer its own.
-            if (!this.backgroundTurns.get(sessionId)?.goalActive) await this.finishBackgroundTurn(sessionId, "merged");
+            if (priorWatcher && !this.backgroundTurns.get(sessionId)?.goalActive) await this.finishBackgroundTurn(sessionId, "merged");
           } else if (priorWatcher?.activeTurns.delete(turn)) this.settleGoalAfterFinalTurn(priorWatcher);
           routing.claims.delete(turn);
           routing.pendingStarts.set(turn, {});
@@ -1892,7 +1905,8 @@ export class DeepSeekHarnessAdapter implements CodexAdapter {
       await this.handleGoalTurnEvent(watcher, type, data);
     }
     if (type === "turn/end") {
-      if (watcher && claim.owner === "background") {
+      if (watcher && claim.owner === "background" && this.backgroundTurns.get(sessionId)?.watcher === watcher
+        && this.turnRouting.get(sessionId)?.openTurn === turn) {
         const kind = stringValue(asRecord(data.reason)?.kind);
         if (kind !== "completed" || !this.backgroundTurns.get(sessionId)?.goalActive) await this.finishBackgroundTurn(sessionId, kind === "completed" ? "completed" : kind === "aborted" ? "aborted" : "failed");
       }
@@ -2310,12 +2324,15 @@ export class DeepSeekHarnessAdapter implements CodexAdapter {
         current.set(job.id, job);
       }
     }
+    // Only the log knows which commands are still awaited and when they settle.
+    for (const job of previous.values()) if (job.logged) current.set(job.id, job);
     this.jobsBySession.set(sessionId, current);
     const owners = this.jobOwnersBySession.get(sessionId) ?? new Map<string, SessionTurnClaim>();
     this.jobOwnersBySession.set(sessionId, owners);
     const activeOwner = this.activeClaimForSession(sessionId);
 
     for (const job of current.values()) {
+      if (job.logged) continue;
       const prior = previous.get(job.id);
       if (isLiveJob(job) && !prior) {
         if (activeOwner) {
@@ -3144,6 +3161,7 @@ export class DeepSeekHarnessAdapter implements CodexAdapter {
       for (const sub of subs) attempted.add(sub.childId);
       await Promise.allSettled(
         subs.map(async (sub) => {
+          const activation = sub.activation;
           let accepted = false;
           try {
             const response = asRecord(await this.gateway.request("subagents.interruptByUser", { childSessionId: sub.childId }));
@@ -3151,7 +3169,7 @@ export class DeepSeekHarnessAdapter implements CodexAdapter {
           } catch {
             // Leave the subagent running if interrupt failed so listTasks retains canStop: true.
           }
-          if (accepted) {
+          if (accepted && sub.activation === activation && this.subagentByChildId.get(sub.childId) === sub) {
             await this.finishSubagent(sub, "stopped");
           }
         }),
@@ -3777,7 +3795,7 @@ export class DeepSeekHarnessAdapter implements CodexAdapter {
   }
 
   private settleSuccess(pending: PendingTurn, forcedText?: string): void {
-    if (pending.settled || pending.settling || pending.abortController.signal.aborted || (!pending.inputSeen && forcedText === undefined)) {
+    if (pending.settled || pending.settling || pending.backgroundLost || pending.abortController.signal.aborted || (!pending.inputSeen && forcedText === undefined)) {
       return;
     }
     pending.settling = true;
@@ -4986,11 +5004,10 @@ export class DeepSeekHarnessAdapter implements CodexAdapter {
     const turns = [...this.pendingTurns], recovery = this.transportRecoveryBarrier;
     await Promise.all(this.eventChains.values());
     if (this.transportRecoveryBarrier !== recovery) return;
-    await this.closeProcessLocalJobsAfterHostRestart();
-    await this.closeProcessLocalSubagentsAfterHostRestart();
+    await this.closeProcessLocalWork();
     for (const [sessionId, pending] of turns) {
       if (pending.settled || pending.settling) continue;
-      if (pending.turnsEnded.size > 0 && pending.activeTurns.size === 0) { this.maybeSettleCompleted(pending); continue; }
+      if (pending.turnsEnded.size > 0 && pending.activeTurns.size === 0 && !pending.backgroundLost) { this.maybeSettleCompleted(pending); continue; }
       this.lostSessions.add(sessionId);
       this.settleFailure(pending, new EngineIncompleteResponseError("DeepSeek Harness exited before the turn finished", "interrupted"));
     }
@@ -5009,8 +5026,7 @@ export class DeepSeekHarnessAdapter implements CodexAdapter {
     let failure: unknown;
     try {
       if (info.reason === "host-restart") {
-        await this.closeProcessLocalJobsAfterHostRestart();
-        await this.closeProcessLocalSubagentsAfterHostRestart();
+        await this.closeProcessLocalWork();
       }
       await this.recoverActiveSessions(info.reason === "host-restart");
       for (const [sessionId, pending] of inFlightBeforeRecovery) {
@@ -5048,6 +5064,14 @@ export class DeepSeekHarnessAdapter implements CodexAdapter {
     if (failure !== undefined) {
       throw failure;
     }
+  }
+
+  private async closeProcessLocalWork(): Promise<void> {
+    // Capture loss before either cleanup drains the sets or yields to a settle timer.
+    for (const pending of this.pendingTurns.values()) {
+      if (pending.liveJobs.size || pending.liveSubagents.size || pending.needsBackgroundReview) pending.backgroundLost = true;
+    }
+    await Promise.all([this.closeProcessLocalJobsAfterHostRestart(), this.closeProcessLocalSubagentsAfterHostRestart()]);
   }
 
   private async closeProcessLocalJobsAfterHostRestart(): Promise<void> {
@@ -5089,45 +5113,31 @@ export class DeepSeekHarnessAdapter implements CodexAdapter {
         allSubs.add(sub);
       }
     }
-    try {
-      for (const sub of allSubs) {
-        this.clearSubagentRemovalTimer(sub);
-        if (sub.status !== "running" && sub.closed) {
-          continue;
-        }
-        const owner = sub.owner;
-        try {
-          await this.finishSubagent(sub, "error", undefined, { skipUnfollow: true });
-        } catch (error) {
-          if (owner) {
-            const pending = this.pendingForClaim(sub.rootSessionId, owner);
-            if (pending) {
-              this.settleFailure(pending, error);
-            }
-            const watcher = this.watcherForClaim(sub.rootSessionId, owner);
-            if (watcher) {
-              this.rejectGoalWatcher(watcher, error);
-            }
-          }
-        }
-      }
-    } finally {
-      for (const sub of allSubs) {
-        this.clearSubagentRemovalTimer(sub);
-        this.sessionEventSeqs.delete(sub.childId);
-        this.projectionValues.delete(sub.childId);
-        this.projectionWatermarks.delete(sub.childId);
-        this.pendingSubagentCalls.delete(sub.childId);
-      }
-      for (const pending of this.pendingTurns.values()) {
-        pending.liveSubagents.clear();
-      }
-      this.subagentsByRoot.clear();
-      this.subagentByChildId.clear();
-      this.taskTokensBySession.clear();
-      this.tokenByTaskBySession.clear();
-      this.pendingSubagentCalls.clear();
+    // Detach this generation before awaiting a receiver. A new process
+    // can already be following another activation of the same child.
+    this.subagentsByRoot.clear();
+    this.subagentByChildId.clear();
+    const reports: Promise<void>[] = [];
+    for (const sub of allSubs) {
+      this.clearSubagentRemovalTimer(sub);
+      this.sessionEventSeqs.delete(sub.childId);
+      this.projectionValues.delete(sub.childId);
+      this.projectionWatermarks.delete(sub.childId);
+      if (sub.status !== "running" && sub.closed) continue;
+      const owner = sub.owner;
+      reports.push(this.finishSubagent(sub, "error", undefined, { skipUnfollow: true }).catch(error => {
+        if (!owner) return;
+        const pending = this.pendingForClaim(sub.rootSessionId, owner);
+        if (pending) this.settleFailure(pending, error);
+        const watcher = this.watcherForClaim(sub.rootSessionId, owner);
+        if (watcher) this.rejectGoalWatcher(watcher, error);
+      }));
     }
+    for (const pending of this.pendingTurns.values()) pending.liveSubagents.clear();
+    this.taskTokensBySession.clear();
+    this.tokenByTaskBySession.clear();
+    this.pendingSubagentCalls.clear();
+    await Promise.all(reports);
   }
 
   private async recoverActiveSessions(rearmGoals: boolean): Promise<void> {

@@ -12,6 +12,56 @@ use tb_engine_omp::omp_rpc_protocol::OMP_PROTOCOL_VERSION_ERROR;
 use tb_js::json::ValueExt;
 use tb_js::{AbortController, JsError, Promise, Value, json, obj};
 
+#[test]
+fn keeps_the_goal_owner_until_the_native_abort_returns() {
+    run(async {
+        let dir = TempDir::new();
+        let held = Rc::new(RefCell::new(None));
+        let pause = held.clone();
+        let (adapter, spawned) = scripted(options(&dir), move |cmd, omp| {
+            match kind(cmd) {
+                "get_state" => omp.reply(cmd, with(default_state(), json!({ "isSettled": false }))),
+                "goal" if text(cmd, "op") == "create" => omp.reply(cmd, json!({ "goal": { "objective": "first", "status": "active" } })),
+                "goal" if text(cmd, "op") == "pause" => omp.reply(cmd, json!({ "goal": { "objective": "first", "status": "paused" } })),
+                "abort_and_restore_queue" => *pause.borrow_mut() = Some(cmd.clone()),
+                _ => return false,
+            }
+            true
+        });
+        let stop = AbortController::new();
+        let started = Rc::new(Cell::new(false));
+        let seen = started.clone();
+        let input = WatchGoal {
+            objective: "first".into(),
+            abort_signal: Some(stop.signal()),
+            on_engine_event: Some(Rc::new(move |_| {
+                seen.set(true);
+                Promise::resolved(())
+            })),
+            mode: None,
+            is_current_session: None,
+            workspace_override: None,
+            token_budget: None,
+            on_approval_request: None,
+        };
+        let second = WatchGoal { objective: "second".into(), abort_signal: None, on_engine_event: None, ..input.clone() };
+        let owner = adapter.clone();
+        let first = Promise::start(async move { owner.watch_thread_goal("s", input).await });
+        until("goal session", || started.get()).await;
+        let replace = || adapter.watch_thread_goal("s", second.clone());
+        fails_with(replace().await, "work in the background");
+        stop.abort();
+        until("abort request", || held.borrow().is_some()).await;
+        assert!(adapter.has_pending_native_work());
+        fails_with(replace().await, "work in the background");
+        fails_with(adapter.send_user_message("s", message("next")).await, "work in the background");
+        spawned.last().reply_empty(&held.take().unwrap());
+        assert_eq!(first.await.unwrap().goal.unwrap().status, GoalStatus::Paused);
+        assert!(!adapter.has_pending_native_work());
+        adapter.destroy().await.unwrap();
+    });
+}
+
 #[derive(Default)]
 struct EffortTrace {
     writes: RefCell<Vec<String>>,

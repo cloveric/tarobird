@@ -184,6 +184,8 @@ describe("Claude App adapter integration", () => {
       const turn = h.adapter.sendUserMessage("native-session", { text: "send file", files: [], appPlatformTools: tools, instructions: "Compatibility platform", turnInstructions: "Legacy delivery recipe", onEngineEvent: events });
       void turn.catch(() => undefined);
       await tickUntil(() => h.children.length === 1 && h.children[0]!.lines.length > 0); const failed = h.children[0]!;
+      failed.emitFrame({ type: "system", subtype: "init", session_id: "native-session", mcp_server_errors: ["fixture unavailable"] });
+      await tickUntil(() => events.mock.calls.some(([event]) => event.text?.includes("fixture unavailable")));
       failed.emitFrame({ type: "control_response", response: { subtype: "error", request_id: failed.lines[0].request_id } });
       await tickUntil(() => h.children.length === 2 && h.children[1]!.lines.length > 0); const fallback = h.children[1]!;
       expect(failed.lines.some((f) => f.type === "user")).toBe(false);

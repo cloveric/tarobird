@@ -175,7 +175,9 @@ impl Adapter {
                     self.handle_goal_turn_event(&watcher, kind, data).await?;
                 }
                 if kind == "turn/end" {
-                    if claim.is_some_and(|claim| claim.owner == Owner::Background) {
+                    if claim.is_some_and(|claim| claim.owner == Owner::Background && self.watcher_for_claim(session_id, &claim).is_some())
+                        && self.open_turn(session_id) == turn
+                    {
                         let end = match data.prop("reason").and_then(|reason| reason.str_prop("kind")) {
                             Some("completed") => BackgroundEnd::Completed,
                             Some("aborted") => BackgroundEnd::Aborted,
@@ -261,7 +263,7 @@ impl Adapter {
                 }
                 // A goal goes on; only this turn is no longer its own.
                 _ if prior.owner == Owner::Background && self.has_background_goal(session_id) => {}
-                _ if prior.owner == Owner::Background => self.finish_background_turn(session_id, BackgroundEnd::Merged).await,
+                Some(Target::Goal(_)) if prior.owner == Owner::Background => self.finish_background_turn(session_id, BackgroundEnd::Merged).await,
                 Some(Target::Goal(watcher)) if watcher.active_turns.borrow_mut().remove(&turn) => {
                     self.settle_goal_after_final_turn(&watcher);
                 }

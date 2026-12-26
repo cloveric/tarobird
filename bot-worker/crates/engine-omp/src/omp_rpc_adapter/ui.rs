@@ -368,7 +368,7 @@ impl OmpRpcAdapter {
 
         let cancel = Rc::new(AbortController::new());
         let timed_out = Rc::new(Cell::new(false));
-        let signals = [Some(cancel.signal()), turn.as_ref().map(|turn| turn.abort_scope.signal()), worker.goal_abort_signal()];
+        let signals = [Some(cancel.signal()), turn.as_ref().map(|turn| turn.abort_scope.signal()).or_else(|| worker.goal_abort_signal())];
         let abort_signal = AbortSignal::any(signals.into_iter().flatten());
         let _timeout = request.f64_prop("timeout").filter(|timeout| *timeout > 0.0).map(|timeout| {
             let (cancel, timed_out) = (cancel.clone(), timed_out.clone());

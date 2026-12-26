@@ -837,6 +837,31 @@ describe("DeepSeek Harness subagents (#74)", () => {
     await adapterC.destroy();
   });
 
+  it("does not apply an old interrupt reply to a reopened child", async () => {
+    const gateway = new FakeSubagentGateway();
+    const adapter = new DeepSeekHarnessAdapter({ gateway, workspacePath: "/workspace" });
+    const { sessionId } = await adapter.createSession(1);
+    const childId = "reopened-child";
+    const stop = new AbortController();
+    const interrupted = expect(adapter.sendUserMessage(sessionId, {
+      text: "delegate", files: [], abortSignal: stop.signal, onEngineEvent: () => {},
+    })).rejects.toThrow();
+    await waitFor(() => !!gateway.lastPromptId(sessionId));
+    await gateway.emitEvent(sessionId, "turn/start", { turn: 1 }, 1);
+    await gateway.emitEvent(sessionId, "user/message", { source: { kind: "user", rpcId: gateway.lastPromptId(sessionId) } }, 2);
+    await gateway.emitEvent(sessionId, "subagent/catalog", { childId, mode: "continuable", name: "child" }, 3);
+    let release: (() => void) | undefined;
+    gateway.interruptHandler = () => new Promise(resolve => { release = () => resolve({ accepted: true }); });
+    stop.abort();
+    await waitFor(() => !!release);
+    await gateway.emitEvent(sessionId, "user/message", { source: { kind: "subagent-settled", senderSessionId: childId, stopReason: "completed" } }, 4);
+    await gateway.emitEvent(childId, "turn/start", { turn: 2 }, 1);
+    release!();
+    await interrupted;
+    expect((await adapter.listTasks(sessionId)).tasks).toMatchObject([{ status: "running", canStop: true }]);
+    await adapter.destroy();
+  });
+
   it("Bug #7: concurrent finishSubagent calls never emit scope_status before result", async () => {
     const gateway = new FakeSubagentGateway();
     const adapter = new DeepSeekHarnessAdapter({ gateway, workspacePath: "/tmp/example-workspace", turnSettleDelayMs: 5 });

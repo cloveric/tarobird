@@ -200,6 +200,16 @@ impl Adapter {
         }
     }
 
+    async fn close_process_local_work(&self) {
+        // Capture loss before either cleanup drains the sets or yields to a settle timer.
+        for pending in self.all_pending() {
+            if pending.has_live_background() || pending.needs_background_review.get() {
+                pending.background_lost.set(true);
+            }
+        }
+        tokio::join!(self.close_process_local_jobs_after_host_restart(), self.close_process_local_subagents_after_host_restart());
+    }
+
     /// The engine died with all that ran in it. The next engine can take long to start, so this is told at once.
     /// What the engine had sent is read first, because it may hold the end of a turn.
     async fn lose_running_work(&self) {
@@ -211,13 +221,12 @@ impl Adapter {
         if recovery.is_none_or(|recovery| recovery.is_settled()) {
             return;
         }
-        self.close_process_local_jobs_after_host_restart().await;
-        self.close_process_local_subagents_after_host_restart().await;
+        self.close_process_local_work().await;
         for pending in turns {
             if pending.settled.get() || pending.settling.get() {
                 continue;
             }
-            if pending.ended_a_turn.get() && !pending.has_active_turns() {
+            if pending.ended_a_turn.get() && !pending.has_active_turns() && !pending.background_lost.get() {
                 self.maybe_settle_completed(&pending);
                 continue;
             }
@@ -237,8 +246,7 @@ impl Adapter {
         let in_flight = if restarted { self.all_pending() } else { Vec::new() };
         let recovered = async {
             if restarted {
-                self.close_process_local_jobs_after_host_restart().await;
-                self.close_process_local_subagents_after_host_restart().await;
+                self.close_process_local_work().await;
             }
             self.recover_active_sessions(restarted).await;
             for pending in in_flight {

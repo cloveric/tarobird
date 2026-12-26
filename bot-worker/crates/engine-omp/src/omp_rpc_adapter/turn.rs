@@ -217,7 +217,12 @@ impl OmpRpcAdapter {
         let say = |text: String| Ok(AdapterResponse { session_id: Some(session_id.clone()), text, ..AdapterResponse::default() });
         let Some(worker) = worker else { return say(host_t!(input.locale, "请先在当前对话发送一条消息，再使用 OMP Fast Mode。")) };
         self.assert_open(&worker)?;
-        let assert_free = || if worker.active_turn.borrow().is_some() { Err(JsError::new(OMP_TURN_IN_FLIGHT)) } else { Ok(()) };
+        let assert_free = || {
+            if worker.goal_watcher.borrow().as_ref().is_some_and(|watcher| watcher.settled.get()) {
+                return Err(JsError::new(OMP_GOAL_BLOCKED));
+            }
+            if worker.active_turn.borrow().is_some() { Err(JsError::new(OMP_TURN_IN_FLIGHT)) } else { Ok(()) }
+        };
         assert_free()?;
 
         self.sync_config_to_worker(&worker, &runtime).await?;
@@ -475,7 +480,11 @@ impl OmpRpcAdapter {
             *history.user_event.borrow_mut() = UserEvent::Unclear;
         }
         if !input.media.is_empty()
-            && !worker.state().prop("model").and_then(|model| model.arr_prop("input")).is_some_and(|kinds| kinds.iter().any(|kind| kind.as_str() == Some("image")))
+            && !worker
+                .state()
+                .prop("model")
+                .and_then(|model| model.arr_prop("input"))
+                .is_some_and(|kinds| kinds.iter().any(|kind| kind.as_str() == Some("image")))
         {
             return reject("unsupported");
         }
