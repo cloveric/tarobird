@@ -1,11 +1,11 @@
 //! The small HTTP server on 127.0.0.1 that receives hook events
 //! (`node:http` in the original). One request per connection.
-use std::cell::{Cell, RefCell};
+use std::cell::Cell;
 use std::rc::Rc;
 use std::time::Duration;
 
 use tb_js::promise::LocalFuture;
-use tb_js::{Deferred, JsError, Promise, Res, bail};
+use tb_js::{AbortController, AbortSignal, Deferred, JsError, Promise, Res, bail};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::tcp::OwnedReadHalf;
 use tokio::net::{TcpListener, TcpStream};
@@ -21,6 +21,7 @@ pub struct Request {
     pub url: String,
     headers: Vec<(String, String)>,
     reader: OwnedReadHalf,
+    closing: AbortSignal,
     /// Bytes received behind the headers.
     rest: Vec<u8>,
 }
@@ -34,7 +35,9 @@ impl Request {
 
     async fn fill(&mut self) -> Res<bool> {
         let mut buffer = [0; 16 * 1024];
-        let count = self.reader.read(&mut buffer).await.map_err(|error| JsError::new(error.to_string()))?;
+        // Shutdown cancels incomplete requests and the post-response linger.
+        // Accepted events are drained separately by the relay.
+        let count = self.closing.race(async { self.reader.read(&mut buffer).await.map_err(|error| JsError::new(error.to_string())) }).await?;
         self.rest.extend_from_slice(&buffer[..count]);
         Ok(count > 0)
     }
@@ -42,6 +45,9 @@ impl Request {
     async fn line(&mut self) -> Res<String> {
         loop {
             if let Some(end) = self.rest.windows(2).position(|pair| pair == b"\r\n") {
+                if end > MAX_HEADER_BYTES {
+                    bail!("Parse Error: Header overflow");
+                }
                 let line = String::from_utf8_lossy(&self.rest[..end]).into_owned();
                 self.rest.drain(..end + 2);
                 return Ok(line);
@@ -77,11 +83,13 @@ impl Request {
                     while !self.line().await?.is_empty() {}
                     return Ok(body);
                 }
-                if body.len() + size > limit {
+                if size > limit.saturating_sub(body.len()) {
                     bail!("{too_long}");
                 }
                 self.take(size, &mut body).await?;
-                self.line().await?;
+                if !self.line().await?.is_empty() {
+                    bail!("Parse Error: Invalid chunk terminator");
+                }
             }
         }
         let length = self.header("content-length").and_then(|value| value.parse::<usize>().ok()).unwrap_or(0);
@@ -128,8 +136,8 @@ pub type Handler = Rc<dyn for<'a> Fn(&'a mut Request) -> LocalFuture<'a, Answer>
 
 struct State {
     open: Cell<usize>,
-    /// Set once the server no longer accepts connections.
-    closed: RefCell<Option<Deferred<()>>>,
+    closing: AbortController,
+    drained: Deferred<()>,
 }
 
 /// Counts a connection until its task ends, however it ends.
@@ -138,9 +146,8 @@ struct Connection(Rc<State>);
 impl Drop for Connection {
     fn drop(&mut self) {
         self.0.open.set(self.0.open.get() - 1);
-        let waiting = self.0.closed.borrow().clone();
-        if let Some(waiting) = waiting.filter(|_| self.0.open.get() == 0) {
-            waiting.resolve(());
+        if self.0.open.get() == 0 {
+            self.0.drained.resolve(());
         }
     }
 }
@@ -157,9 +164,12 @@ impl Server {
         let failed = |error: std::io::Error| JsError::new(format!("listen {error}"));
         let listener = TcpListener::bind(("127.0.0.1", 0)).await.map_err(failed)?;
         let port = listener.local_addr().map_err(failed)?.port();
-        let state = Rc::new(State { open: Cell::new(0), closed: RefCell::new(None) });
+        // Count the listener too. Aborting its task only schedules a drop.
+        let state = Rc::new(State { open: Cell::new(1), closing: AbortController::new(), drained: Deferred::new() });
         let shared = state.clone();
+        let listener_guard = Connection(state.clone());
         let accepting = tokio::task::spawn_local(async move {
+            let _listener_guard = listener_guard;
             loop {
                 match listener.accept().await {
                     Ok((stream, _)) => {
@@ -167,7 +177,7 @@ impl Server {
                         let connection = Connection(shared.clone());
                         let handler = handler.clone();
                         tb_js::spawn(async move {
-                            serve(stream, handler).await;
+                            serve(stream, handler, connection.0.closing.signal()).await;
                             drop(connection);
                         });
                     }
@@ -182,22 +192,20 @@ impl Server {
     /// `server.close()`: no new connections, and waits for the open ones.
     pub async fn close(&self) {
         self.accepting.abort();
-        let done = Deferred::new();
-        *self.state.closed.borrow_mut() = Some(done.clone());
-        if self.state.open.get() > 0 {
-            let _ = done.promise().await;
-        }
+        self.state.closing.abort();
+        let _ = self.state.drained.promise().await;
     }
 }
 
 impl Drop for Server {
     fn drop(&mut self) {
         self.accepting.abort();
+        self.state.closing.abort();
     }
 }
 
-async fn read_head(reader: OwnedReadHalf) -> Res<Request> {
-    let mut request = Request { method: String::new(), url: String::new(), headers: Vec::new(), reader, rest: Vec::new() };
+async fn read_head(reader: OwnedReadHalf, closing: AbortSignal) -> Res<Request> {
+    let mut request = Request { method: String::new(), url: String::new(), headers: Vec::new(), reader, closing, rest: Vec::new() };
     let mut first = request.line().await?;
     // An empty line before the request is allowed.
     if first.is_empty() {
@@ -224,10 +232,10 @@ async fn read_head(reader: OwnedReadHalf) -> Res<Request> {
     }
 }
 
-async fn serve(stream: TcpStream, handler: Handler) {
+async fn serve(stream: TcpStream, handler: Handler, closing: AbortSignal) {
     let (reader, mut writer) = stream.into_split();
     // A broken request is a `clientError`: the connection is dropped.
-    let Ok(Ok(mut request)) = tokio::time::timeout(HEADERS_TIMEOUT, read_head(reader)).await else { return };
+    let Ok(Ok(mut request)) = tokio::time::timeout(HEADERS_TIMEOUT, read_head(reader, closing)).await else { return };
     if request.header("expect").is_some_and(|value| value.eq_ignore_ascii_case("100-continue")) {
         let _ = writer.write_all(b"HTTP/1.1 100 Continue\r\n\r\n").await;
     }
@@ -251,4 +259,53 @@ async fn serve(stream: TcpStream, handler: Handler) {
         }
     })
     .await;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn local(test: impl Future<Output = ()>) {
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        tokio::task::LocalSet::new().block_on(&runtime, test);
+    }
+
+    #[test]
+    fn accepts_chunks_up_to_the_remaining_budget() {
+        local(async {
+            for (limit, accepted) in [(5, true), (4, false)] {
+                let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+                let mut client = TcpStream::connect(listener.local_addr().unwrap()).await.unwrap();
+                let (peer, _) = listener.accept().await.unwrap();
+                client.write_all(b"POST / HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n2\r\nab\r\n3;ext=x\r\ncde\r\n0\r\n\r\n").await.unwrap();
+                let mut request = read_head(peer.into_split().0, AbortController::new().signal()).await.unwrap();
+                let result = request.body(limit, "too long").await;
+                if accepted {
+                    assert_eq!(result.unwrap(), b"abcde");
+                } else {
+                    assert_eq!(result.unwrap_err().message(), "too long");
+                }
+            }
+        });
+    }
+
+    #[test]
+    fn concurrent_close_releases_the_listener_and_idle_connections() {
+        local(async {
+            let server = Server::listen(Rc::new(|_| Box::pin(async { Answer::new(202, "ok") }))).await.unwrap();
+            let address = ("127.0.0.1", server.port);
+            let _idle = TcpStream::connect(address).await.unwrap();
+            tokio::time::timeout(Duration::from_secs(3), async {
+                while server.state.open.get() < 2 {
+                    tokio::task::yield_now().await;
+                }
+                tokio::join!(server.close(), server.close());
+                server.close().await;
+            })
+            .await
+            .unwrap();
+            assert_eq!(server.state.open.get(), 0);
+            assert!(TcpStream::connect(address).await.is_err());
+        });
+    }
 }

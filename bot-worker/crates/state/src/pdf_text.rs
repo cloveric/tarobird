@@ -3,7 +3,7 @@
 use std::collections::{HashMap, HashSet};
 use std::fmt::Write;
 
-use pdf_extract::{Document, Object, ObjectId, PlainTextOutput, output_doc_page};
+use pdf_extract::{Document, Object, ObjectId, PlainTextOutput, content::Content, output_doc_page};
 use tb_js::string::{head16, len16, trim};
 
 use crate::service_lifecycle_log::contain_panic;
@@ -56,7 +56,13 @@ impl Nesting<'_> {
                 None => {
                     let content =
                         self.doc.get_object(id).and_then(Object::as_stream).map(|form| form.decompressed_content().unwrap_or_else(|_| form.content.clone()));
-                    if content.is_ok_and(|content| content.windows(2).any(|pair| pair == b"Do")) {
+                    // An inherited resource dictionary can refer back to this form.
+                    // Only a Do operator can draw another object. Text and comments
+                    // may contain the same bytes. Keep the guard on decoding errors.
+                    if let Ok(bytes) = content
+                        && bytes.windows(2).any(|pair| pair == b"Do")
+                        && Content::decode(&bytes).map_or(true, |ops| ops.operations.iter().any(|op| op.operator == "Do"))
+                    {
                         self.endless.insert(id);
                     }
                 }
@@ -222,6 +228,19 @@ mod tests {
         let path = pdf.save(&root);
         local(async {
             assert_eq!(extract_pdf_text(&path, 12_000).await.unwrap(), "before\ngood form\nafter\n\n-- 1 of 1 --");
+        });
+    }
+
+    #[test]
+    fn inherited_forms_keep_text_that_contains_do() {
+        let root = temp("pdf-inherited-form");
+        let mut pdf = Pdf::new();
+        let content = line(500, "Documents Do Matter");
+        let form = pdf.doc.add_object(Stream::new(dictionary! { "Type" => "XObject", "Subtype" => "Form" }, content.into_bytes()));
+        pdf.page("/Text Do\n", dictionary! { "Text" => form });
+        let path = pdf.save(&root);
+        local(async {
+            assert_eq!(extract_pdf_text(&path, 12_000).await.unwrap(), "Documents Do Matter\n\n-- 1 of 1 --");
         });
     }
 

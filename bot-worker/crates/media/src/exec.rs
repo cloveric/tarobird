@@ -44,11 +44,12 @@ pub fn terminate(child: &mut Child) {
     let _ = child.start_kill();
 }
 
-/// Keeps the child until it has ended after `terminate`.
-fn reap(mut child: Child) {
-    tb_js::spawn(async move {
-        let _ = child.wait().await;
-    });
+/// A helper may ignore SIGTERM. Bound the grace period even on abort,
+/// when the caller has already left and only this task owns the child.
+async fn reap(mut child: Child) {
+    if tokio::time::timeout(Duration::from_secs(1), child.wait()).await.is_err() {
+        let _ = child.kill().await;
+    }
 }
 
 enum Stop {
@@ -96,9 +97,9 @@ pub async fn exec_text(file: &str, args: &[&str], options: ExecOptions<'_>) -> R
         if status.is_none() {
             terminate(&mut child);
             if matches!(stop, Stop::Aborted) {
-                reap(child);
+                tb_js::spawn(reap(child));
             } else {
-                let _ = child.wait().await;
+                reap(child).await;
             }
         }
         if matches!(stop, Stop::TimedOut) && matches!(status, Some(Ok(status)) if status.success()) {
@@ -191,6 +192,16 @@ mod tests {
             assert!(missing.cause().unwrap().has_code("ENOENT"));
             let env: Env = [("ONLY", "this")].into_iter().collect();
             assert_eq!(shell("printf \"$ONLY$HOME\"", ExecOptions { env: Some(&env), ..Default::default() }).await.unwrap(), "this");
+        });
+    }
+
+    #[test]
+    fn a_helper_that_ignores_term_cannot_hold_the_turn() {
+        local(async {
+            let options = ExecOptions { timeout_ms: Some(500), ..Default::default() };
+            let task = shell("trap '' TERM; echo started >&2; exec /bin/sleep 8", options);
+            let stopped = tokio::time::timeout(Duration::from_secs(5), task).await.expect("timeout did not end the helper");
+            assert_eq!(stopped.unwrap_err().message(), "started");
         });
     }
 

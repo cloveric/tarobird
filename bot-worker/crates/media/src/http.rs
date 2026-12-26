@@ -10,6 +10,9 @@ use tb_js::{AbortSignal, JsError, Res};
 
 use crate::exec::{aborted, cancelled};
 
+/// Same transcript budget as the shared local ASR and command-line routes.
+const MAX_TRANSCRIPT_BYTES: usize = 1024 * 1024;
+
 /// `fetch` follows this many redirects.
 const MAX_REDIRECTS: usize = 20;
 
@@ -54,7 +57,7 @@ pub async fn fetch_json(url: &str, body: String, timeout_ms: u64, follow_redirec
         if !follow_redirects && status.is_redirection() && response.headers().contains_key(LOCATION) {
             return Err(fetch_failed());
         }
-        let text = if status.is_success() { response.text().await.map_err(|_| JsError::type_error("terminated"))? } else { String::new() };
+        let text = if status.is_success() { read_limited(response, MAX_TRANSCRIPT_BYTES, None).await? } else { String::new() };
         Ok(TextResponse { status: status.as_u16(), text })
     };
     tokio::select! {
@@ -81,7 +84,7 @@ pub async fn loopback(port: u16, path: &str, body: Option<String>, limit: usize,
         };
         let response = request.send().await.map_err(|error| request_error(&error, port))?;
         let status = response.status().as_u16();
-        let text = if status == 200 { read_limited(response, limit, port).await? } else { String::new() };
+        let text = if status == 200 { read_limited(response, limit, Some(port)).await? } else { String::new() };
         Ok(TextResponse { status, text })
     };
     tokio::select! {
@@ -91,11 +94,12 @@ pub async fn loopback(port: u16, path: &str, body: Option<String>, limit: usize,
     }
 }
 
-async fn read_limited(mut response: Response, limit: usize, port: u16) -> Res<String> {
+async fn read_limited(mut response: Response, limit: usize, port: Option<u16>) -> Res<String> {
     let mut data = Vec::new();
-    while let Some(chunk) = response.chunk().await.map_err(|error| request_error(&error, port))? {
-        if data.len() + chunk.len() > limit {
-            return Err(JsError::new("Local speech response too large"));
+    let failed = |error| port.map_or_else(|| JsError::type_error("terminated"), |port| request_error(&error, port));
+    while let Some(chunk) = response.chunk().await.map_err(failed)? {
+        if chunk.len() > limit.saturating_sub(data.len()) {
+            return Err(JsError::new(if port.is_some() { "Local speech response too large" } else { "Speech response too large" }));
         }
         data.extend_from_slice(&chunk);
     }
@@ -151,6 +155,20 @@ pub mod routes {
 mod tests {
     use super::*;
     use crate::testing::{Reply, Server, local};
+
+    #[test]
+    fn a_transcript_is_bounded_even_on_the_configured_http_route() {
+        local(async {
+            let server = Server::start(|request| {
+                let count = if request.path == "/at-limit" { 1024 * 1024 } else { 1024 * 1024 + 1 };
+                Reply::text(200, "x".repeat(count))
+            })
+            .await;
+            let fetch = async |path: &str| fetch_json(&format!("http://127.0.0.1:{}{path}", server.port), "{}".into(), 5000, true, None).await;
+            assert_eq!(fetch("/at-limit").await.unwrap().text.len(), 1024 * 1024);
+            assert!(fetch("/above-limit").await.is_err());
+        });
+    }
 
     #[test]
     fn requests_and_failures_look_like_those_of_node() {

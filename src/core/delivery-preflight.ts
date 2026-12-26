@@ -216,7 +216,7 @@ export async function resolveCoreDeliveryRoots(
     input.workspaceOverride && !input.groupWorkspaces?.includes(input.workspaceOverride) ? await resolveRoot(input.workspaceOverride) : undefined,
     ...await Promise.all((input.groupWorkspaces ?? []).map(async (root) => await pinnedFolderProblem(root) ? undefined : root)),
     ...(input.explicitAllowedRoots
-      ? await Promise.all(input.explicitAllowedRoots.map(async (root) => await resolveRoot(root)))
+      ? await Promise.all(input.explicitAllowedRoots.filter((root) => root.trim().length > 0).map(resolveRoot))
       : []),
     ...(input.stateDir ? [await codexGeneratedImagesRoot()] : []),
   ].filter((root): root is string => Boolean(root));
@@ -402,7 +402,7 @@ async function resolveRoot(root: string): Promise<string> {
 }
 
 function pathIsWithin(candidate: string, root: string): boolean {
-  return candidate === root || candidate.startsWith(`${root}${path.sep}`);
+  return root.trim().length > 0 && (candidate === root || candidate.startsWith(`${root}${path.sep}`));
 }
 
 function coreAnyFilePathAllowed(): boolean {
