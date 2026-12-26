@@ -1248,3 +1248,73 @@ fn a_title_uses_the_model_of_the_live_conversation_and_leaves_its_process_alone(
         adapter.destroy().await.unwrap();
     });
 }
+
+#[test]
+fn reconfiguration_waits_for_exit_before_starting_a_replacement() {
+    run_paused(async {
+        for workspace in [true, false] {
+            let (harness, root) = (Harness::new(), Directory::new());
+            let adapter = harness.adapter(|_| {});
+            let id = "durable-session";
+            let first = send(&adapter, id, message("prepare"));
+            until(|| harness.prompts(0) == 1).await;
+            harness.server(0).respond_prompt();
+            first.await.unwrap();
+            let mut input = message("reload");
+            if workspace {
+                input.workspace_override = Some(root.text());
+            } else {
+                input.engine_override = Some(tb_engine_api::EngineOverride { effort: Some(tb_engine_api::Effort::High), ..Default::default() });
+            }
+            let next = send(&adapter, id, input);
+            until(|| harness.killed(701)).await;
+            settle().await;
+            assert!(adapter.session_restart_pending(id).is_some());
+            assert_eq!(harness.servers.borrow().len(), 1);
+            harness.server(0).fake.exit(Some(0), None);
+            until(|| harness.prompts(1) == 1).await;
+            harness.server(1).respond_prompt();
+            next.await.unwrap();
+            assert!(adapter.session_restart_pending(id).is_none());
+            adapter.destroy().await.unwrap();
+        }
+    });
+}
+
+#[test]
+fn reconfiguration_rechecks_the_foreground_claim_after_relay_drain() {
+    run(async {
+        let (root, harness) = (Directory::new(), Harness::new());
+        let gate = Deferred::new();
+        let waiting = Rc::new(Cell::new(false));
+        let adapter = harness.adapter(|options| {
+            options.engine_home_path = Some(root.text());
+            options.hook_relay_enabled = Some(true);
+        });
+        let id = "durable-session";
+        let first = send(&adapter, id, message("prepare"));
+        until(|| harness.prompts(0) == 1).await;
+        harness.server(0).respond_prompt();
+        first.await.unwrap();
+        let worker = adapter.worker();
+        assert!(worker.hook_relay_active);
+        let (observed, ready) = (waiting.clone(), gate.promise());
+        adapter.0.hook_relay_runtime.set(Some(Rc::new(Relay {
+            env: Vec::new(),
+            drain: Box::new(move || {
+                observed.set(true);
+                ready.clone()
+            }),
+            on_close: Box::new(|| Promise::resolved(())),
+        })));
+        let next = send(&adapter, id, UserMessageInput { workspace_override: Some(root.text()), ..message("move") });
+        until(|| waiting.get()).await;
+        worker.turn_reservations.set(1);
+        gate.resolve(());
+        until(|| next.is_settled() || harness.killed(701)).await;
+        assert!(!harness.killed(701));
+        assert!(next.await.is_err());
+        worker.turn_reservations.set(0);
+        adapter.destroy().await.unwrap();
+    });
+}

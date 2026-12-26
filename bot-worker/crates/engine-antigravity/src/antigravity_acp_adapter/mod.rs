@@ -501,10 +501,30 @@ impl Adapter {
                 self.on_swarm_hard_timeout(&worker, started_at).await;
                 continue;
             }
-            if now - worker.last_activity_at.get() < self.idle_worker_ttl_ms as f64 {
+            let last_activity = worker.last_activity_at.get();
+            let idle = || {
+                !self.destroyed.get()
+                    && !worker.is_gone()
+                    && !worker.child.has_exited()
+                    && !worker.turn.is_some()
+                    && !worker.reserved.get()
+                    && !reserved_for_history()
+                    && worker.pending_permissions.get() == 0
+                    && worker.wake.borrow().as_ref().is_none_or(|wake| wake.open_tools.is_empty() && wake.text.is_empty())
+                    && !worker.has_open_background_tools()
+                    && !worker.has_active_scopes()
+                    && worker.last_activity_at.get() == last_activity
+            };
+            if now - last_activity < self.idle_worker_ttl_ms as f64 || !idle() {
                 continue;
             }
-            if !self.is_reapable(&worker).await || reserved_for_history() {
+            // Reading the swarm board yields. A new owner or even a completed
+            // turn can invalidate the original idle decision in that interval.
+            if self.has_genuinely_active_swarm_within_cap(&worker).await
+                || !idle()
+                || self.now() - last_activity < self.idle_worker_ttl_ms as f64
+                || !self.workers.borrow().values().any(|current| Rc::ptr_eq(current, &worker))
+            {
                 continue;
             }
             if worker.swarm_is_running() {
@@ -513,15 +533,6 @@ impl Adapter {
             }
             self.close_worker(&worker, None, None);
         }
-    }
-
-    /// Closing a session stops its background commands and swarm workers, so a session still running one is kept
-    /// while genuinely executing and within the hard swarm ceiling. Permanently paused/idle swarms are reapable.
-    async fn is_reapable(self: &Rc<Self>, worker: &Rc<Worker>) -> bool {
-        worker.pending_permissions.get() == 0
-            && !worker.has_open_background_tools()
-            && !worker.has_active_scopes()
-            && !self.has_genuinely_active_swarm_within_cap(worker).await
     }
 
     fn destroy(self: &Rc<Self>) -> Promise<()> {

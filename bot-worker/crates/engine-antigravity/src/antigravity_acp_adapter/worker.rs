@@ -624,3 +624,49 @@ impl Adapter {
         closing
     }
 }
+
+#[cfg(test)]
+mod idle_tests {
+    use super::*;
+    use crate::antigravity_acp_adapter::AntigravityAcpAdapterOptions;
+    use tb_engine_kit::{Env, child::fake::FakeChild};
+
+    #[test]
+    fn idle_sweep_rechecks_the_worker_after_reading_swarm_files() {
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        tokio::task::LocalSet::new().block_on(&runtime, async {
+            for change in ["reserved", "activity", "permission", "replaced"] {
+                let adapter = Adapter::new(
+                    "agy".into(),
+                    AntigravityAcpAdapterOptions {
+                        child_env: Some(Env::new()),
+                        idle_sweep_interval_ms: Some(0),
+                        idle_worker_ttl_ms: Some(100),
+                        now: Some(Rc::new(|| 1_000.0)),
+                        kill_process_tree_fn: Some(Rc::new(|_, _| Promise::resolved(()))),
+                        ..Default::default()
+                    },
+                );
+                let launch = Launch { workspace: String::new(), key: String::new(), approval_mode: ApprovalMode::Normal, extra_workspaces: Rc::default() };
+                let session = "3dc54fa6-0000-4000-8000-00000000000a";
+                let connect = || adapter.connect_worker(session, &launch, FakeChild::new(0).child, String::new());
+                let worker = connect();
+                worker.session_id.set(Some(session.into()));
+                worker.last_activity_at.set(0.0);
+                let mut sweep = std::pin::pin!(adapter.reap_idle_workers());
+                assert!(futures_util::poll!(&mut sweep).is_pending());
+                match change {
+                    "reserved" => worker.reserved.set(true),
+                    "activity" => worker.last_activity_at.set(999.0),
+                    "permission" => worker.pending_permissions.set(1),
+                    _ => {
+                        connect();
+                    }
+                }
+                sweep.await;
+                assert!(!worker.is_gone(), "{change}");
+                adapter.destroy().await.unwrap();
+            }
+        });
+    }
+}

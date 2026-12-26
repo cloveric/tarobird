@@ -74,14 +74,30 @@ impl Request {
     /// The whole body, or an error as soon as it is longer than `limit`.
     pub async fn body(&mut self, limit: usize, too_long: &str) -> Res<Vec<u8>> {
         let mut body = Vec::new();
-        if self.header("transfer-encoding").is_some_and(|value| value.to_ascii_lowercase().ends_with("chunked")) {
+        let length = self.header("content-length");
+        if let Some(encoding) = self.header("transfer-encoding") {
+            if !encoding.eq_ignore_ascii_case("chunked") || length.is_some() {
+                bail!("Parse Error: Invalid transfer encoding");
+            }
             loop {
                 let line = self.line().await?;
                 let size = line.split(';').next().unwrap_or_default().trim();
+                if !size.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+                    bail!("Parse Error: Invalid character in chunk size");
+                }
                 let Ok(size) = usize::from_str_radix(size, 16) else { bail!("Parse Error: Invalid character in chunk size") };
                 if size == 0 {
-                    while !self.line().await?.is_empty() {}
-                    return Ok(body);
+                    let mut trailers = 0;
+                    loop {
+                        let line = self.line().await?;
+                        if line.is_empty() {
+                            return Ok(body);
+                        }
+                        trailers += line.len() + 2;
+                        if trailers > MAX_HEADER_BYTES {
+                            bail!("Parse Error: Header overflow");
+                        }
+                    }
                 }
                 if size > limit.saturating_sub(body.len()) {
                     bail!("{too_long}");
@@ -92,7 +108,13 @@ impl Request {
                 }
             }
         }
-        let length = self.header("content-length").and_then(|value| value.parse::<usize>().ok()).unwrap_or(0);
+        let length = match length {
+            None => 0,
+            Some(value) if value.bytes().all(|byte| byte.is_ascii_digit()) => {
+                value.parse::<usize>().map_err(|_| JsError::new("Parse Error: Invalid Content-Length"))?
+            }
+            Some(_) => bail!("Parse Error: Invalid Content-Length"),
+        };
         if length > limit {
             bail!("{too_long}");
         }
@@ -306,6 +328,39 @@ mod tests {
             .unwrap();
             assert_eq!(server.state.open.get(), 0);
             assert!(TcpStream::connect(address).await.is_err());
+        });
+    }
+
+    async fn body(request: &str) -> Res<Vec<u8>> {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let mut client = TcpStream::connect(listener.local_addr().unwrap()).await.unwrap();
+        let (peer, _) = listener.accept().await.unwrap();
+        client.write_all(format!("POST / HTTP/1.1\r\n{request}").as_bytes()).await.unwrap();
+        client.shutdown().await.unwrap();
+        read_head(peer.into_split().0, AbortController::new().signal()).await?.body(16, "too long").await
+    }
+
+    #[test]
+    fn bounds_the_combined_chunk_trailers() {
+        local(async {
+            let chunked = "Transfer-Encoding: chunked\r\n\r\n1\r\na\r\n0\r\n";
+            let trailer = "X: a\r\n";
+            assert_eq!(body(&format!("{chunked}{trailer}\r\n")).await.unwrap(), b"a");
+            let many = trailer.repeat(MAX_HEADER_BYTES / 4 + 1);
+            assert!(body(&format!("{chunked}{many}\r\n")).await.is_err());
+        });
+    }
+
+    #[test]
+    fn rejects_invalid_or_ambiguous_body_lengths() {
+        local(async {
+            assert!(body("\r\n").await.unwrap().is_empty());
+            assert_eq!(body("Content-Length: 1\r\n\r\na").await.unwrap(), b"a");
+            for length in ["", "-1", "+1", "x", "18446744073709551616", "1\r\nContent-Length: 1"] {
+                assert!(body(&format!("Content-Length: {length}\r\n\r\na")).await.is_err(), "{length}");
+            }
+            assert!(body("Content-Length: 1\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\n").await.is_err());
+            assert!(body("Transfer-Encoding: chunked\r\n\r\n+1\r\na\r\n0\r\n\r\n").await.is_err());
         });
     }
 }
