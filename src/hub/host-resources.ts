@@ -595,18 +595,25 @@ export class HubHostResources {
       conversation_id: string;
       author_id: string;
       status: string;
-      blocks_json: string;
+      blocks_json: string | null;
       created_at: number;
     }>(
-      "SELECT conversation_id, author_id, status, blocks_json, created_at FROM messages WHERE author_type='bot' AND status IN ('pending','streaming') ORDER BY created_at ASC LIMIT 256",
+      // Only cards can override row status. Keep escaped spellings on the
+      // parser path. Plain text never needs to cross the SQLite/JS boundary.
+      String.raw`SELECT conversation_id, author_id, status,
+        CASE WHEN instr(blocks_json, '"card"') OR instr(blocks_json, '\u') THEN blocks_json END AS blocks_json,
+        created_at FROM messages WHERE author_type='bot' AND status IN ('pending','streaming') ORDER BY created_at ASC LIMIT 256`,
     ));
     const seen = new Set<string>();
     const turns: ActiveConversationTurn[] = [];
     for (const row of rows) {
+      const key = `${row.author_id}\0${row.conversation_id}`;
+      // Once an active row wins, later rows cannot replace its timestamp.
+      if (seen.has(key)) continue;
       let active = row.status === "pending" || row.status === "streaming";
       let startedAt = row.created_at;
       try {
-        const blocks = JSON.parse(row.blocks_json) as unknown[];
+        const blocks = row.blocks_json ? JSON.parse(row.blocks_json) as unknown[] : [];
         for (const block of blocks) {
           if (!block || typeof block !== "object" || (block as { type?: string }).type !== "card") continue;
           const run = anyRun(block as Parameters<typeof anyRun>[0]);
@@ -617,8 +624,6 @@ export class HubHostResources {
         }
       } catch { /* Keep status-based activity */ }
       if (!active) continue;
-      const key = `${row.author_id}\0${row.conversation_id}`;
-      if (seen.has(key)) continue;
       seen.add(key);
       turns.push({
         botId: row.author_id,
