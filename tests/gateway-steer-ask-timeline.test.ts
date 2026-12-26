@@ -112,7 +112,7 @@ describe("steering and ask-card continuation timeline ordering (#381)", () => {
     });
     const card = (index: number, text: string, phase = "working", continued = false) => [{
       type: "card" as const, elements: [{ type: "markdown" as const, text }],
-      extra: { nativeRunSegment: { index, ...(continued ? { continued: true } : {}) }, nativeRun: {
+      extra: { nativeRunSegment: { index, ...(continued ? { continued: true, priorAnchors: [] } : {}) }, nativeRun: {
         version: 1, id: "run_fixture", revision: 1, phase, startedAt: 1, updatedAt: 1,
         count: 0, completed: 0, failed: 0, truncated: false,
       } },
@@ -142,7 +142,8 @@ describe("steering and ask-card continuation timeline ordering (#381)", () => {
       expect(blocksText(stale.blocks)).not.toContain("Final");
       const accepted = await reopened.publishBotMessage("alpha", late);
       expect(accepted.version).toBe(3);
-      expect(accepted.blocks[0]).toMatchObject({ extra: { nativeRunSegment: { index: 0, continued: true } } });
+      // Stripping private anchor fields rebuilds segment metadata. Keep the visible marker.
+      expect(accepted.blocks[0]).toHaveProperty("extra.nativeRunSegment", { index: 0, continued: true });
       expect(blocksText(accepted.blocks)).toContain("Final");
       expect(await reopened.publishBotMessage("alpha", { ...late, blocks: card(0, "Duplicate", "done") })).toEqual(accepted);
       expect(await reopened.publishBotMessage("alpha", { ...segment(1), version: 2, status: "deleted", blocks: [] }))
