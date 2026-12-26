@@ -185,6 +185,16 @@ impl UsageStore {
     }
 
     pub fn record_at(&self, turn: TurnUsage, now_ms: i64) -> Promise<()> {
+        let counts = [turn.input_tokens, turn.output_tokens, turn.cached_tokens.unwrap_or(0.0)];
+        let costs = [turn.cost_usd, turn.estimated_cost_usd];
+        if !counts.iter().all(|n| *n >= 0.0 && *n <= ((1_u64 << 53) - 1) as f64 && n.fract() == 0.0)
+            || !costs.into_iter().flatten().all(|n| n.is_finite() && n >= 0.0)
+        {
+            return Promise::rejected(JsError::new(INVALID));
+        }
+        if counts == [0.0; 3] && costs == [None; 2] && !turn.unpriced {
+            return self.record_unmetered_at(now_ms);
+        }
         self.add(Some(turn), now_ms)
     }
 
@@ -274,6 +284,31 @@ mod tests {
                 (totals.total_input_tokens, totals.total_output_tokens, totals.request_count, totals.unmetered_request_count),
                 (4.0, 6.0, 2.0, Some(1.0))
             );
+        });
+    }
+
+    #[test]
+    fn rejects_invalid_measurements_without_changing_any_bucket() {
+        local(async {
+            let root = temp("usage-deltas");
+            let store = UsageStore::new(root.path());
+            let good = TurnUsage { cached_tokens: Some(10.0), estimated_cost_usd: Some(10.0), ..turn(10.0, 10.0, Some(10.0)) };
+            store.record(good).await.unwrap();
+            let before = store.load().await.unwrap();
+            for value in [-5.0, f64::NAN, f64::INFINITY] {
+                for bad in [
+                    TurnUsage { input_tokens: value, ..good }, TurnUsage { output_tokens: value, ..good },
+                    TurnUsage { cached_tokens: Some(value), ..good }, TurnUsage { cost_usd: Some(value), ..good },
+                    TurnUsage { estimated_cost_usd: Some(value), ..good },
+                ] {
+                    assert!(store.record(bad).await.is_err());
+                }
+            }
+            assert_eq!(store.load().await.unwrap(), before);
+            store.record(turn(0.0, 0.0, None)).await.unwrap();
+            store.record(turn(0.0, 0.0, Some(0.0))).await.unwrap();
+            let totals = store.load().await.unwrap().totals;
+            assert_eq!((totals.unpriced_request_count, totals.unmetered_request_count, totals.reported_cost_request_count), (None, Some(1.0), Some(1.0)));
         });
     }
 

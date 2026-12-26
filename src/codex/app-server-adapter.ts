@@ -398,7 +398,14 @@ type ThreadContextUsage = {
   modelContextWindow: number;
 };
 
-type SideThread = { childGeneration: number; disposed: boolean; tools?: "inherited" };
+type SideThread = { childGeneration: number; disposed: boolean; tools?: "inherited"; pricing: CodexPricing };
+type SideStartResult = { thread?: { id?: unknown; ephemeral?: unknown }; model?: unknown; modelProvider?: unknown; serviceTier?: unknown };
+
+function sidePricing(result: SideStartResult): CodexPricing {
+  const tier = result.serviceTier === null ? "default" : normalizeCodexServiceTier(result.serviceTier);
+  return tier && typeof result.model === "string" && typeof result.modelProvider === "string"
+    ? { model: result.model, provider: result.modelProvider, tier } : {};
+}
 
 /** The whole of what a title thread is told besides the two excerpts. Codex
  * requires both texts for a thread that inherits no instructions. */
@@ -4432,7 +4439,7 @@ export class CodexAppServerAdapter implements CodexAdapter {
       };
       const pendingTurn: PendingTurn = {
         threadId,
-        pricing: {
+        pricing: this.sideThreads.get(threadId)?.pricing ?? {
           model: turnSettings.model ?? this.threadBaselineModel.get(threadId) ?? this.currentModelSettings.model,
           tier: this.threadObservedSpeed.get(threadId)?.serviceTier ?? this.currentModelSettings.serviceTier,
           provider: this.threadProvider.get(threadId),
@@ -4896,7 +4903,7 @@ export class CodexAppServerAdapter implements CodexAdapter {
     if ([...(this.unresolvedTurnStarts.get(sourceThreadId) ?? [])].some(turn => !turn.turnId)
       || !parentTurn?.turnId && (this.activeTurnEntries.has(sourceThreadId) || parentTurn)
       || !parentTurnId && parentGoal) throw new Error("busy");
-    let result: { thread?: { id?: unknown; ephemeral?: unknown } };
+    let result: SideStartResult;
     try {
       result = (await this.request("thread/fork", {
         threadId: sourceThreadId,
@@ -4927,7 +4934,7 @@ export class CodexAppServerAdapter implements CodexAdapter {
       await this.request("thread/delete", { threadId }, { idleBlocking: false, timeoutMs: this.threadReadTimeoutMs }).catch(() => undefined);
       throw new Error("unsupported");
     }
-    this.sideThreads.set(threadId, { childGeneration, disposed: false, ...(input.tools ? { tools: input.tools } : {}) });
+    this.sideThreads.set(threadId, { childGeneration, disposed: false, pricing: sidePricing(result), ...(input.tools ? { tools: input.tools } : {}) });
     try {
       await this.request("thread/inject_items", {
         threadId,
@@ -5018,7 +5025,7 @@ export class CodexAppServerAdapter implements CodexAdapter {
     }, {
       timeoutMs: this.threadReadTimeoutMs,
       timeoutMessage: `Codex app-server thread/start timed out after ${Math.max(1, Math.round(this.threadReadTimeoutMs / 1000))} seconds`,
-    })) as { isolatedDynamicTools?: unknown; thread?: { id?: unknown; ephemeral?: unknown } } | null;
+    })) as (SideStartResult & { isolatedDynamicTools?: unknown }) | null;
     const threadId = typeof result?.thread?.id === "string" ? result.thread.id : undefined;
     // Every later cleanup acts on this ID; it must never address a conversation.
     if (!threadId || threadId === input.sourceSessionId || this.sideThreads.has(threadId)) throw new Error("codex app-server did not return a distinct title thread id");
@@ -5032,7 +5039,7 @@ export class CodexAppServerAdapter implements CodexAdapter {
       }).catch(() => undefined);
       throw new Error("unsupported");
     }
-    this.sideThreads.set(threadId, { childGeneration, disposed: false });
+    this.sideThreads.set(threadId, { childGeneration, disposed: false, pricing: sidePricing(result) });
     if (input.abortSignal?.aborted) {
       await this.disposeSideThread(threadId);
       input.abortSignal.throwIfAborted();

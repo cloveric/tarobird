@@ -345,6 +345,7 @@ pub(super) struct InteractiveRequest {
 }
 
 pub(super) struct SideThread {
+    pub pricing: CodexPricing,
     pub child_generation: u64,
     pub inherited_tools: bool,
 }

@@ -136,7 +136,7 @@ describe("ClaudeSessionUsage durability", () => {
     expect(await cost(new ClaudeSessionUsage(file), 0.009)).toBe(0.005);
   }));
 
-  it("a write that lands after the caller gave up can only drop that cost, never charge it twice", () => withTestClock(async () => {
+  it("a write in progress returns its cost even after the queue and read deadline", () => withTestClock(async () => {
     const usage = new ClaudeSessionUsage(file, 50);
     expect(await cost(usage, 0.004, { freshLedger: true })).toBe(0.004);
     vi.spyOn(console, "warn").mockImplementation(() => undefined);
@@ -148,10 +148,10 @@ describe("ClaudeSessionUsage durability", () => {
     });
     const late = cost(usage, 0.006);
     await writing.opened; // the new baseline is already being written
-    await vi.advanceTimersByTimeAsync(50); // the caller gives up before it lands
-    expect(await late).toBeUndefined();
+    await vi.advanceTimersByTimeAsync(50);
     land.open();
-    await usage.flush();
+    expect(await late).toBe(0.002);
+    expect(await cost(new ClaudeSessionUsage(file), 0.006)).toBe(0);
     expect(await cost(usage, 0.009)).toBe(0.003);
   }));
 

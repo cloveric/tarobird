@@ -155,7 +155,7 @@ impl CodexAppServerAdapter {
             drop(self.request(release, json!({ "threadId": thread_id }), options));
             bail!("unsupported");
         }
-        self.side_threads.borrow_mut().insert(thread_id.clone(), SideThread { child_generation, inherited_tools: false });
+        self.side_threads.borrow_mut().insert(thread_id.clone(), SideThread { pricing: Self::side_pricing(&result), child_generation, inherited_tools: false });
         if let Err(withdrawn) = tb_js::abort::check(signal) {
             self.dispose_side_thread(&thread_id);
             return Err(withdrawn);

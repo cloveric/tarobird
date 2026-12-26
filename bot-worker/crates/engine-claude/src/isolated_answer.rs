@@ -75,17 +75,19 @@ pub fn isolated_child_env(env: &Env) -> Env {
     env
 }
 
-fn count(value: Option<&Value>) -> u64 {
-    value.and_then(Value::as_f64).filter(|count| *count > 0.0).map_or(0, |count| count as u64)
-}
-
 fn frame_usage(frame: &Value) -> Option<AdapterUsage> {
-    let usage = frame.prop("usage").filter(|usage| usage.is_object() || usage.is_array())?;
+    let cost_usd = frame.f64_prop("total_cost_usd").filter(|value| value.is_finite() && *value >= 0.0);
+    let usage = frame.prop("usage").filter(|usage| usage.is_object() || usage.is_array());
+    if usage.is_none() && cost_usd.is_none() {
+        return None;
+    }
+    let count = |key: &str| usage.and_then(|v| v.prop(key)).and_then(tb_js::json::safe_integer).unwrap_or(0).max(0) as u64;
+    let cached = count("cache_read_input_tokens") + count("cache_creation_input_tokens");
     Some(AdapterUsage {
-        input_tokens: count(usage.prop("input_tokens")),
-        output_tokens: count(usage.prop("output_tokens")),
-        cached_tokens: Some(count(usage.prop("cache_read_input_tokens"))),
-        cost_usd: frame.f64_prop("total_cost_usd"),
+        input_tokens: count("input_tokens"),
+        output_tokens: count("output_tokens"),
+        cached_tokens: Some(if cached < (1_u64 << 53) { cached } else { 0 }),
+        cost_usd,
         ..AdapterUsage::default()
     })
 }

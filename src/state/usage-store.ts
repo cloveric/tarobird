@@ -138,6 +138,18 @@ export class UsageStore {
   }
 
   async record(turn: TurnUsage, now = new Date()): Promise<void> {
+    // Snapshot the measurement before queueing. Invalid deltas can otherwise
+    // subtract from a valid accumulated total and still pass its schema.
+    turn = { ...turn };
+    const counts = [turn.inputTokens, turn.outputTokens, turn.cachedTokens === undefined ? 0 : turn.cachedTokens];
+    const costs = [turn.costUsd, turn.estimatedCostUsd];
+    if (!counts.every(n => Number.isSafeInteger(n) && n >= 0) ||
+        !costs.every(n => n === undefined || (Number.isFinite(n) && n >= 0))) {
+      throw new Error("invalid usage state");
+    }
+    if (counts.every(n => n === 0) && costs.every(n => n === undefined) && !turn.unpriced) {
+      return this.recordUnmetered(now);
+    }
     const task = async () => {
       await withFileMutex(this.filePath, async () => {
         const current = await this.loadUnlocked();

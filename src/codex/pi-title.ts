@@ -67,6 +67,7 @@ export async function openPiTitle(options: PiTitleOptions): Promise<PiTitleProce
   let client: PiRpcClient | undefined, disposal: Promise<void> | undefined, asked = false;
   // Every model reply of this process, as Pi reports each one when it ends.
   const replies: PiAssistantMessage[] = [];
+  let usage: AdapterUsage | undefined;
   const stop = () => client?.terminate();
   // The caller may wait for the process to be gone, so the orderly stop is bounded and awaited.
   const dispose = () => disposal ??= (async () => { await client?.close({ graceMs: 300 }).catch(() => {}); })();
@@ -90,7 +91,10 @@ export async function openPiTitle(options: PiTitleOptions): Promise<PiTitleProce
         if (toolEvent(event)) { settle("tool"); stop(); return; }
         // One attempt only: a retry would outlive the caller's deadline.
         if (event.type === "auto_retry_start") { settle("retry"); stop(); return; }
-        if (event.type === "message_end" && isPiAssistantMessage(event.message)) replies.push(event.message);
+        if (event.type === "message_end" && isPiAssistantMessage(event.message)) {
+          replies.push(event.message);
+          usage = addPiUsage(usage, event.message.usage);
+        }
         if (event.type === "agent_end") settle(event);
       },
     });
@@ -122,15 +126,11 @@ export async function openPiTitle(options: PiTitleOptions): Promise<PiTitleProce
       asked = true;
       signal.throwIfAborted();
       signal.addEventListener("abort", stop, { once: true });
-      let usage: AdapterUsage | undefined;
       try {
         const exited = peer.exited.then(() => { throw new PiTitleError("failed"); });
         exited.catch(() => {});
         await peer.request({ type: "prompt", message: text }, { signal });
-        const end = await Promise.race([settled, exited]).finally(() => {
-          // Whatever the model was paid for is reported, also when the answer is then refused.
-          for (const reply of replies) usage = addPiUsage(usage, reply.usage);
-        });
+        const end = await Promise.race([settled, exited]);
         if (end === "tool" || end === "retry") throw new PiTitleError("failed");
         signal.throwIfAborted();
         const last = replies.at(-1);

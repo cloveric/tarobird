@@ -36,7 +36,7 @@ async fn booted() -> (Peer, CodexAppServerAdapter) {
 }
 
 fn isolated(thread_id: &str) -> Value {
-    json!({ "isolatedDynamicTools": true, "thread": { "id": thread_id, "ephemeral": true } })
+    json!({ "model": "gpt-6.2-sol", "modelProvider": "openai", "serviceTier": null, "isolatedDynamicTools": true, "thread": { "id": thread_id, "ephemeral": true } })
 }
 
 fn open(adapter: &CodexAppServerAdapter, abort_signal: Option<AbortSignal>) -> Promise<Rc<dyn SideSession>> {
@@ -126,6 +126,7 @@ fn asks_one_question_on_a_thread_the_server_confirmed_has_no_tools_and_drops_the
         completes(&peer, TITLE, "turn-1", "{\"title\":\"Backup volume offline\"}");
         let answer = answer.await.unwrap();
         let usage = answer.usage.unwrap();
+        assert_eq!(usage.estimated_cost_usd, Some(0.00033));
         assert_eq!((answer.text.as_str(), usage.input_tokens, usage.output_tokens), ("{\"title\":\"Backup volume offline\"}", 120, 9));
 
         // One question only.

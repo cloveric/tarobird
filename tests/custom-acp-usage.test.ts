@@ -18,6 +18,7 @@ readline.createInterface({ input: process.stdin }).on("line", line => {
   else if (msg.method === "session/prompt") {
     const script = JSON.parse(msg.params.prompt[0].text);
     if (script.cost) send({ method: "session/update", params: { sessionId: "s1", update: { sessionUpdate: "usage_update", used: 1, size: 2, cost: script.cost } } });
+    if (script.exit) { process.exitCode = 1; process.stdin.destroy(); return; }
     if (script.wait) return;
     if (script.ask) {
       declined = msg.id;
@@ -46,10 +47,14 @@ it("records the tokens and the reported cost of a custom ACP turn, also when it 
     // An unchanged amount or another currency says nothing about this turn.
     expect((await turn({ cost: { amount: 0.75, currency: "USD" }, result: { usage } })).usage).toEqual(counts);
     expect((await turn({ cost: { amount: 9, currency: "EUR" }, result: { usage } })).usage).toEqual(counts);
+    // A late lower frame cannot reopen an interval already charged.
+    expect((await turn({ cost: { amount: 0.25, currency: "USD" } })).usage).toBeUndefined();
     const cancelled = await turn({ result: { stopReason: "cancelled", usage } }).catch((error: unknown) => error);
     expect(failedTurnUsage(cancelled)).toEqual(counts);
     const failed = await turn({ cost: { amount: 1, currency: "USD" }, error: { code: -32000, message: "provider failed" } }).catch((error: unknown) => error);
     expect(failedTurnUsage(failed)).toEqual({ inputTokens: 0, outputTokens: 0, costUsd: 0.25 });
+    const exited = await turn({ cost: { amount: 1.5, currency: "USD" }, exit: true }).catch(error => error);
+    expect(failedTurnUsage(exited)).toEqual({ inputTokens: 0, outputTokens: 0, costUsd: 0.5 });
   } finally {
     await adapter.destroy();
     await rm(root, { recursive: true, force: true });

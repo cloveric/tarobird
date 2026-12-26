@@ -77,7 +77,7 @@ pub struct AntigravityTitleOptions {
 pub struct AntigravityTitleServer {
     process: TitleProcess,
     service: Service,
-    model: String,
+    model: (String, String), // catalog id and native request name
 }
 
 /// Where the process listens and what it asks for.
@@ -97,28 +97,36 @@ impl Service {
 /// model at one thinking level; a title uses the same model at its low level
 /// when agy lists one. A model agy does not list is not replaced by another.
 pub fn antigravity_title_model(catalog: &Value, model: Option<&str>, effort: Option<&str>) -> Option<String> {
+    select_title_model(catalog, model, effort).map(|(_, native)| native)
+}
+
+fn select_title_model(catalog: &Value, model: Option<&str>, effort: Option<&str>) -> Option<(String, String)> {
     let list = catalog.prop("models")?.as_object()?;
     let chosen = model.or_else(|| catalog.str_prop("defaultAgentModelId")).filter(|model| !model.is_empty())?;
     // ACP names the family and the level separately; the list has only joined names.
     let family = antigravity_preset(chosen).map(|(family, _)| family).or_else(|| (!list.contains_key(chosen)).then_some(chosen));
     let effort = effort.filter(|effort| !effort.is_empty());
     let names = [family.map(|family| format!("{family}-low")), Some(chosen.to_owned()), effort.map(|effort| format!("{chosen}-{effort}"))];
-    names.into_iter().flatten().find_map(|id| list.get(&id)?.str_prop("model").filter(|name| !name.is_empty()).map(str::to_owned))
+    names.into_iter().flatten().find_map(|id| list.get(&id)?.str_prop("model").filter(|name| !name.is_empty()).map(|name| (id, name.to_owned())))
 }
 
 /// Counts arrive as strings. `input_tokens` leaves out what came from the cache; `output_tokens` includes thinking.
-fn read_usage(value: Option<&Value>) -> Option<AdapterUsage> {
+fn read_usage(value: Option<&Value>, model: &str) -> Option<AdapterUsage> {
     let usage = value.filter(|usage| usage.is_object())?;
     let count = |key: &str| {
-        let number = match usage.prop(key) {
-            Some(Value::String(text)) => number::from_text(text),
-            Some(value) => value.as_f64().unwrap_or(0.0),
-            None => 0.0,
+        let n = match usage.prop(key)? {
+            Value::String(text) if !text.is_empty() && text.bytes().all(|b| b.is_ascii_digit()) => number::from_text(text),
+            value => value.as_f64()?,
         };
-        if number.is_finite() && number > 0.0 { number as u64 } else { 0 }
+        (n >= 0.0 && n.fract() == 0.0 && n <= ((1_u64 << 53) - 1) as f64).then_some(n as u64)
     };
-    let cached_tokens = Some(count("cacheReadTokens"));
-    Some(AdapterUsage { input_tokens: count("inputTokens"), output_tokens: count("outputTokens"), cached_tokens, ..AdapterUsage::default() })
+    let (input, output, read, writes) = (count("inputTokens"), count("outputTokens"), count("cacheReadTokens"), count("cacheWriteTokens"));
+    let counts = AdapterUsage {
+        input_tokens: input.unwrap_or(0), output_tokens: output.unwrap_or(0), cached_tokens: Some(read.unwrap_or(0) + writes.unwrap_or(0)), ..Default::default()
+    };
+    let exact = input.is_some() && output.is_some()
+        && (usage.prop("cacheReadTokens").is_none() || read.is_some()) && (usage.prop("cacheWriteTokens").is_none() || writes.is_some());
+    Some(if exact { tb_engine_kit::usage_pricing::antigravity_usage(counts, Some(model), writes) } else { counts })
 }
 
 async fn pause(ms: u64, signal: &AbortSignal) -> Res {
@@ -165,7 +173,7 @@ struct Start<'a> {
     caller: Option<&'a AbortSignal>,
 }
 
-async fn start(process: &TitleProcess, start: Start<'_>) -> Res<(Service, String)> {
+async fn start(process: &TitleProcess, start: Start<'_>) -> Res<(Service, (String, String))> {
     let starting = process.starting(STARTUP_TIMEOUT_MS, start.caller);
     let child = process.child();
     // The replies are not needed, but an unread pipe would block agy.
@@ -179,7 +187,7 @@ async fn start(process: &TitleProcess, start: Start<'_>) -> Res<(Service, String
     let port = own_port(process, &start.list_listeners, &starting).await?;
     let service = Service { port, token: start.token };
     let catalog = read_catalog(&service, &starting).await?;
-    let model = antigravity_title_model(&catalog, start.model, start.effort).ok_or_else(failed)?;
+    let model = select_title_model(&catalog, start.model, start.effort).ok_or_else(failed)?;
     Ok((service, model))
 }
 
@@ -223,13 +231,13 @@ impl AntigravityTitleServer {
 
     async fn answer(&self, text: &str, active: &AbortSignal, usage: &mut Option<AdapterUsage>) -> Res<String> {
         let messages = json!([{ "role": "GET_MODEL_RESPONSE_MESSAGE_ROLE_USER", "text": text }]);
-        let body = json!({ "model": self.model, "systemPrompt": SYSTEM, "messages": messages });
+        let body = json!({ "model": self.model.1, "systemPrompt": SYSTEM, "messages": messages });
         let reply = self.service.call("GetModelResponse", &body, active).await?;
         if reply.status == 404 {
             return Err(unsupported());
         }
         let Some(body) = reply.object() else { return Err(failed()) };
-        *usage = read_usage(body.prop("usage"));
+        *usage = read_usage(body.prop("usage"), &self.model.0);
         let used_tools = body.arr_prop("toolCalls").is_some_and(|calls| !calls.is_empty());
         match body.str_prop("response") {
             Some(answer) if reply.status == 200 && !used_tools => Ok(answer.to_owned()),

@@ -21,8 +21,8 @@ const catalog = {
   },
 };
 // agy sends counts as strings.
-const usage = { inputTokens: "60", outputTokens: "39", thinkingOutputTokens: "30", cacheReadTokens: "40" };
-const USAGE = { inputTokens: 60, outputTokens: 39, cachedTokens: 40 };
+const usage = { inputTokens: "60", outputTokens: "39", thinkingOutputTokens: "30", cacheReadTokens: "40", cacheWriteTokens: "0" };
+const USAGE = { inputTokens: 60, outputTokens: 39, cachedTokens: 40, estimatedCostUsd: 0.000771 };
 
 type Reply = { status?: number; body?: unknown; hang?: boolean };
 type Fake = { models?: Reply[]; answer?: Reply; silent?: boolean };

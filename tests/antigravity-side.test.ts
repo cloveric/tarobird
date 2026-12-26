@@ -7,6 +7,7 @@ const source = "0ec59b46-0b2d-4694-ac87-77ed851033bc";
 const child = "83d48953-7506-4b3c-a362-1356f63771a6";
 const old = "13c4530a-b9a7-447e-8911-8cd4728e1960";
 const workspace = process.cwd();
+const forkOptions = [{ id: "model", currentValue: "gemini-4-neon", options: [] }];
 const answer = { text: "ask", abortSignal: new AbortController().signal, onEngineEvent: vi.fn() };
 
 function scenario(options: { fork?: string; resume?: string; preview?: string; busy?: boolean; afterFork?: () => void } = {}) {
@@ -23,7 +24,7 @@ function scenario(options: { fork?: string; resume?: string; preview?: string; b
           : { sessions: [{ sessionId: source, cwd: workspace }], nextCursor: "second" };
         if (method === session.fork) { expect(body.sessionId).toBe(source); options.afterFork?.(); return { sessionId: options.fork ?? child }; }
         expect(body.sessionId).toBe(child);
-        if (method === session.resume) { emit(child, "replay"); return { sessionId: options.resume ?? child }; }
+        if (method === session.resume) { emit(child, "replay"); return { sessionId: options.resume ?? child, configOptions: forkOptions }; }
         if (method === session.setMode) { expect(body).toMatchObject({ modeId: "plan" }); return {}; }
         if (method !== session.prompt) throw Error("Unexpected method");
         calls.push(["prompt", body.sessionId]);
@@ -49,8 +50,11 @@ describe("Antigravity native side sessions", () => {
 
   it("resumes just the fork on every question, excludes replay and parent updates, and cleans once", async () => {
     const { params, calls } = scenario();
-    const handle = await openAgySide(params);
+    const usage = vi.fn(() => ({ inputTokens: 12, outputTokens: 1 }));
+    const handle = await openAgySide({ ...params, usage });
     for (let i = 0; i < 2; i++) expect(await handle.send(answer)).toMatchObject({ text: "onetwo", sessionId: child });
+    expect(usage).toHaveBeenCalledTimes(2);
+    expect(usage).toHaveBeenCalledWith({ stopReason: "end_turn" }, forkOptions);
     expect(calls).toEqual([["prompt", child], ["prompt", child]]);
     await Promise.all([handle.dispose(), handle.dispose()]);
     expect(params.clean.mock.calls.flat()).toEqual([["--help"], ["--dry-run", child], ["--yes", child]]);

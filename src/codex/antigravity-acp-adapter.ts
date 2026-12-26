@@ -1220,7 +1220,7 @@ export class AntigravityAcpAdapter implements CodexAdapter {
     const pending = openAgySide({
       source: input.sourceSessionId, workspace, openSignal: input.abortSignal,
       sameWorkspace: cwd => this.sameHistoryWorkspace(cwd, workspace),
-      usage: usageFromPrompt,
+      usage: (result, options) => usageFromPrompt(result, findOption(readSelectOptions(options), "model")?.currentValue),
       clean: args => agyCleanupCommand(normalizeExecutableCommand(this.executable), workspace, this.childEnv, args),
       connect: (signal, run, update) => this.withHistoryConnection(workspace, signal, new Set(), run, { update }),
     });

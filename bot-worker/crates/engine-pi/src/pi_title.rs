@@ -241,7 +241,6 @@ impl PiTitleProcess {
         signal.throw_if_aborted()?;
         let peer = client.clone();
         let _withdrawn = signal.on_abort(move |_| peer.terminate());
-        let mut usage = None;
         let asking = async {
             client.request(json!({ "type": "prompt", "message": text }), PiRequestOptions::signal(Some(&signal))).await?;
             let end = tokio::select! {
@@ -249,13 +248,14 @@ impl PiTitleProcess {
                 end = progress.settled.promise() => end,
                 _ = client.exited() => Err(failed()),
             };
-            // Whatever the model was paid for is reported, also when the answer is then refused.
-            usage = progress.usage();
             let End::Agent { will_retry: false } = end? else { return Err(failed()) };
             signal.throw_if_aborted()?;
             progress.answer().ok_or_else(failed)
         };
-        match asking.await {
+        let result = asking.await;
+        // A message_end can precede even a failed prompt acknowledgement.
+        let usage = progress.usage();
+        match result {
             Ok(text) => Ok(PiTitleAnswer { text, usage }),
             Err(error) => {
                 client.terminate();

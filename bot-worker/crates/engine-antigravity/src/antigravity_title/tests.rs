@@ -26,11 +26,11 @@ fn catalog() -> Value {
 
 /// agy sends counts as strings.
 fn usage() -> Value {
-    json!({ "inputTokens": "60", "outputTokens": "39", "thinkingOutputTokens": "30", "cacheReadTokens": "40" })
+    json!({ "inputTokens": "60", "outputTokens": "39", "thinkingOutputTokens": "30", "cacheReadTokens": "40", "cacheWriteTokens": "0" })
 }
 
 fn spent() -> AdapterUsage {
-    AdapterUsage { input_tokens: 60, output_tokens: 39, cached_tokens: Some(40), ..AdapterUsage::default() }
+    AdapterUsage { input_tokens: 60, output_tokens: 39, cached_tokens: Some(40), estimated_cost_usd: Some(0.000771), ..AdapterUsage::default() }
 }
 
 #[derive(Clone)]

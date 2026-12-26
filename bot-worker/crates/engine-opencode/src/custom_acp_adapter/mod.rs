@@ -75,7 +75,8 @@ struct ActiveTurn {
     /// Running tool calls; their parts come with different updates.
     tools: RefCell<HashMap<String, ToolCall>>,
     /// The session's cost before this turn; unknown for a session that this process did not start.
-    cost_before: Option<f64>,
+    cost_before: Cell<Option<f64>>,
+    latest_cost: Cell<Option<f64>>,
 }
 
 #[derive(Default)]
@@ -499,7 +500,15 @@ impl CustomAcpAdapter {
         if update.str_prop("sessionUpdate") == Some("usage_update") {
             let cost = update.prop("cost").filter(|cost| cost.str_prop("currency") == Some("USD"));
             if let Some(amount) = cost.and_then(|cost| cost.f64_prop("amount")).filter(|amount| *amount >= 0.0) {
-                self.0.session_costs.borrow_mut().insert(session_id.to_owned(), amount);
+                let mut costs = self.0.session_costs.borrow_mut();
+                let high = costs.entry(session_id.to_owned()).or_insert(amount);
+                *high = high.max(amount);
+                if let Some(turn) = self.0.active_turns.borrow().get(session_id) {
+                    if turn.cost_before.get().is_none() {
+                        turn.cost_before.set(Some(*high));
+                    }
+                    turn.latest_cost.set(Some(*high));
+                }
             }
             return;
         }
@@ -730,11 +739,10 @@ impl CustomAcpAdapter {
 
     /// What the agent reported for this turn. Its provider is unknown, so a
     /// missing amount is never estimated.
-    fn turn_usage(&self, session_id: &str, cost_before: Option<f64>, response: Option<&Value>) -> Option<AdapterUsage> {
+    fn turn_usage(turn: &ActiveTurn, response: Option<&Value>) -> Option<AdapterUsage> {
         let usage = response.and_then(|response| read_acp_usage(response.prop("usage"))).map(|read| read.usage);
         // The reported cost is that of the whole session.
-        let cost = self.0.session_costs.borrow().get(session_id).copied();
-        match cost.zip(cost_before).filter(|(cost, before)| cost > before) {
+        match turn.latest_cost.get().zip(turn.cost_before.get()).filter(|(cost, before)| cost > before) {
             Some((cost, before)) => Some(AdapterUsage { cost_usd: Some(cost - before), ..usage.unwrap_or_default() }),
             None => usage,
         }
@@ -781,7 +789,8 @@ impl CustomAcpAdapter {
             locale: input.locale,
             declined: Cell::new(false),
             tools: RefCell::default(),
-            cost_before: self.0.session_costs.borrow().get(&acp_session_id).copied(),
+            cost_before: Cell::new(self.0.session_costs.borrow().get(&acp_session_id).copied()),
+            latest_cost: Cell::new(None),
         });
         self.0.active_turns.borrow_mut().insert(acp_session_id.clone(), turn.clone());
 
@@ -806,7 +815,7 @@ impl CustomAcpAdapter {
             }
             _ => error,
         });
-        let usage = self.turn_usage(&acp_session_id, turn.cost_before, response.as_ref().ok());
+        let usage = Self::turn_usage(&turn, response.as_ref().ok());
         drop(listener);
         for tool_id in turn.tools.borrow().keys() {
             self.command_finished(&acp_session_id, tool_id);

@@ -142,6 +142,19 @@ it("stops the process when the request is cancelled, while starting or while the
   expect(answering.spawner.last().exited).toBe(true);
 });
 
+it("retains a billed message that arrived before a failed prompt acknowledgement", async () => {
+  const f = fixture({ onCommand(command, process) {
+    if (command.type !== "prompt") return false;
+    process.send({ type: "message_end", message: { role: "assistant", content: [], usage: { input: 12, output: 3, cost: { total: 0.5 } } } });
+    process.fail(command, "failed to acknowledge");
+    return true;
+  } });
+  const title = await f.open();
+  const error = await title.ask("text", never()).catch(error => error);
+  expect(failedTurnUsage(error)).toMatchObject({ inputTokens: 12, outputTokens: 3, costUsd: 0.5 });
+  await title.dispose();
+});
+
 it("fails when the process ends before it answers", async () => {
   const f = fixture({ onPrompt: run => { run.process.exit(1); } });
   const title = await f.open();

@@ -82,6 +82,11 @@ impl JsError {
         self
     }
 
+    /// Sets a property on this error without changing another owner's copy.
+    pub fn with_own_property(self, key: &str, value: Value) -> Self {
+        self.edit(|inner| { inner.props.get_mut().insert(key.to_owned(), value); })
+    }
+
     /// Adds a property to the existing object, visible through every clone.
     pub fn set(&self, key: &str, value: impl Into<Value>) {
         self.0.props.borrow_mut().insert(key.to_owned(), value.into());

@@ -63,7 +63,7 @@ function harness() {
 }
 
 const CONFIG = { config: { mcp_servers: { fs_tools: { command: "fs-mcp" } } } };
-const ISOLATED = { isolatedDynamicTools: true, thread: { id: "title-thread", ephemeral: true } };
+const ISOLATED = { model: "gpt-6.2-sol", modelProvider: "openai", serviceTier: null, isolatedDynamicTools: true, thread: { id: "title-thread", ephemeral: true } };
 const never = () => new AbortController().signal;
 
 /** Opens a title thread on a booted server; `started` is the server's reply to thread/start. */
@@ -108,7 +108,7 @@ describe("Codex conversation titles", () => {
       });
       h.emit("thread/tokenUsage/updated", { threadId: "title-thread", turnId: "title-turn", tokenUsage: { last: { inputTokens: 120, cachedInputTokens: 0, outputTokens: 9, reasoningOutputTokens: 0, totalTokens: 129 }, total: { inputTokens: 120, cachedInputTokens: 0, outputTokens: 9, reasoningOutputTokens: 0, totalTokens: 129 } } });
       h.emit("turn/completed", { threadId: "title-thread", turn: { id: "title-turn", status: "completed", items: [{ type: "agentMessage", text: '{"title":"Backup volume offline"}' }] } });
-      await expect(answer).resolves.toMatchObject({ text: '{"title":"Backup volume offline"}', usage: { inputTokens: 120, outputTokens: 9 } });
+      await expect(answer).resolves.toMatchObject({ text: '{"title":"Backup volume offline"}', usage: { inputTokens: 120, outputTokens: 9, estimatedCostUsd: 0.00033 } });
 
       // One question only.
       await expect(title.send({ text: "again", onEngineEvent: () => {}, abortSignal: never() })).rejects.toThrow("expired");

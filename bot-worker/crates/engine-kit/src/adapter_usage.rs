@@ -47,7 +47,11 @@ pub struct AcpUsage {
 /// only move between the counters when the reported total proves it.
 pub fn read_acp_usage(value: Option<&Value>) -> Option<AcpUsage> {
     let raw = value.filter(|value| value.is_object() || value.is_array())?;
-    let known = |key: &str| raw.f64_prop(key).filter(|count| count.is_finite() && *count >= 0.0);
+    let keys = ["inputTokens", "outputTokens", "cachedReadTokens", "cachedWriteTokens", "thoughtTokens", "totalTokens"];
+    if keys.iter().filter_map(|key| raw.prop(key)).filter(|v| v.is_number()).any(|v| tb_js::json::safe_integer(v).is_none_or(|n| n < 0)) {
+        return None;
+    }
+    let known = |key: &str| raw.f64_prop(key);
     let number = |key: &str| known(key).unwrap_or(0.0);
     let (input, output, thoughts, total) = (number("inputTokens"), number("outputTokens"), number("thoughtTokens"), number("totalTokens"));
     let cache_writes = known("cachedWriteTokens").map(|count| count as u64);
@@ -57,6 +61,9 @@ pub fn read_acp_usage(value: Option<&Value>) -> Option<AcpUsage> {
     let input = if included_cache { input - cached } else { input };
     let output = if separate_thoughts { output + thoughts } else { output };
     let cached_tokens = (known("cachedReadTokens").is_some() || cache_writes.is_some()).then_some(cached);
+    if input + output + cached > ((1_u64 << 53) - 1) as f64 {
+        return None;
+    }
     let split = if total != 0.0 { total == input + output + cached_tokens.unwrap_or(0.0) } else { cached == 0.0 && thoughts == 0.0 };
     Some(AcpUsage {
         usage: AdapterUsage {

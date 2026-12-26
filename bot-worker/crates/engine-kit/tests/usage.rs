@@ -72,3 +72,11 @@ fn counts_and_prices_tokens_like_the_original() {
     });
     all.finish(3_000);
 }
+
+#[test]
+fn rejects_fractional_negative_or_unsafe_acp_tokens() {
+    for n in [0.5, -1.0, (1_u64 << 53) as f64, 1e100] {
+        assert!(read_acp_usage(Some(&tb_js::json!({ "inputTokens": n, "outputTokens": 0 }))).is_none());
+    }
+    assert!(read_acp_usage(Some(&tb_js::json!({ "inputTokens": (1_u64 << 53) - 1, "outputTokens": 1 }))).is_none());
+}

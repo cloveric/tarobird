@@ -95,6 +95,15 @@ pub struct RecordResult<'a> {
     pub fresh_ledger: bool,
 }
 
+/// The mutex and JsonStore run their tasks independently of the caller.
+struct Caller(Rc<Cell<bool>>);
+
+impl Drop for Caller {
+    fn drop(&mut self) {
+        self.0.set(true);
+    }
+}
+
 struct Inner {
     file: Option<(String, JsonStore<State>)>,
     io_timeout_ms: u64,
@@ -112,9 +121,10 @@ struct Inner {
 /// With a file, every result is a mutex-guarded transaction that re-reads the
 /// baselines and durably writes the new one before its cost is released, so
 /// concurrent adapters or processes on the same ledger cannot lose each other's
-/// baselines, and a crash can only drop a cost, never count it twice. A failed or
-/// slow write releases no cost and leaves the old baseline, which charges that
-/// interval once with the next recorded result.
+/// baselines. Queueing and reads can time out. An active caller waits for an
+/// already started write. Dropping the caller withdraws any replacement that
+/// has not been submitted yet. A crash or cancellation after that point can
+/// still lose an interval before its cost reaches the separate usage ledger.
 #[derive(Clone)]
 pub struct ClaudeSessionUsage(Rc<Inner>);
 
@@ -147,7 +157,9 @@ impl ClaudeSessionUsage {
             return ClaudeResultCost { cost_usd, baseline_saved: true };
         };
         let abandoned = Rc::new(Cell::new(false));
-        let (inner, given_up) = (self.0.clone(), abandoned.clone());
+        let _caller = Caller(abandoned.clone());
+        let writing = Rc::new(Cell::new(false));
+        let (inner, given_up, write_started) = (self.0.clone(), abandoned, writing.clone());
         // Keep one transaction at a time even after a caller times out.
         let transaction = self.0.queue.push(async move {
             let options = FileMutexOptions { wait_timeout_ms: Some(inner.io_timeout_ms as f64), ..FileMutexOptions::default() };
@@ -162,16 +174,21 @@ impl ClaudeSessionUsage {
                     return Ok(ClaudeResultCost::UNKNOWN);
                 }
                 if changed {
-                    store.write(&state).await?;
+                    write_started.set(true);
+                    store.write_if(&state, move || if given_up.get() { Err(tb_js::JsError::aborted()) } else { Ok(()) }).await?;
                 }
                 Ok(ClaudeResultCost { cost_usd, baseline_saved: true })
             };
             with_file_mutex(&file, task, options).await
         });
-        match tokio::time::timeout(Duration::from_millis(self.0.io_timeout_ms), transaction).await {
-            Ok(Ok(cost)) => cost,
-            _ => {
-                abandoned.set(true);
+        let result = match tokio::time::timeout(Duration::from_millis(self.0.io_timeout_ms), transaction.clone()).await {
+            Ok(result) => result,
+            Err(_) if writing.get() => transaction.await,
+            Err(_) => Err(tb_js::JsError::new("Session usage I/O timed out")),
+        };
+        match result {
+            Ok(cost) => cost,
+            Err(_) => {
                 self.0.warn("Session usage baselines could not be saved; affected costs are reported as unknown.");
                 ClaudeResultCost::UNKNOWN
             }
@@ -201,5 +218,70 @@ impl Inner {
             }
             result => result,
         }
+    }
+}
+
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::files::Op;
+    use crate::testing::{Gate, local, sleep, temp};
+
+    async fn cost(usage: &ClaudeSessionUsage, amount: u32) -> Option<f64> {
+        let total = Value::from(amount);
+        usage.record_result(RecordResult {
+            session_id: "fixture", workspace: None, total_cost_usd: Some(&total), result_id: None, fresh_ledger: amount == 1,
+        }).await.cost_usd
+    }
+
+    #[test]
+    fn dropped_caller_withdraws_before_replacement() {
+        local(async {
+            for op in [Op::Read, Op::Sync] {
+                let root = temp("session-usage-drop");
+                let file = root.join("baseline.json");
+                let usage = ClaudeSessionUsage::new(Some(&file));
+                assert_eq!(cost(&usage, 1).await, Some(1.0));
+                let gate = Gate::new(op, move |path| match op {
+                    Op::Read => path.ends_with("baseline.json"),
+                    _ => path.ends_with(".tmp"),
+                });
+                let mut pending = Box::pin(cost(&usage, 3));
+                tokio::select! {
+                    _ = gate.reached() => {},
+                    result = &mut pending => panic!("finished before gate: {result:?}"),
+                }
+                drop(pending);
+                gate.open();
+                usage.flush().await;
+                assert_eq!(cost(&ClaudeSessionUsage::new(Some(&file)), 4).await, Some(3.0));
+            }
+        });
+    }
+
+    #[test]
+    fn slow_write_releases_its_cost_once() {
+        local(async {
+            let root = temp("session-usage-write");
+            let file = root.join("baseline.json");
+            let usage = ClaudeSessionUsage::with_timeout(Some(&file), 500);
+            assert_eq!(cost(&usage, 1).await, Some(1.0));
+            let gate = Gate::new(Op::Sync, |path| path.ends_with(".tmp"));
+            let mut pending = Box::pin(cost(&usage, 3));
+            tokio::select! {
+                _ = gate.reached() => {},
+                result = &mut pending => panic!("finished before gate: {result:?}"),
+            }
+            tokio::select! {
+                _ = sleep(510) => {},
+                result = &mut pending => panic!("finished before the baseline was written: {result:?}"),
+            }
+            gate.open();
+            assert_eq!(pending.await, Some(2.0));
+            let restarted = ClaudeSessionUsage::new(Some(&file));
+            assert_eq!(cost(&restarted, 3).await, Some(0.0));
+            assert_eq!(cost(&restarted, 4).await, Some(1.0));
+        });
     }
 }

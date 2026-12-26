@@ -839,9 +839,15 @@ rl.on("line", async (line) => {
         const report = (amount) => send({
           jsonrpc: "2.0",
           method: "session/update",
-          params: { sessionId: s.sessionId, update: { sessionUpdate: "usage_update", used: 100, size: 200000, cost: { amount: Number(amount), currency: "USD" } } },
+          params: { sessionId: s.sessionId, update: { sessionUpdate: "usage_update", used: 100, size: 200000, cost: { amount: Number(amount), currency: text.includes("[EUR]") ? "EUR" : "USD" } } },
         });
+        if (text.includes("[EXIT]")) {
+          send({ jsonrpc: "2.0", method: "session/update", params: { sessionId: s.sessionId, update: {
+            sessionUpdate: "agent_message_chunk", content: { type: "text", text: "partial" },
+          } } });
+        }
         report(cost[1]);
+        if (text.includes("[EXIT]")) { process.stdout.write("", () => process.exit(1)); return; }
         send({ jsonrpc: "2.0", id, result: { stopReason: "end_turn", usage: { inputTokens: 10, outputTokens: 1 } } });
         if (cost[3]) setTimeout(report, 50, cost[3]);
         return;
@@ -2336,6 +2342,21 @@ describe("OpenCodeAcpAdapter", () => {
     expect(await failure({ MOCK_HANG_INITIALIZE: "1" })).toBe("错误：无法启动引擎，OpenCode 在 1 秒内没有应答。请在主机上检查该程序后重试，原会话已保留。");
   });
 
+  it("delivers the last cost on process exit even when a progress observer is blocked", async () => {
+    const dir = await makeTempDir("oc-exit-cost-");
+    const cli = await createMockOpenCodeCli(dir);
+    const adapter = new OpenCodeAcpAdapter(cli, { workspacePath: dir, mcpServers: [], usageStatePath: path.join(dir, "baseline.json") });
+    let release!: () => void;
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    try {
+      const start = await adapter.createSession(1);
+      const error = await adapter.sendUserMessage(start.sessionId!, { text: "[COST 0.5][EXIT]", files: [],
+        onEngineEvent: event => event.type === "assistant_text" ? gate : undefined,
+      }).catch(error => error);
+      expect(failedTurnUsage(error)?.costUsd).toBe(0.5);
+    } finally { release(); await adapter.destroy(); }
+  });
+
   it("counts what a session has cost once, whichever process reports it", async () => {
     const dir = await makeTempDir("oc-adapter-cost-");
     const cli = await createMockOpenCodeCli(dir);
@@ -2356,6 +2377,7 @@ describe("OpenCodeAcpAdapter", () => {
         await adapter.destroy();
       }
     };
+    expect((await costs(path.join(dir, "currency.json"), undefined, ["[COST 3][EUR]", "[COST 1]"])).found).toEqual([undefined, 1]);
     const state = path.join(dir, "opencode-session-usage.json");
     // Work after a turn is counted with the next one.
     const first = await costs(state, undefined, ["[COST 0.25]", "[COST 0.375][AFTER 0.5]", "[COST 0.75]"]);

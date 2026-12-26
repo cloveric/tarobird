@@ -13,8 +13,7 @@ import { JsonStore } from "../src/state/json-store.js";
 
 const require = createRequire(import.meta.url);
 const tsxCliPath = require.resolve("tsx/cli");
-// Repo root derived from this test file, so the spawned-subprocess tests work from
-// any checkout (any user, any folder name — not a hardcoded /Users/.../cc-telegram-bridge).
+// Resolve the repository from this file so subprocess tests work in any checkout.
 const repoRoot = path.resolve(fileURLToPath(new URL(".", import.meta.url)), "..");
 const srcImportUrl = (rel: string): string => pathToFileURL(path.join(repoRoot, rel)).href;
 
@@ -51,6 +50,27 @@ describe("UsageStore", () => {
       await new UsageStore(stateDir).record({ inputTokens: 3, outputTokens: 4 });
       expect(queues.has(filePath)).toBe(false);
       await expect(store.load()).resolves.toMatchObject({ totalInputTokens: 4, totalOutputTokens: 6, requestCount: 2, unmeteredRequestCount: 1 });
+    } finally { await removeTempRoot(stateDir); }
+  });
+
+  it("rejects invalid measurements without changing any accumulated bucket", async () => {
+    const stateDir = await mkdtemp(path.join(os.tmpdir(), "usage-deltas-"));
+    const store = new UsageStore(stateDir);
+    const good = { inputTokens: 10, outputTokens: 10, cachedTokens: 10, costUsd: 10, estimatedCostUsd: 10 };
+    try {
+      await store.record(good);
+      const previous = await store.load();
+      for (const field of Object.keys(good)) {
+        for (const value of [-5, NaN, Infinity]) {
+          await expect(store.record({ ...good, [field]: value })).rejects.toThrow("invalid usage state");
+        }
+      }
+      expect(await store.load()).toEqual(previous);
+      await store.record({ inputTokens: 0, outputTokens: 0 });
+      await store.record({ inputTokens: 0, outputTokens: 0, costUsd: 0 });
+      const totals = await store.load();
+      expect(totals.unpricedRequestCount).toBeUndefined();
+      expect([totals.unmeteredRequestCount, totals.reportedCostRequestCount]).toEqual([1, 1]);
     } finally { await removeTempRoot(stateDir); }
   });
 

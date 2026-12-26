@@ -3,13 +3,29 @@ import os from "node:os";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { addUsage, lacksAmount, readAcpUsage } from "../src/codex/adapter-usage.js";
-import { failedTurnUsage, withFailedTurnUsage, type AdapterUsage } from "../src/codex/adapter.js";
+import { copyEngineError, failedTurnUsage, withFailedTurnUsage, type AdapterUsage } from "../src/codex/adapter.js";
 import { antigravityUsage, codexUsage, deepSeekUsage, PRICES_CHECKED } from "../src/codex/usage-pricing.js";
 import { readDashboardUsage } from "../src/runtime/bot-dashboard.js";
 import { recordBridgeTurnUsage, recordFailedTurnUsage } from "../src/runtime/bridge-turn.js";
 import { renderCommandUsageCard } from "../src/core/command-cards.js";
 import { renderUsageMessage } from "../src/runtime/message-renderer.js";
 import { UsageStore } from "../src/state/usage-store.js";
+
+it("preserves native abort errors while attaching a turn's own receipt", () => {
+  const original = new DOMException("Stopped", "AbortError");
+  const copied = withFailedTurnUsage(copyEngineError(original), { inputTokens: 1, outputTokens: 0 });
+  expect(copied).toBeInstanceOf(DOMException);
+  expect(copied).toMatchObject({ name: original.name, message: original.message, code: original.code, stack: original.stack });
+  expect(failedTurnUsage(copied)?.inputTokens).toBe(1);
+  expect(failedTurnUsage(original)).toBeUndefined();
+});
+
+it("keeps separate receipts when turns are cancelled by the same signal", () => {
+  const signal = AbortSignal.abort();
+  const errors = [12, 33, 0].map(inputTokens => withFailedTurnUsage(signal.reason, { inputTokens, outputTokens: 0 }));
+  expect(errors.map(error => failedTurnUsage(error)?.inputTokens)).toEqual([12, 33, undefined]);
+  expect(failedTurnUsage(signal.reason)).toBeUndefined();
+});
 
 const raw = { inputTokens: 1000, cachedTokens: 900, outputTokens: 100 };
 const sol = { provider: "openai", model: "gpt-6.2-sol" };
@@ -167,4 +183,11 @@ describe("usage ledger coverage", () => {
     expect(await new UsageStore(dir).load()).toMatchObject({ requestCount: 2, estimatedRequestCount: 1, unpricedRequestCount: 1, estimatedCostUsd: 0.00258, totalCostUsd: 0 });
     expect((await recordBridgeTurnUsage(dir, { ...raw, costUsd: 0.01 }, 0.0001))?.reachedBudget).toBe(true);
   }));
+});
+
+it("rejects ACP measurements with fractional, negative or unsafe token counts", () => {
+  for (const value of [0.5, -1, 2 ** 53, 1e100, Infinity]) {
+    expect(readAcpUsage({ inputTokens: value, outputTokens: 0 })).toBeUndefined();
+  }
+  expect(readAcpUsage({ inputTokens: Number.MAX_SAFE_INTEGER, outputTokens: 1 })).toBeUndefined();
 });

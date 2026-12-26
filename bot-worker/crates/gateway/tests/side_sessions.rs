@@ -478,6 +478,21 @@ fn evicts_closed_receipts_instead_of_refusing_new_owners() {
 }
 
 #[test]
+fn records_a_failed_side_answers_measured_usage_once() {
+    run(async {
+        let billed = || AdapterUsage { estimated_cost_usd: Some(0.001), ..usage() };
+        let fixture = Fixture::with(move |_| Box::pin(async move {
+            Err(tb_engine_api::errors::with_failed_turn_usage(JsError::new("provider failed"), Some(&billed())))
+        }), false);
+        let id = fixture.start("open").await;
+        fixture.ask(&id, "one", "question").unwrap();
+        fixture.ask(&id, "one", "question").unwrap();
+        assert_eq!(fixture.finished(&id).await["exchanges"][0]["status"], "error");
+        assert_eq!(*fixture.host.records.borrow(), [(Some(billed()), "error")]);
+    });
+}
+
+#[test]
 fn checks_the_budget_first_and_hides_private_failures() {
     run(async {
         let fixture = Fixture::new();

@@ -476,6 +476,25 @@ fn shows_a_commands_answer_in_its_own_turn_and_stops_the_command() {
 }
 
 #[test]
+fn delivers_the_last_cost_on_exit_while_a_progress_observer_is_blocked() {
+    run(async {
+        let bot = Bot::new("exit-cost");
+        let adapter = bot.with(OpenCodeAcpAdapterOptions { usage_state_path: Some(bot.dir.path("baseline.json")), ..bot.options() });
+        let id = adapter.create_session(1).await.unwrap();
+        let release = tb_js::Deferred::new();
+        let gate = release.promise();
+        let sink: EventSink = Rc::new(move |event| {
+            if matches!(event, EngineStreamEvent::AssistantText(_)) { gate.clone() } else { Promise::resolved(()) }
+        });
+        let input = UserMessageInput { on_engine_event: Some(sink), ..message("[COST 0.5][EXIT]") };
+        let error = refusal(&adapter, &id, input).await;
+        release.resolve(());
+        assert_eq!(tb_engine_api::errors::failed_turn_usage(&error).unwrap().cost_usd, Some(0.5));
+        adapter.destroy().await.unwrap();
+    });
+}
+
+#[test]
 fn counts_what_a_session_has_cost_once_whichever_process_reports_it() {
     run(async {
         let bot = Bot::new("cost");
@@ -507,6 +526,8 @@ fn counts_what_a_session_has_cost_once_whichever_process_reports_it() {
             adapter.destroy().await.unwrap();
             (id, found)
         };
+        let (_, found) = costs("currency.json", None, &["[COST 3][EUR]", "[COST 1]"]).await;
+        assert_eq!(found, [None, Some(1.0)]);
         let state = "opencode-session-usage.json";
         // Work after a turn is counted with the next one.
         let sum = |found: Vec<Option<f64>>| found.into_iter().flatten().sum::<f64>();

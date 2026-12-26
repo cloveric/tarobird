@@ -81,6 +81,28 @@ async function attemptSide(h: ReturnType<typeof harness>, configRead = 1) {
 }
 
 describe("Codex native side conversations", () => {
+  it.each([
+    ["openai", "priority", 0.00066],
+    ["openai", null, 0.00033],
+    ["openai", undefined, undefined],
+    ["other", "priority", undefined],
+  ] as const)("uses only the fork's own provider %s and tier %s to price a side turn", async (modelProvider, serviceTier, expected) => {
+    const h = harness();
+    try {
+      const side = await openSide(h, "parent-thread", { thread: { id: "side-thread", ephemeral: true }, model: "gpt-6.2-sol", modelProvider, serviceTier });
+      const answer = side.send({ text: "Research this", onEngineEvent: () => {}, abortSignal: new AbortController().signal });
+      await h.respond("turn/start", { turn: { id: "side-turn" } });
+      const counts = { inputTokens: 120, cachedInputTokens: 0, outputTokens: 9, reasoningOutputTokens: 0, totalTokens: 129 };
+      h.emit("thread/tokenUsage/updated", { threadId: "side-thread", turnId: "side-turn", tokenUsage: { last: counts, total: counts } });
+      h.emit("turn/completed", { threadId: "side-thread", turn: { id: "side-turn", status: "completed", items: [{ type: "agentMessage", text: "Done" }] } });
+      const { usage } = await answer;
+      expect(usage).toMatchObject({ inputTokens: 120, outputTokens: 9 });
+      expect(usage?.estimatedCostUsd).toBe(expected);
+      expect(usage?.costUsd).toBeUndefined();
+      await side.dispose();
+    } finally { await h.adapter.destroy(); }
+  });
+
   it("opens an opt-in side with inherited tools, search and network, without changing the parent", async () => {
     const h = harness();
     try {

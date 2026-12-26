@@ -169,7 +169,7 @@ impl CodexAppServerAdapter {
             let _ = self.request("thread/delete", json!({ "threadId": thread_id }), options).await;
             bail!("unsupported");
         }
-        self.side_threads.borrow_mut().insert(thread_id.clone(), SideThread { child_generation, inherited_tools: input.inherit_tools });
+        self.side_threads.borrow_mut().insert(thread_id.clone(), SideThread { pricing: Self::side_pricing(&result), child_generation, inherited_tools: input.inherit_tools });
         let boundary = if input.inherit_tools { format!("Side conversation boundary.\n\n{SIDE_TOOL_INSTRUCTIONS}") } else { CODEX_SIDE_BOUNDARY.to_owned() };
         let items = json!([{ "type": "message", "role": "user", "content": [{ "type": "input_text", "text": boundary }] }]);
         let params = json!({ "threadId": thread_id, "items": items });
