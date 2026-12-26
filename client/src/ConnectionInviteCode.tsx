@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
-import { Clock3, LoaderCircle, QrCode, RefreshCw } from "lucide-react";
+import { Clock3, QrCode, RefreshCw } from "lucide-react";
+import { BusyMark } from "./BusyMark.js";
 import { PAIRING_INVITES_PATH, PAIRING_INVITE_REVOKE_PATH, pairingInviteIssuedSchema, pairingInviteListSchema, type PairingInviteIssued } from "../../src/client-protocol/pairing-invites.js";
 import type { HubConnection } from "./connection.js";
 import { randomNonce } from "./identity.js";
@@ -112,9 +113,9 @@ function ConnectedInvite({ connection, payload, browserUrl, hideQr = false, clai
   return <div className="connection-invite-code">
     {browserLinkError ? <p role="alert" className="error-text">{browserLinkError}</p> : usable ? <PairingCode payload={{ ...payload, invite: issued!.invite }} browserMode={!!browserUrl} hideQr={hideQr} linkSlot={linkSlot} textOverride={browserLinkText} save={{ key: issued!.id, valid: () => live.current() }}/>
       // A code that ended is removed, not faded: a camera can read a faint one.
-      : !hideQr && <div className="pair-qr-placeholder" aria-hidden="true">{busy ? <LoaderCircle size={34} strokeWidth={1.4} className="spin"/> : issued && phase !== "claimed" ? <Clock3 size={38} strokeWidth={1.3}/> : <QrCode size={38} strokeWidth={1.3}/>}</div>}
+      : !hideQr && <div className="pair-qr-placeholder" aria-hidden="true">{busy ? <BusyMark size={34}/> : issued && phase !== "claimed" ? <Clock3 size={38} strokeWidth={1.3}/> : <QrCode size={38} strokeWidth={1.3}/>}</div>}
     <div className="invite-validity">
-      <p role="status" className="settings-note">{busy ? <><LoaderCircle size={15} className="spin" aria-hidden="true"/> {hideQr ? t("正在生成链接…") : t("正在生成二维码…")}</> : phase === "claimed" ? t("已有新设备提交申请，请核对它的 8 位配对码后确认。") : issued && (phase === "expired" || remaining === 0) ? (hideQr ? t("链接已过期或失效，请重新生成。") : t("二维码已过期或失效，请重新生成。")) : issued ? (hideQr ? t("链接有效时间 {0}:{1} · 仅限一台新设备", Math.floor(remaining / 60), String(remaining % 60).padStart(2, "0")) : t("二维码有效时间 {0}:{1} · 仅限一台新设备", Math.floor(remaining / 60), String(remaining % 60).padStart(2, "0"))) : (hideQr ? t("链接有效期 5 分钟，打开后仍需确认新设备。") : t("二维码有效期 5 分钟，扫码后仍需确认新设备。"))}</p>
+      <p role="status" className="settings-note">{busy ? <><BusyMark size={15}/> {hideQr ? t("正在生成链接…") : t("正在生成二维码…")}</> : phase === "claimed" ? t("已有新设备提交申请，请核对它的 8 位配对码后确认。") : issued && (phase === "expired" || remaining === 0) ? (hideQr ? t("链接已过期或失效，请重新生成。") : t("二维码已过期或失效，请重新生成。")) : issued ? (hideQr ? t("链接有效时间 {0}:{1} · 仅限一台新设备", Math.floor(remaining / 60), String(remaining % 60).padStart(2, "0")) : t("二维码有效时间 {0}:{1} · 仅限一台新设备", Math.floor(remaining / 60), String(remaining % 60).padStart(2, "0"))) : (hideQr ? t("链接有效期 5 分钟，打开后仍需确认新设备。") : t("二维码有效期 5 分钟，扫码后仍需确认新设备。"))}</p>
       <button type="button" className="secondary" disabled={busy} onClick={() => { if (lifetime.current) void issue(lifetime.current); }}><RefreshCw size={15} aria-hidden="true"/>{issued ? (hideQr ? t("重新生成链接") : t("重新生成二维码")) : (hideQr ? t("生成链接") : t("生成二维码"))}</button>
     </div>
     {error && <p role="alert" className="error-text">{error}</p>}

@@ -8,7 +8,7 @@ for (const locale of ["zh", "en"]) for (const theme of ["light", "cli"]) test(`q
   const notice = page.locator(".queue-notice"); await expect(notice).toBeVisible();
   if (theme === "cli") await expect(notice).toHaveCSS("border-radius", "2px");
   expect(await notice.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
-  await expect(notice.locator(".run-stop,.run-process-trigger,.spin")).toHaveCount(0);
+  await expect(notice.locator(".run-stop,.run-process-trigger,.busy-mark")).toHaveCount(0);
   await notice.getByRole("button").dblclick();
   expect(await page.evaluate(() => (window as any).queueFixture.actions)).toHaveLength(1);
   await page.evaluate(() => (window as any).queueFixture.publish("cancelled"));

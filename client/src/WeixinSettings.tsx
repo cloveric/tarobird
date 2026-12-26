@@ -1,5 +1,6 @@
 import { useContext, useEffect, useId, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
-import { FolderOpen, LoaderCircle, MessageCircle } from "lucide-react";
+import { FolderOpen, MessageCircle } from "lucide-react";
+import { BusyMark } from "./BusyMark.js";
 import type { Conversation } from "../../src/client-protocol/index.js";
 import { HOST_WEIXIN_PATH, weixinViewSchema, type WeixinCommand, type WeixinProblem, type WeixinView } from "../../src/client-protocol/weixin.js";
 import { timeoutSignal } from "./abort-signals.js";
@@ -130,14 +131,14 @@ export function WeixinSettings({ connection, active, onBusy, openDraft }: { conn
     {alerts}
 
     {connecting && <div className="weixin-connect" role="group" aria-label={t("正在绑定")}>
-      {connecting.step === "starting" && <p role="status"><LoaderCircle size={17} className="spin" aria-hidden="true"/> {t("正在取得二维码…")}</p>}
+      {connecting.step === "starting" && <p role="status"><BusyMark size={17}/> {t("正在取得二维码…")}</p>}
       {connecting.step === "scan" && connecting.qr && <><QrImage text={connecting.qr}/><p role="status">{t("用手机微信扫描二维码，确认连接 TaroBird。")}</p></>}
-      {connecting.step === "scanned" && <p role="status"><LoaderCircle size={17} className="spin" aria-hidden="true"/> {t("已扫码，请在手机微信里确认连接 TaroBird。")}</p>}
+      {connecting.step === "scanned" && <p role="status"><BusyMark size={17}/> {t("已扫码，请在手机微信里确认连接 TaroBird。")}</p>}
       {connecting.step === "pin" && <form onSubmit={event => { event.preventDefault(); if (pin && attemptId) { const value = pin; setPin(""); void command("pin", { action: "verify", attemptId, pin: value }); } }}>
         <label htmlFor={codeLabel}>{connecting.pinRejected ? t("数字不对，请重新输入手机微信上显示的数字。") : t("输入手机微信上显示的数字")}</label>
         <div><input id={codeLabel} autoFocus inputMode="numeric" autoComplete="off" maxLength={12} value={pin} aria-invalid={connecting.pinRejected || undefined} disabled={disabled} onChange={event => setPin(event.target.value.replace(/\D/g, ""))}/><button className="primary" disabled={disabled || !pin}>{t("确认")}</button></div>
       </form>}
-      {connecting.step === "confirm" && connecting.code && <><p>{t("回到微信，把下方 6 位数字发给刚连接的助手，完成 TaroBird 身份验证。")}</p><output className="weixin-code" aria-label={t("要发送的数字")}>{connecting.code}</output><p role="status" className="muted"><LoaderCircle size={15} className="spin" aria-hidden="true"/> {t("正在等待你的消息…")}</p></>}
+      {connecting.step === "confirm" && connecting.code && <><p>{t("回到微信，把下方 6 位数字发给刚连接的助手，完成 TaroBird 身份验证。")}</p><output className="weixin-code" aria-label={t("要发送的数字")}>{connecting.code}</output><p role="status" className="muted"><BusyMark size={15}/> {t("正在等待你的消息…")}</p></>}
       <button type="button" className="secondary" disabled={disabled} onClick={() => void command("cancel", { action: "cancel", attemptId: attemptId! })}>{t("取消绑定")}</button>
     </div>}
 
@@ -150,7 +151,7 @@ export function WeixinSettings({ connection, active, onBusy, openDraft }: { conn
         </div>}
         <div className="settings-row">
           <div className="settings-row-text"><span>{linked ? t("重新连接微信") : t("连接微信")}</span><small>{t("用手机微信扫码连接 TaroBird。微信需支持助手插件。")}</small></div>
-          <button type="button" className="primary" disabled={disabled || !(linked ? view.botId : chosen)} onClick={() => void command("connect", { action: "connect", botId: linked ? view.botId! : chosen, locale: getLocale() })}>{busy === "connect" ? <LoaderCircle size={16} className="spin" aria-hidden="true"/> : <MessageCircle size={16} aria-hidden="true"/>} {t("显示二维码")}</button>
+          <button type="button" className="primary" disabled={disabled || !(linked ? view.botId : chosen)} onClick={() => void command("connect", { action: "connect", botId: linked ? view.botId! : chosen, locale: getLocale() })}>{busy === "connect" ? <BusyMark size={16}/> : <MessageCircle size={16} aria-hidden="true"/>} {t("显示二维码")}</button>
         </div>
       </div>
       {!linked && view.problem === "storage" && <p className="settings-note"><button type="button" className="secondary" disabled={disabled} onClick={() => setPending({ kind: "disconnect" })}>{t("清除连接记录")}</button></p>}
@@ -166,7 +167,7 @@ export function WeixinSettings({ connection, active, onBusy, openDraft }: { conn
           <p className="weixin-risk">{t("发送后，{0} 会按它在 TaroBird 里的权限执行，可能修改或删除这台电脑上的文件，或联网操作。请先核对内容。", botName(request.botId))}</p>
           <div className="quick-actions">
             <button type="button" disabled={disabled} onClick={() => void command(request.id, { action: "close-request", requestId: request.id, outcome: "rejected" })}>{t("拒绝")}</button>
-            <button type="button" disabled={disabled || !state.bots.some(item => item.id === request.botId)} onClick={() => void confirmRequest(request)}>{busy === request.id ? <LoaderCircle size={15} className="spin" aria-hidden="true"/> : null} {t("去确认…")}</button>
+            <button type="button" disabled={disabled || !state.bots.some(item => item.id === request.botId)} onClick={() => void confirmRequest(request)}>{busy === request.id ? <BusyMark size={15}/> : null} {t("去确认…")}</button>
           </div>
           <small className="muted">{t("{0} 后自动失效", timeText(request.expiresAt))}</small>
         </li>)}</ul>
@@ -184,7 +185,7 @@ export function WeixinSettings({ connection, active, onBusy, openDraft }: { conn
           <div className="settings-row-text"><span>{t("资料文件夹")}</span>{folder && <code>{folder}</code>}<small>{folder ? t("可以阅读里面的文本文件，不含子文件夹。写好的内容存为「TaroBird 结果」里的新文件，不会改动原件。") : t("未授权。选择后，可以在微信里让它总结资料、写成新文件。")}</small></div>
           <div className="quick-actions">
             {folder && <button type="button" disabled={disabled} onClick={() => void command("folder", { action: "select-folder", folder: null })}>{t("取消授权")}</button>}
-            <button type="button" disabled={disabled || picker.choosing} {...picker.buttonProps}>{picker.choosing ? <LoaderCircle size={15} className="spin" aria-hidden="true"/> : <FolderOpen size={15} aria-hidden="true"/>} {folder ? t("更换…") : t("选择…")}</button>
+            <button type="button" disabled={disabled || picker.choosing} {...picker.buttonProps}>{picker.choosing ? <BusyMark size={15}/> : <FolderOpen size={15} aria-hidden="true"/>} {folder ? t("更换…") : t("选择…")}</button>
           </div>
         </div>
         {picker.browse && <HostFolderBrowser connection={connection} initialPath={picker.browse.path} disabled={disabled} actionLabel={t("选择")} useCurrentLabel={t("选择当前文件夹")} onPick={value => { picker.close(); setPending({ kind: "folder", folder: value }); }}/>}

@@ -16,13 +16,13 @@ import {
   FolderOpen,
   GitBranch,
   GripVertical,
-  LoaderCircle,
   Lock,
   Play,
   RefreshCw,
   Search,
   X,
 } from "lucide-react";
+import { BusyMark } from "./BusyMark.js";
 import {
   WORKSPACE_FILES_MAX_ENTRIES,
   workspaceTreeResponseSchema,
@@ -966,7 +966,7 @@ export function WorkspaceFilesPanel({
                 title={isDeletedUnavailable ? t("文件已删除，无法预览") : entry.path}
               >
                 <span className={`wf-caret${isDir ? "" : " is-leaf"}${isOpen ? " is-open" : ""}`} aria-hidden="true">
-                  {isLoading ? <LoaderCircle size={12} className="spin"/> : isDir ? <ChevronRight size={13}/> : !phone ? <GripVertical size={12} className="wf-drag-grip"/> : null}
+                  {isLoading ? <BusyMark size={12}/> : isDir ? <ChevronRight size={13}/> : !phone ? <GripVertical size={12} className="wf-drag-grip"/> : null}
                 </span>
                 <span className={`wf-icon ${toneClass}`} aria-hidden="true">{icon}</span>
                 <span className="wf-name">{entry.name}</span>
@@ -1143,7 +1143,7 @@ export function WorkspaceFilesPanel({
           </div>
         ) : !nodes.has("") ? (
           <div className="wf-state-box" role="status">
-            <LoaderCircle size={18} className="spin" aria-hidden="true"/>
+            <BusyMark size={18}/>
             <span>{t("正在加载工作区文件…")}</span>
           </div>
         ) : <>
@@ -1192,7 +1192,7 @@ export function WorkspaceFilesPanel({
                   disabled={externalBusy}
                   onClick={() => void openInAnotherApp()}
                 >
-                  {externalBusy ? <LoaderCircle size={13} className="spin"/> : <ExternalLink size={13}/>}
+                  {externalBusy ? <BusyMark size={13}/> : <ExternalLink size={13}/>}
                   <span>{t("用其他应用打开")}</span>
                 </button>
               )}
@@ -1205,7 +1205,7 @@ export function WorkspaceFilesPanel({
 
           {externalBusy && externalStage && (
             <div className="wf-external-banner" role="status">
-              <LoaderCircle size={14} className="spin" aria-hidden="true"/>
+              <BusyMark size={14}/>
               <span>{externalStage}</span>
             </div>
           )}
@@ -1215,7 +1215,7 @@ export function WorkspaceFilesPanel({
             </div>
           )}
 
-          {previewLoading && <div className="wf-state-box" role="status"><LoaderCircle size={18} className="spin"/><span>{t("正在加载预览…")}</span></div>}
+          {previewLoading && <div className="wf-state-box" role="status"><BusyMark size={18}/><span>{t("正在加载预览…")}</span></div>}
           {previewError && (
             <div className="wf-state-card is-error" role="alert">
               <WorkspaceFileStateArt kind="error"/>
@@ -1280,7 +1280,7 @@ export function WorkspaceFilesPanel({
 
           {!previewLoading && !previewError && preview?.kind === "pdf" && pdfBlob && (
             <div className="wf-preview-content wf-preview-pdf">
-              <Suspense fallback={<div className="wf-state-box"><LoaderCircle size={18} className="spin"/></div>}>
+              <Suspense fallback={<div className="wf-state-box"><BusyMark size={18}/></div>}>
                 <PdfPreview blob={pdfBlob} name={preview.name}/>
               </Suspense>
             </div>

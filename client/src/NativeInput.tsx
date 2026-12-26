@@ -1,6 +1,7 @@
 import { steeringContent } from "./steering-files.js";
 import { createContext, useContext, useEffect, useRef, useState } from "react";
-import { Check, Clock3, LoaderCircle } from "lucide-react";
+import { Check, Clock3 } from "lucide-react";
+import { BusyMark } from "./BusyMark.js";
 import { messageSchema, type Block, type Message } from "../../src/client-protocol/index.js";
 import type { NativeInputAction, NativeInputCapability } from "../../src/client-protocol/native-input.js";
 import type { HubConnection } from "./connection.js";
@@ -68,7 +69,7 @@ export function NativeInputReceipt({ block, message, connection }: { block: Extr
     finally { busyRef.current = false; setBusy(false); }
   };
   return <div className={`steering-receipt native-input-receipt ${block.outcome}`} role="status" data-input-state={state ?? block.outcome}>
-    {busy ? <LoaderCircle size={13} className="spin"/> : state === "received" ? <Check size={13}/> : <Clock3 size={13}/>}<span>{label}</span>
+    {busy ? <BusyMark size={13}/> : state === "received" ? <Check size={13}/> : <Clock3 size={13}/>}<span>{label}</span>
     {pending && (block.outcome === "pending" || block.outcome === "unknown") && <button disabled={busy || !!message.historyContext} onClick={() => void check()}>{t("核对消息回执")}</button>}
     {pending && canControl && context.capability?.sendNow && <button disabled={busy || !!message.historyContext} onClick={() => void control("send-now")}>{t("立即发送")}</button>}
     {pending && canControl && context.capability?.cancel && context.editable && <button disabled={busy || !!message.historyContext} onClick={() => void control("cancel")}>{t("撤回编辑")}</button>}

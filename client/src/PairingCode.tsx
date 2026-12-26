@@ -1,7 +1,8 @@
 import { writeClipboardText } from "./clipboard-write.js";
 import { MAX_PAIRING_LINK_LENGTH, pairingLink, parsePairingLink, type PairingPayload } from "./pairing-link.js";
 export { pairingLink, parsePairingLink, type PairingPayload } from "./pairing-link.js";
-import { Camera, ClipboardPaste, Copy, ImageDown, ImagePlus, LoaderCircle, Maximize2, ScanLine, Settings } from "lucide-react";
+import { Camera, ClipboardPaste, Copy, ImageDown, ImagePlus, Maximize2, ScanLine, Settings } from "lucide-react";
+import { BusyMark } from "./BusyMark.js";
 import { acquireDarkNativeStatusBar } from "./appearance.js";
 import { isPhone, requestCameraStream, type CameraRequest } from "./camera-stream.js";
 import { CreationDialog } from "./CreationDialog.js";
@@ -110,7 +111,7 @@ export function PairingCode({ payload, save, textOverride, browserMode = false, 
     <div className="pair-code-actions">
       {!linkSlot && copyButton}
       {!hideQr && url && <button type="button" onClick={() => { setMenu(undefined); if (save && !save.valid()) return; setEnlarged(true); }}><Maximize2 size={15} aria-hidden="true"/>{t("放大二维码")}</button>}
-      {!hideQr && saveKey && url && <button ref={saveButton} type="button" disabled={busy} aria-busy={busy || undefined} onClick={() => void saveImage()}>{busy ? <LoaderCircle size={15} className="spin" aria-hidden="true"/> : <ImageDown size={15} aria-hidden="true"/>}{label}</button>}
+      {!hideQr && saveKey && url && <button ref={saveButton} type="button" disabled={busy} aria-busy={busy || undefined} onClick={() => void saveImage()}>{busy ? <BusyMark size={15}/> : <ImageDown size={15} aria-hidden="true"/>}{label}</button>}
       {!linkSlot && copyResult}
       {saving && saving.key === saveKey && <small role={saving.error ? "alert" : "status"} className={saving.error ? "error-text" : undefined}>{saving.text}</small>}
     </div>
@@ -300,7 +301,7 @@ export function PairingScanner({ receive, close, initialMode = "scan", purpose =
       <video ref={video} className="scanner-video" aria-hidden="true" autoPlay muted playsInline disablePictureInPicture onPlaying={() => { if (!done.current && cameraBusy.current && stream.current && video.current?.srcObject === stream.current) setPhase("live"); }}/>
       {immersive && <canvas ref={frame} className="scanner-frame" aria-hidden="true" hidden={phase !== "found"}/>}
       {phase !== "live" && phase !== "found" && <div className="scanner-placeholder" role="status">
-        {phase === "starting" || phase === "image" ? <LoaderCircle size={32} strokeWidth={1.5} className="spin"/> : <ScanLine size={40} strokeWidth={1.25}/>}
+        {phase === "starting" || phase === "image" ? <BusyMark size={32}/> : <ScanLine size={40} strokeWidth={1.25}/>}
         <strong>{phase === "starting" ? t("正在打开摄像头…") : phase === "image" ? t("正在识别图片…") : mode === "image" ? t("导入二维码图片") : t("准备扫描")}</strong>
         <span>{phase === "starting" ? t("如有提示，请允许摄像头访问。") : phase === "image" ? t("识别后会自动填入主机信息。") : mode === "image" ? t("选择原图可以保留更多二维码细节。") : t("打开摄像头，将二维码放入取景框。")}</span>
       </div>}

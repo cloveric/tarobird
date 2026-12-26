@@ -10,7 +10,8 @@ import { CustomAgentCapabilityBadges, CustomAgentRegistrationDialog } from "./Cu
 import { PermissionSelect } from "./PermissionSelect.js";
 import { permissionOptions, type PermissionChoice } from "../../src/state/permission-options.js";
 import { useCallback, useEffect, useId, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
-import { AlertTriangle, Bot as BotIcon, Check, Folder, FolderOpen, LoaderCircle, Plus, SquareTerminal } from "lucide-react";
+import { AlertTriangle, Bot as BotIcon, Check, Folder, FolderOpen, Plus, SquareTerminal } from "lucide-react";
+import { BusyMark } from "./BusyMark.js";
 import { BOT_CATALOG_DEFER_DEEPSEEK_QUERY, BOT_CATALOG_FAILURE_REASON_QUERY, BOT_CATALOG_WORKSPACE_METADATA_QUERY, type BotCatalog, type CreateBotInput } from "../../src/client-protocol/bots.js";
 import { HostFolderBrowser, savedWorkspaceAddError, useSavedWorkspaces, useWorkspaceFolderPicker } from "./WorkspacePicker.js";
 import { collectNewBotWorkspaceChoices, normalizeWorkspaceKey, otherBotsUsingWorkspace, privateWorkspaceOwners } from "./new-bot-workspace.js";
@@ -547,7 +548,7 @@ export function NewBot({ hostName, localHost = false, soleHost = false, desktopP
     {phoneActions ? roleFields : !shortForm && workspacePathField}
     </fieldset>
     <div className="new-bot-footer">
-      {catalogLoading && <p role="status" className="new-bot-status"><LoaderCircle className="spin" size={14} aria-hidden="true"/>{t("正在读取可用引擎…")}</p>}
+      {catalogLoading && <p role="status" className="new-bot-status"><BusyMark size={14}/>{t("正在读取可用引擎…")}</p>}
       {error && <p role="alert" className="error-text new-bot-alert">{error}</p>}
       {pathsDirty && <p role="status" id={pathsReason} className="new-bot-status">{t("CLI 路径有未保存的修改。请先在「找不到引擎？检查 CLI 路径」中保存或取消，再创建 Bot。")}</p>}
       {phoneActions && !pending.current ? <div className="phone-create-actions">
@@ -557,7 +558,7 @@ export function NewBot({ hostName, localHost = false, soleHost = false, desktopP
         {shortForm && <button type="button" className="first-bot-full" disabled={fieldsLocked} onClick={() => setFullForm(true)}>{t("切换到完整设置（工作区 / 幕僚长 / 高级）")}</button>}
         {!firstRun && !pending.current && <button type="button" disabled={creationBlocked} aria-describedby={pathsDirty ? pathsReason : undefined}
           onClick={event => { if (event.currentTarget.form?.reportValidity()) void submit(true); }}>{t("创建并对话")}</button>}
-        <button type="submit" value={firstRun ? "chat" : "only"} className="primary full new-bot-submit" disabled={creationBlocked} aria-describedby={pathsDirty ? pathsReason : undefined}>{busy ? <LoaderCircle className="spin" size={17}/> : <BotIcon size={17}/>} {chatBusy ? t("正在打开…") : busy ? t("正在创建 Bot…") : pending.current ? t("重试创建") : firstRun ? t("创建并开始对话") : t("创建 Bot")}</button>
+        <button type="submit" value={firstRun ? "chat" : "only"} className="primary full new-bot-submit" disabled={creationBlocked} aria-describedby={pathsDirty ? pathsReason : undefined}>{busy ? <BusyMark size={17}/> : <BotIcon size={17}/>} {chatBusy ? t("正在打开…") : busy ? t("正在创建 Bot…") : pending.current ? t("重试创建") : firstRun ? t("创建并开始对话") : t("创建 Bot")}</button>
       </div>}
     </div>
   </form>}

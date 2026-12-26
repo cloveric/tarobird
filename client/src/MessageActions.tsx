@@ -1,5 +1,6 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState, type RefObject } from "react";
-import { CircleStop, Copy, ExternalLink, FileText, Forward, LoaderCircle, MessageSquare, Reply, TextSelect, RotateCcw, ListChecks, Trash2 } from "lucide-react";
+import { CircleStop, Copy, ExternalLink, FileText, Forward, MessageSquare, Reply, TextSelect, RotateCcw, ListChecks, Trash2 } from "lucide-react";
+import { BusyMark } from "./BusyMark.js";
 import { blocksText, type Block, type Message } from "../../src/client-protocol/index.js";
 import type { HubConnection } from "./connection.js";
 import { useMessageExport } from "./message-export.js";
@@ -88,7 +89,7 @@ export function MessageActionSheet({ connection, message, meta, quoteBlocked, ca
       </div>
       <div className="mobile-chat-action-list message-sheet-list">
         {/* aria-disabled while busy: a natively disabled button would drop keyboard focus mid-export. */}
-        <button type="button" className={exported?.busy ? "action-with-note" : undefined} aria-label={t("导出到 Google 文档")} aria-describedby={exported?.busy || exported?.error ? `${note}-export` : undefined} aria-disabled={exported?.busy} onClick={() => { if (messageId && !exported?.busy) void exportMessage(); }}>{exported?.busy ? <LoaderCircle size={20} className="spin"/> : <FileText size={20}/>}<span className="action-text"><span>{t("导出到 Google 文档")}</span>{exported?.busy && <small id={`${note}-export`}>{t("正在导出…")}</small>}</span></button>
+        <button type="button" className={exported?.busy ? "action-with-note" : undefined} aria-label={t("导出到 Google 文档")} aria-describedby={exported?.busy || exported?.error ? `${note}-export` : undefined} aria-disabled={exported?.busy} onClick={() => { if (messageId && !exported?.busy) void exportMessage(); }}>{exported?.busy ? <BusyMark size={20}/> : <FileText size={20}/>}<span className="action-text"><span>{t("导出到 Google 文档")}</span>{exported?.busy && <small id={`${note}-export`}>{t("正在导出…")}</small>}</span></button>
         {!exported?.busy && exported?.error && <p id={`${note}-export`} className="message-sheet-error error-text" role="alert">{exported.error}</p>}
         {exported?.url && <a href={exported.url} target="_blank" rel="noopener noreferrer"><ExternalLink size={20}/><span className="action-label">{t("打开 Google 文档")}</span></a>}
         {canRetry && <button type="button" disabled={retryBlocked} className={retryBlocked ? "action-with-note" : undefined} aria-label={t("重新发送消息")} aria-describedby={retryBlocked ? `${note}-retry` : undefined} onClick={actions.retry}><RotateCcw size={20}/><span className="action-text"><span>{t("重新发送消息")}</span>{retryBlocked && <small id={`${note}-retry`}>{t("对话已归档，恢复后可重新发送。")}</small>}</span></button>}

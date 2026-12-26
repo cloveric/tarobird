@@ -91,8 +91,6 @@
 .image-preview-assistive { position:absolute; width:1px; height:1px; padding:0; margin:-1px; overflow:hidden; clip-path:inset(50%); white-space:nowrap; }
 .image-preview-loading { position:absolute; inset:0; margin:0; padding:80px 24px; display:flex; flex-direction:column; align-items:center; justify-content:center; gap:12px; color:#d4d6dd; font-size:13px; text-align:center; overflow-wrap:anywhere; pointer-events:none; }
 .image-preview-loading>button { min-width:80px; min-height:44px; padding:8px 16px; border:1px solid #ffffff30; border-radius:12px; background:#ffffff14; color:#f5f5f7; font:inherit; cursor:pointer; pointer-events:auto; }
-.image-preview-spinner { width:24px; height:24px; border:2px solid #ffffff30; border-top-color:#f5f5f7; border-radius:50%; animation:image-preview-spin .8s linear infinite; }
-@keyframes image-preview-spin { to { transform:rotate(360deg); } }
 @media(max-width:760px), (hover:none) and (pointer:coarse) {
   .image-preview-toolbar { padding-left:max(8px,var(--image-safe-left,var(--app-safe-left,0px))); padding-right:max(8px,var(--image-safe-right,var(--app-safe-right,0px))); }
   .image-preview-actions { gap:4px; }

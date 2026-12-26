@@ -1,5 +1,6 @@
 import { useId, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { Check, CircleAlert, CircleDashed, CircleMinus, Clock3, LoaderCircle, Plus, Square } from "lucide-react";
+import { Check, CircleAlert, CircleDashed, CircleMinus, Clock3, Plus, Square } from "lucide-react";
+import { BusyMark } from "./BusyMark.js";
 import type { AgentBusConfig, AgentBusRun, AgentBusWorkspace } from "../../src/client-protocol/agent-bus.js";
 import { Avatar } from "./Avatar.js";
 import { busEdgeActive, busFlowLayout, busNodeTone } from "./agent-bus-flow.js";
@@ -41,12 +42,12 @@ export function AgentBusFlow({ config, run, workspace, selected, select, label, 
         const status = member.botId && workspace ? busMemberStatus(workspace, run, member) : member.botId ? t("已选择") : t("待配置");
         const showStatus = !!workspace || !member.botId;
         const tone = busNodeTone(run, member, node.index < 0);
-        const Icon = tone === "running" ? LoaderCircle : tone === "stopping" ? Clock3 : tone === "partial" ? CircleMinus : tone === "completed" ? Check : tone === "failed" ? CircleAlert : tone === "cancelled" ? Square : CircleDashed;
+        const Icon = tone === "running" ? BusyMark : tone === "stopping" ? Clock3 : tone === "partial" ? CircleMinus : tone === "completed" ? Check : tone === "failed" ? CircleAlert : tone === "cancelled" ? Square : CircleDashed;
         return <div key={member.conversationId ? `${member.botId}/${member.conversationId}` : `slot-${node.index}`} className="agent-bus-flow-item" style={{ width: node.width, height: node.height, transform: `translate(${node.x}px, ${node.y}px)` }}>
           <button type="button" data-node-index={node.index} data-bot-id={member.botId} data-conversation-id={member.conversationId} aria-label={t("{0}：{1}", role, `${name} · ${conversationLabel(member.conversationId)}`)} aria-pressed={selected === node.index} aria-describedby={showStatus ? `${marker}-status-${node.index}` : undefined}
           className={`agent-bus-flow-node is-${tone} ${selected === node.index ? "is-selected" : ""} ${!member.botId ? "is-empty" : ""}`}
           onClick={() => select(node.index)}>
-          <span className="agent-bus-flow-node-meta"><small>{role}</small>{showStatus && <span id={`${marker}-status-${node.index}`} className="agent-bus-flow-node-status"><Icon size={11} className={tone === "running" ? "spin" : ""}/><span title={status}>{status}</span></span>}<span className="agent-bus-flow-node-order" aria-hidden="true">{node.index < 0 ? "" : String(node.index + 1).padStart(2, "0")}</span></span>
+          <span className="agent-bus-flow-node-meta"><small>{role}</small>{showStatus && <span id={`${marker}-status-${node.index}`} className="agent-bus-flow-node-status"><Icon size={11}/><span title={status}>{status}</span></span>}<span className="agent-bus-flow-node-order" aria-hidden="true">{node.index < 0 ? "" : String(node.index + 1).padStart(2, "0")}</span></span>
           <span className="agent-bus-flow-node-identity"><span className="agent-bus-flow-node-avatar">{member.botId ? <Avatar kind="bot" id={member.botId} name={name} size={24}/> : <Plus size={16}/>}</span><strong title={name}>{name}</strong></span>
           <span className="agent-bus-flow-node-conversation" title={member.botId ? conversationLabel(member.conversationId) : undefined}>{member.botId ? conversationLabel(member.conversationId) : "\u00a0"}</span>
           </button>

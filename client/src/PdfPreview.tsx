@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type FormEvent, type KeyboardEvent as ReactKeyboardEvent } from "react";
-import { ChevronLeft, ChevronRight, FileX, LoaderCircle, LockKeyhole, ZoomIn, ZoomOut } from "lucide-react";
+import { ChevronLeft, ChevronRight, FileX, LockKeyhole, ZoomIn, ZoomOut } from "lucide-react";
+import { BusyMark } from "./BusyMark.js";
 import { PDFWorker, PasswordResponses, PixelsPerInch, TextLayer, getDocument, normalizeUnicode } from "pdfjs-dist/legacy/build/pdf.mjs";
 import type { PDFDocumentLoadingTask, PDFDocumentProxy, PDFPageProxy, PageViewport, RenderTask } from "pdfjs-dist/legacy/build/pdf.mjs";
 import workerSrc from "pdfjs-dist/legacy/build/pdf.worker.min.mjs?url";
@@ -384,11 +385,11 @@ export default function PdfPreview({ blob, name }: { blob: Blob; name: string })
         {page && paperStyle && <div ref={paper} className="pdf-page" style={paperStyle}>
           <div ref={canvasHost} className="pdf-page-canvas"/>
           <div ref={textHost} className="pdf-text-layer"/>
-          {pending && <div className="pdf-page-pending" aria-hidden="true"><LoaderCircle className="spin" size={20}/></div>}
+          {pending && <div className="pdf-page-pending" aria-hidden="true"><BusyMark size={20}/></div>}
           {broken === page && <div className="pdf-page-failed"><p role="alert">{t("这一页无法显示。")}</p><button type="button" onClick={retryPage}>{t("重试")}</button></div>}
         </div>}
       </div>
-      {opening && <div className="pdf-reader-state" role="status"><LoaderCircle className="spin" size={20} aria-hidden="true"/><span>{t("正在打开 PDF…")}</span></div>}
+      {opening && <div className="pdf-reader-state" role="status"><BusyMark size={20}/><span>{t("正在打开 PDF…")}</span></div>}
       {pageFailed && <div className="pdf-reader-state"><div className="pdf-reader-card"><p role="alert">{t("这一页无法显示。")}</p><button type="button" onClick={retryPage}>{t("重试")}</button></div></div>}
       {load.kind === "password" && <div className="pdf-reader-state">
         <form className="pdf-reader-card" aria-labelledby={titleId} onSubmit={unlock}>

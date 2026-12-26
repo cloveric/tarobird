@@ -1,6 +1,7 @@
 import { useContext, useEffect, useId, useState, useSyncExternalStore } from "react";
 import { flushSync } from "react-dom";
-import { ChevronRight, Info, LoaderCircle, Monitor, RefreshCw } from "lucide-react";
+import { ChevronRight, Info, Monitor, RefreshCw } from "lucide-react";
+import { BusyMark } from "./BusyMark.js";
 import { quotaReadingExpired, type QuotaAuthMode, type QuotaConstraint, type QuotaEngine, type QuotaPool, type QuotaReason, type QuotaScope, type QuotaSnapshot, type QuotaWindow } from "../../src/client-protocol/engine-quota.js";
 import type { HubConnection } from "./connection.js";
 import { RuntimeHostContext } from "./RuntimeHost.js";
@@ -320,7 +321,7 @@ export function EngineQuota({ connection, active, desktopPage = false }: { conne
         {refresh}
         <small>{oldest ? t("上次读数 · {0}", quotaReadingAgeLabel(oldest, now, locale)) : t("显示上次读数；点「刷新全部」读取最新额度。")}</small>
       </div>}
-      {quota.loading && <p role="status"><LoaderCircle size={14} className="spin" aria-hidden="true"/> {t("正在读取…")}</p>}
+      {quota.loading && <p role="status"><BusyMark size={14}/> {t("正在读取…")}</p>}
       {quota.error && <p className="quota-notice" role="alert">{quota.error === "permission" ? t("额度查看权限已变化，旧数据已清除。请重新连接后核对。") : quota.error === "upgrade" ? t("请更新主机以查看模型额度。") : t("未能读取额度列表，请重新读取。保留的读数不代表当前余额。")}</p>}
       {quota.notice === "changed" && <p className="quota-notice" role="status">{t("Bot 或授权配置已变化，已重新读取列表。请核对后再刷新。")}</p>}
       {quota.directory?.truncated && <p className="quota-notice" role="status">{t("主机只返回了部分 Bot 的额度状态。")}</p>}
@@ -417,7 +418,7 @@ export function EngineQuota({ connection, active, desktopPage = false }: { conne
               </div>
             </div>
             <span className={`quota-state${busy ? " is-reading" : stale ? " is-stale" : scope.state === "ready" ? " is-ready" : ""}`}>
-              {busy && <LoaderCircle size={12} className="spin" aria-hidden="true"/>}
+              {busy && <BusyMark size={12}/>}
               {status}
             </span>
           </header>
@@ -462,7 +463,7 @@ export function EngineQuota({ connection, active, desktopPage = false }: { conne
               disabled={!online || !supported || quota.loading || quota.busy.length >= MAX_CONCURRENT_QUOTA_REFRESH || busy || cooling || quota.error === "permission"}
               onClick={() => void quota.refresh(scope, card.scopes.map(item => item.id))}
             >
-              {busy ? <LoaderCircle size={14} className="spin" aria-hidden="true"/> : <RefreshCw size={14} aria-hidden="true"/>}
+              {busy ? <BusyMark size={14}/> : <RefreshCw size={14} aria-hidden="true"/>}
               {busy ? t("正在读取…") : passive ? t("读取已知状态") : t("刷新")}
             </button>}
           </footer>

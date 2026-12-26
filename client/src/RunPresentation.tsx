@@ -5,7 +5,8 @@ import { DiffViewerTrigger } from "./DiffViewerTrigger.js";
 import { Fragment, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { placeRunSteers } from "./run-steers.js";
 import { createPortal, flushSync } from "react-dom";
-import { ArrowLeftFromLine, ArrowRightToLine, Check, ChevronRight, ChevronsLeft, ChevronsRight, Copy, Download, GitBranch, ListTree, LoaderCircle, RefreshCw, Search } from "lucide-react";
+import { ArrowLeftFromLine, ArrowRightToLine, Check, ChevronRight, ChevronsLeft, ChevronsRight, Copy, Download, GitBranch, ListTree, RefreshCw, Search } from "lucide-react";
+import { BusyMark } from "./BusyMark.js";
 import type { Block, Message } from "../../src/client-protocol/index.js";
 import { RUN_ENTRY_LIMIT, runPageSchema, scopedJournal, isGoalTurnEnded, runOutcomeHint, type RunOutcomeHint, type ScopedJournal, type RunEntry, type RunPage, type RunSummary } from "../../src/client-protocol/run.js";
 import type { HubConnection } from "./connection.js";
@@ -178,7 +179,7 @@ export function RunPresentation({ run, block, message, connection, backgroundSou
     <div className="native-run-heading">
     {scoped && <span className="run-scope-heading"><GitBranch size={14}/>{t(notice ? "后台任务" : "子代理")}</span>}
     <div className={`native-run-status${active && run.current && phase === "working" && !disconnected && !scopeUnsupported ? " has-current" : ""}${disconnected || interrupted ? " is-interrupted" : ""}`}>
-      {active && !disconnected && !interrupted && !scopeUnsupported && !["waiting_approval", "waiting_answer"].includes(phase) ? <LoaderCircle size={14} className="spin"/> : phase === "done" && !goalTurnEnded ? <Check size={14}/> : <span className="run-state-dot"/>}
+      {active && !disconnected && !interrupted && !scopeUnsupported && !["waiting_approval", "waiting_answer"].includes(phase) ? <BusyMark size={14}/> : phase === "done" && !goalTurnEnded ? <Check size={14}/> : <span className="run-state-dot"/>}
       <span>{phaseLabel}</span>
       <time title={t(ticking ? "本次运行总耗时" : "截至最近一次事件")}>{formatRunDuration(elapsed)}</time>
     </div>
@@ -370,7 +371,7 @@ function RunDetails({ goalTurnEnded, outcome, scoped, run, phase, observedNow, s
       {run.detailsUnavailable && <p className="run-notice">{t("部分过程尚未同步，回复不受影响。")}</p>}
       {run.truncated && <p className="run-notice">{t("记录达到采集上限，部分内容已截短。")}</p>}
       {error && <p role="alert">{error}<button onClick={() => reload(n => n + 1)}>{t("重试")}</button></p>}
-      {!page && busy && !error && <div className="run-details-empty" role="status"><LoaderCircle size={24} className="spin" aria-hidden="true"/><p>{t("正在加载过程…")}</p></div>}
+      {!page && busy && !error && <div className="run-details-empty" role="status"><BusyMark size={24}/><p>{t("正在加载过程…")}</p></div>}
       {page?.expired && !error && <div className="run-details-empty"><ListTree size={28} aria-hidden="true"/><p>{t("详细记录已过保留期，回复与摘要仍然保留。")}</p></div>}
       {page && !page.expired && !page.entries.length && !error && <div className="run-details-empty" role="status">
         {query ? <Search size={28} aria-hidden="true"/> : <ListTree size={28} aria-hidden="true"/>}

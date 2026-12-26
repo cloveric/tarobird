@@ -1,6 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useSyncExternalStore, type ReactNode } from "react";
 import { Capacitor } from "@capacitor/core";
-import { LockKeyhole, LoaderCircle } from "lucide-react";
+import { LockKeyhole } from "lucide-react";
+import { BusyMark } from "./BusyMark.js";
 import { LockController } from "./lock-controller.js";
 import { t, useLocale, setLocale } from "./i18n.js";
 import { HostRegistry } from "./host-registry.js";
@@ -29,7 +30,7 @@ export function MobileLock({ children }: { children: ReactNode }) {
   }, [native]);
   useLayoutEffect(() => { document.documentElement.dataset.mobileLocked = hidden ? "true" : "false"; return () => { delete document.documentElement.dataset.mobileLocked; }; }, [hidden]);
   if (!native) return children;
-  return <><div className="mobile-lock-content" hidden={hidden} inert={hidden} aria-hidden={hidden}>{opened.current ? children : null}</div>{hidden && <main className="app-lock-screen"><LockKeyhole size={36}/><h1>TaroBird</h1><p>{state.ready ? t("解锁后查看你的对话") : t("正在检查应用锁…")}</p><button className="primary" disabled={state.busy} onClick={() => { void (state.ready ? lock.unlock() : lock.initialize()); }}>{state.busy ? <LoaderCircle className="spin" size={18}/> : state.ready ? t("解锁") : t("重试")}</button>{state.error && <p role="alert" className="error-text">{lockError(state.error)}</p>}</main>}</>;
+  return <><div className="mobile-lock-content" hidden={hidden} inert={hidden} aria-hidden={hidden}>{opened.current ? children : null}</div>{hidden && <main className="app-lock-screen"><LockKeyhole size={36}/><h1>TaroBird</h1><p>{state.ready ? t("解锁后查看你的对话") : t("正在检查应用锁…")}</p><button className="primary" disabled={state.busy} onClick={() => { void (state.ready ? lock.unlock() : lock.initialize()); }}>{state.busy ? <BusyMark size={18}/> : state.ready ? t("解锁") : t("重试")}</button>{state.error && <p role="alert" className="error-text">{lockError(state.error)}</p>}</main>}</>;
 }
 export function MobileLockSettings() {
   useLocale(); const state = useSyncExternalStore(lock.subscribe, lock.snapshot);

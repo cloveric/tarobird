@@ -2,7 +2,8 @@ import { useContext, useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { CreationDialog } from "./CreationDialog.js";
 import { RuntimeHostActiveContext } from "./RuntimeHost.js";
-import { CornerDownRight, CircleAlert, CircleHelp, CirclePause, CircleSlash, LoaderCircle, MessageCircleQuestion } from "lucide-react";
+import { CornerDownRight, CircleAlert, CircleHelp, CirclePause, CircleSlash, MessageCircleQuestion } from "lucide-react";
+import { BusyMark } from "./BusyMark.js";
 import type { UserReply, UserReplyState } from "./user-reply-status.js";
 import { t, useLocale } from "./i18n.js";
 import "./user-reply-status.css";
@@ -22,7 +23,7 @@ function label(state: UserReplyState): string {
   }
 }
 function Icon({ state }: { state: UserReplyState }) {
-  if (state === "replying") return <LoaderCircle className="reply-status-spinner"/>;
+  if (state === "replying") return <BusyMark/>;
   if (state === "done") return <CornerDownRight/>;
   if (state === "error" || state === "partial") return <CircleAlert/>;
   if (state === "waiting_approval" || state === "waiting_answer") return <MessageCircleQuestion/>;

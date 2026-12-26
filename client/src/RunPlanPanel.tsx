@@ -1,5 +1,6 @@
 import { type CSSProperties, useEffect, useLayoutEffect, useRef, useState } from "react";
-import { AlertCircle, Check, CheckCircle2, ChevronDown, ListTodo, LoaderCircle, Minus, X } from "lucide-react";
+import { AlertCircle, Check, CheckCircle2, ChevronDown, ListTodo, Minus, X } from "lucide-react";
+import { BusyMark } from "./BusyMark.js";
 import type { RunPlanItem } from "../../src/client-protocol/run-plan.js";
 import { t, useLocale } from "./i18n.js";
 
@@ -248,7 +249,7 @@ export function RunPlanList({
               ? <Minus size={11} strokeWidth={2.5}/>
               : visualStatus === "failed"
                 ? <X size={11} strokeWidth={2.75}/>
-                : live ? <LoaderCircle size={12} className="spin"/> : <span className="run-plan-ring"/>}
+                : live ? <BusyMark size={12}/> : <span className="run-plan-ring"/>}
         </span>
         <span className="run-plan-text">{content}</span>
         {inProgress
@@ -322,7 +323,7 @@ export function RunPlanPanel({
         {allDone
           ? <CheckCircle2 size={14}/>
           : live && inProgressItems.length > 0
-            ? <LoaderCircle size={14} className="spin"/>
+            ? <BusyMark size={14}/>
             : failedItems.length > 0
               ? <AlertCircle size={14}/>
               : <ListTodo size={14}/>}
@@ -406,7 +407,7 @@ export function RunPlanDock({
         {allDone
           ? <CheckCircle2 size={14}/>
           : live && inProgressItems.length > 0
-            ? <LoaderCircle size={14} className="spin"/>
+            ? <BusyMark size={14}/>
             : failedItems.length > 0
               ? <AlertCircle size={14}/>
               : <ListTodo size={14}/>}

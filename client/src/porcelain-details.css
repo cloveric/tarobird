@@ -518,7 +518,7 @@
 :root[data-palette=mono][data-mono-accent]:not([data-mono-accent=none]) :is(.header-activity:not([data-offline]),.user-reply-state.is-replying){color:color-mix(in srgb,var(--mono-mark) 62%,var(--text))}
 :root[data-palette=mono][data-mono-accent]:not([data-mono-accent=none]) .header-activity:not([data-offline]) .activity-dot,:root[data-palette=mono][data-mono-accent]:not([data-mono-accent=none]) .header-activity:not([data-offline]) .activity-dot::after{background:var(--mono-signal)}
 :root[data-palette=mono][data-mono-accent]:not([data-mono-accent=none]) .header-activity:not([data-offline]) .activity-dot{box-shadow:0 0 0 2px color-mix(in srgb,var(--mono-mark) 24%,transparent)}
-:root[data-palette=mono][data-mono-accent]:not([data-mono-accent=none]) .message-avatar.bot.is-working::before,:root[data-palette=mono][data-mono-accent]:not([data-mono-accent=none]) .run-status .spin{color:var(--mono-signal)}
+:root[data-palette=mono][data-mono-accent]:not([data-mono-accent=none]) .message-avatar.bot.is-working::before{color:var(--mono-signal)}
 :root[data-palette=mono][data-mono-accent]:not([data-mono-accent=none]) .mobile-home .mh-chip[aria-pressed='true']::after{background:var(--mono-signal)}
 /* Engine marks recede: a small grey glyph, not a near-black logo after every name. */
 :root:is(:not([data-palette]),[data-palette^=white-],[data-palette=mono]) .bot-brand-icon{flex-basis:12px;width:12px;height:12px;color:var(--label,var(--muted))}

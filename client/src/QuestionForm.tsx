@@ -1,6 +1,7 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { useConnectionSelection } from "./connection-selection.js";
-import { Check, ChevronLeft, ChevronRight, LoaderCircle } from "lucide-react";
+import { Check, ChevronLeft, ChevronRight } from "lucide-react";
+import { BusyMark } from "./BusyMark.js";
 import type { CardElement, Json } from "../../src/client-protocol/index.js";
 import type { HubConnection } from "./connection.js";
 import { MarkdownText } from "./MarkdownText.js";
@@ -188,7 +189,7 @@ export function QuestionForm({ data, element, connection, messageId, values: ini
     {draftError && <p className="error-text" role="alert">{t("草稿未能保存在此设备，请先提交或复制答案再离开。")}</p>}
     {pending && <p className={deliveryError ? "error-text" : "muted"} role="status">{deliveryError ? t("答案发送失败，请在待发送项中重试或移除。") : !queued ? t("正在保存答案…") : state.status === "online" ? t("答案已进入发送队列，等待任务确认…") : t("答案已保存，联网后自动提交。")}</p>}
     <footer className={`question-footer${multiple ? "" : " is-single"}`}>{multiple && <button type="button" className="question-secondary" disabled={pending || !loaded || step === 0} onClick={() => move(step - 1)}><ChevronLeft size={15}/>{t("上一题")}</button>}
-      {step < data.questions.length - 1 ? <button type="button" className="primary question-primary" disabled={pending || !loaded} onClick={() => { const problem = validation(q, step, values); if (problem) setError(problem); else move(step + 1); }}>{t("下一题")}<ChevronRight size={15}/></button> : <button type="button" className="primary question-primary" disabled={pending || !loaded || submit.disabled} onClick={() => { void finish(); }}>{pending && <LoaderCircle size={15} className="spin"/>}{t("提交")}</button>}
+      {step < data.questions.length - 1 ? <button type="button" className="primary question-primary" disabled={pending || !loaded} onClick={() => { const problem = validation(q, step, values); if (problem) setError(problem); else move(step + 1); }}>{t("下一题")}<ChevronRight size={15}/></button> : <button type="button" className="primary question-primary" disabled={pending || !loaded || submit.disabled} onClick={() => { void finish(); }}>{pending && <BusyMark size={15}/>}{t("提交")}</button>}
     </footer>
     {!pending && <small className="question-footnote">{t("选择后可修改，点击提交才会发送答案。")}</small>}
   </section>;

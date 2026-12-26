@@ -37,12 +37,12 @@ for (const width of [900, 1360]) test(`desktop reply indicators and streaming ca
       await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
     };
     await expect(user.locator("[data-reply-state=replying]")).toHaveText("回复中");
-    await expect(bot.locator(".native-run-status .spin")).toBeVisible();
+    await expect(bot.locator(".native-run-status .busy-mark")).toBeVisible();
     await composer.hover();
     await expect.poll(() => opacity(user)).toBe("0"); await expect.poll(() => opacity(bot)).toBe("0");
     for (let revision = 2; revision <= 4; revision++) {
-      await hoverSpinner(user.locator(".reply-status-spinner")); await expect.poll(() => opacity(user)).toBe("1");
-      await hoverSpinner(bot.locator(".native-run-status .spin"));
+      await hoverSpinner(user.locator(".busy-mark")); await expect.poll(() => opacity(user)).toBe("1");
+      await hoverSpinner(bot.locator(".native-run-status .busy-mark"));
       await expect.poll(() => opacity(user)).toBe("0"); await expect.poll(() => opacity(bot)).toBe("1");
       await publish(revision);
       await composer.hover();

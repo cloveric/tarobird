@@ -1,5 +1,6 @@
 import { useEffect, useState, useSyncExternalStore } from "react";
-import { FileText, LoaderCircle, Lock, RefreshCw } from "lucide-react";
+import { FileText, Lock, RefreshCw } from "lucide-react";
+import { BusyMark } from "./BusyMark.js";
 import { previewAttachment, type AttachmentPreview } from "./attachment-export.js";
 import { CodeBlock } from "./CodeBlock.js";
 import type { HubConnection } from "./connection.js";
@@ -153,7 +154,7 @@ function FilePreviewRequest({ connection, conversationId, file, name, revealed, 
     });
     return () => { controller.abort(); void source?.dispose(); };
   }, [connection, conversationId, attachmentId, botId, path, name, revealed]);
-  if (!result) return <div className="wf-state-box" role="status"><LoaderCircle size={18} className="spin"/><span>{t("正在加载预览…")}</span></div>;
+  if (!result) return <div className="wf-state-box" role="status"><BusyMark size={18}/><span>{t("正在加载预览…")}</span></div>;
   if ("error" in result) return <div className="wf-state-box" role="alert">
     <p>{result.error === "deleted" ? t("附件已删除") : t("暂时打不开这个文件预览，可以点一下重试。")}</p>
     {result.error !== "deleted" && <button type="button" className="wf-retry-btn" onClick={retry}>{t("重试")}</button>}

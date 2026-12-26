@@ -1,5 +1,6 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState, type RefObject } from "react";
-import { Check, ChevronDown, Cpu, LoaderCircle, Zap } from "lucide-react";
+import { Check, ChevronDown, Cpu, Zap } from "lucide-react";
+import { BusyMark } from "./BusyMark.js";
 import type { Conversation } from "../../src/client-protocol/index.js";
 import type { ConversationSettingScope, EffortValue } from "../../src/client-protocol/effort.js";
 import { deepSeekDefaultUnavailable, type ModelSettings } from "../../src/client-protocol/model.js";
@@ -312,7 +313,7 @@ function ConversationModelMenu({ lastManual, field, id, connection, conversation
         })}
         {settings && !shownOptions.length && !catalogBlocked && <p className="desktop-menu-note" role="status">{t("没有匹配的模型")}</p>}
       </div>}
-      {(busy || readingCatalog) && <p className={saving ? "screen-reader-only" : "desktop-menu-note"} role="status">{(saving || !catalog) && <LoaderCircle size={14} className="spin"/>}{saving ? t("保存中…") : t("正在读取…")}</p>}
+      {(busy || readingCatalog) && <p className={saving ? "screen-reader-only" : "desktop-menu-note"} role="status">{(saving || !catalog) && <BusyMark size={14}/>}{saving ? t("保存中…") : t("正在读取…")}</p>}
       {error !== undefined && (
         <>
           <p className="quick-setting-error" role="alert">{(catalog && codexCatalogError(error)) ?? (effortFailed ? conversationEffortErrorText(error, reading) : conversationModelErrorText(error, reading))}</p>
@@ -411,7 +412,7 @@ function ComposerModelChoices({ id, split, picker, bot, online, trigger, close, 
         reset={levels.includes("") && !defaultOnly ? { label: t("跟随默认"), active: !effort, disabled: disabled || defaultUnavailable && selected?.id === "" } : undefined}
         unavailable={defaultOnly ? t("由模型决定") : undefined}
         onChoose={level => choose(selectModelEffort(selected, data.model, level))}/>}
-      {busy && <p className={saving ? "screen-reader-only" : "desktop-menu-note"} role="status">{(saving || bot.engine !== "codex") && <LoaderCircle size={14} className="spin"/>}{saving ? t("保存中…") : t("正在读取…")}</p>}
+      {busy && <p className={saving ? "screen-reader-only" : "desktop-menu-note"} role="status">{(saving || bot.engine !== "codex") && <BusyMark size={14}/>}{saving ? t("保存中…") : t("正在读取…")}</p>}
       {error !== undefined && <><p className="quick-setting-error" role="alert">{(bot.engine === "codex" ? codexCatalogError(error) : undefined) ??
         modelSettingsErrorText(error, data && attempt.current ? { engine: data.engine, ...attempt.current, choices: data.choices } : undefined)}</p><button type="button" data-menu-keep="" disabled={busy || !online} onClick={() => void load()}>{t("重新读取")}</button></>}
       {error === undefined && (data?.engine === "pi" || data?.engine === "omp" || data?.engine === "opencode" || data?.engine === "deepseek") && data.catalogStatus !== "ready" && <button type="button" data-menu-keep="" disabled={busy || !online} onClick={() => void load()}>{t("重新读取")}</button>}

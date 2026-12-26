@@ -11,8 +11,6 @@
 .user-reply-state.is-replying { color: var(--accent); }
 
 .user-reply-state:is(.is-error,.is-partial) { color: var(--red); }
-.reply-status-spinner { animation: reply-status-turn 1.6s linear infinite; }
-@keyframes reply-status-turn { to { transform: rotate(360deg); } }
 :root[data-palette=cli] .user-reply-status { font-family: var(--font-mono); }
 
 .reply-status-other { color: var(--muted); font-variant-numeric: tabular-nums; }

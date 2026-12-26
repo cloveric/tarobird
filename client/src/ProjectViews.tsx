@@ -3,6 +3,7 @@ import { useEffect, useId, useRef, useState, useSyncExternalStore, type ReactNod
 import { PROJECT_ITEMS_LIMIT, type ProjectItem } from "../../src/client-protocol/projects.js";
 import type { AgentState } from "./agent-state.js";
 import { AvatarProvider, ConversationAvatar } from "./Avatar.js";
+import { BusyMark } from "./BusyMark.js";
 import { formatRowTime } from "./conversation-inbox.js";
 import type { InboxFilter } from "./conversation-unread.js";
 import { CreationDialog } from "./CreationDialog.js";
@@ -111,7 +112,7 @@ export function stateLabel(state: AgentState): string {
   return state === "ask" ? t("待处理") : state === "working" ? t("工作中") : state === "failed" ? t("回复失败") : state === "done" ? t("已完成") : t("空闲");
 }
 export function StateMark({ state }: { state: AgentState }) {
-  return state === "idle" ? null : <i className="project-state-mark" data-state={state} aria-hidden="true"/>;
+  return state === "idle" ? null : <i className="project-state-mark" data-state={state} aria-hidden="true">{state === "working" && <BusyMark size={15}/>}</i>;
 }
 /** One group; the shared text is the plural heading in English. */
 const groupLabel = () => getLocale() === "en" ? "Group" : t("群组");

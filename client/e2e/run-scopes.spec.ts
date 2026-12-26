@@ -128,7 +128,7 @@ test("a rolled-back Hub keeps scoped replies readable without asserting ongoing 
   await expect(background).toContainText("后台公开正文");
   await expect(background).toContainText("最后状态待确认");
   await expect(background).toContainText("当前连接暂不提供子任务过程，已保留公开回复。");
-  await expect(background.locator(".spin")).toHaveCount(0);
+  await expect(background.locator(".busy-mark")).toHaveCount(0);
   await expect(background.getByRole("button", { name: "查看运行过程", exact: true })).toHaveCount(0);
   await expect(background.getByRole("button", { name: "查看完整回复", exact: true })).toBeVisible();
   expect(await page.evaluate(() => (window as any).runScopesFixture.sent)).toEqual([]);

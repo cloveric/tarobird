@@ -1,5 +1,5 @@
 import { Component, lazy, Suspense, type ReactNode } from "react";
-import { LoaderCircle } from "lucide-react";
+import { BusyMark } from "./BusyMark.js";
 import { t, useLocale } from "./i18n.js";
 
 // The parser and worker are loaded only when a PDF is opened. The offline shell
@@ -16,5 +16,5 @@ class ReaderBoundary extends Component<{ children: ReactNode }, { failed: boolea
 }
 export function PdfReader({ blob, name }: { blob: Blob; name: string }) {
   useLocale();
-  return <ReaderBoundary><Suspense fallback={<p role="status"><LoaderCircle size={16} className="spin"/>{t("正在打开 PDF…")}</p>}><Reader blob={blob} name={name}/></Suspense></ReaderBoundary>;
+  return <ReaderBoundary><Suspense fallback={<p role="status"><BusyMark size={16}/>{t("正在打开 PDF…")}</p>}><Reader blob={blob} name={name}/></Suspense></ReaderBoundary>;
 }

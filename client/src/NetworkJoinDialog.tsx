@@ -1,5 +1,6 @@
 import { useEffect, useId, useRef, useState, type ReactNode } from "react";
-import { Check, Link, LoaderCircle, Monitor, ShieldCheck } from "lucide-react";
+import { Check, Link, Monitor, ShieldCheck } from "lucide-react";
+import { BusyMark } from "./BusyMark.js";
 import type { NetworkDevice, NetworkHost, NetworkManifest } from "../../src/client-protocol/private-network.js";
 import type { HubConnection } from "./connection.js";
 import { CreationDialog } from "./CreationDialog.js";
@@ -207,8 +208,8 @@ export function NetworkJoinDialog({ attempt, network, source, authority, localHo
         {attempt.proposal ? <button type="button" disabled={locked || !source.manageable} onClick={cancel}>{t("取消这次加入")}</button>
           : canChoose ? <button type="button" disabled={choiceLocked} onClick={returnToChoice}>{t("返回选择")}</button>
           : <button type="button" disabled={locked} onClick={decline}>{pairedWith ? t("暂不加入（仅连接 {0}）", pairedWith) : t("暂不加入")}</button>}
-        {oneStep && !chooseAddress ? <button type="button" className="primary" disabled={locked || !consent || !!recoveryBlocker} aria-describedby={hintId} onClick={connectAndJoin}>{access.operationBusy ? <LoaderCircle className="spin" size={16} aria-hidden="true"/> : <ShieldCheck size={16} aria-hidden="true"/>}<span>{access.operationBusy ? t("正在开启连接…") : t("开启连接并加入")}</span></button>
-          : prepareHere ? <button type="button" className="primary" disabled={locked || chooseAddress} aria-describedby={hintId} onClick={() => void access.prepare()}>{access.operationBusy ? <LoaderCircle className="spin" size={16} aria-hidden="true"/> : <Link size={16} aria-hidden="true"/>}<span>{access.operationBusy ? t("正在准备连接…") : chooseAddress ? t("请先选择上方的连接地址") : access.routes.length ? t("重新准备线路") : t("准备本机连接线路")}</span></button>
+        {oneStep && !chooseAddress ? <button type="button" className="primary" disabled={locked || !consent || !!recoveryBlocker} aria-describedby={hintId} onClick={connectAndJoin}>{access.operationBusy ? <BusyMark size={16}/> : <ShieldCheck size={16} aria-hidden="true"/>}<span>{access.operationBusy ? t("正在开启连接…") : t("开启连接并加入")}</span></button>
+          : prepareHere ? <button type="button" className="primary" disabled={locked || chooseAddress} aria-describedby={hintId} onClick={() => void access.prepare()}>{access.operationBusy ? <BusyMark size={16}/> : <Link size={16} aria-hidden="true"/>}<span>{access.operationBusy ? t("正在准备连接…") : chooseAddress ? t("请先选择上方的连接地址") : access.routes.length ? t("重新准备线路") : t("准备本机连接线路")}</span></button>
           : next ? <button type="button" className="primary" disabled={locked || !next.manageable} aria-describedby={hintId} onClick={() => openRoutes(next.publicKey)}><Link size={16} aria-hidden="true"/><span>{t("准备「{0}」的连接线路", next.name)}</span></button>
           : <button type="button" className="primary" disabled={locked || !consent || !source.manageable || !authority?.manageable || !ready || !!recoveryBlocker} onClick={() => void confirm()}><ShieldCheck size={16} aria-hidden="true"/><span>{busy ? t("正在加入…") : attempt.proposal ? t("重试加入") : attempt.recover ? t("确认恢复加入") : t("确认加入（共 {0} 台主机）", hostCount)}</span></button>}
       </div>

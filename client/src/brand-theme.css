@@ -621,7 +621,6 @@ kbd{font:500 11px/1 var(--font-sans);color:var(--muted)}
 .bot-reference{border-color:var(--border);border-radius:var(--radius-xs);background:var(--surface)}
 .usage-footer{font-size:11.5px;color:var(--muted);font-variant-numeric:tabular-nums}
 .run-status{display:inline-flex;gap:6px;color:var(--muted);font-size:12px;font-variant-numeric:tabular-nums}
-.run-status .spin{color:var(--accent)}
 /* Structured replies read like a document: quiet surface, hairline outline,
    restrained corners and compact prose. Short cards still hug their content. */
 .rich-card{width:fit-content;min-width:min(100%,280px);max-width:min(100%,680px);border:1px solid var(--border);border-radius:10px;background:var(--raised);box-shadow:none}

@@ -1,5 +1,6 @@
 import { memo, type ReactNode } from "react";
-import { Check, CircleStop, Copy, Forward, LoaderCircle, MessageSquare, Reply, RotateCcw } from "lucide-react";
+import { Check, CircleStop, Copy, Forward, MessageSquare, Reply, RotateCcw } from "lucide-react";
+import { BusyMark } from "./BusyMark.js";
 import type { Message } from "../../src/client-protocol/index.js";
 import type { RemoteGroupAvatarMember } from "../../src/client-protocol/group-members.js";
 import type { HubConnection } from "./connection.js";
@@ -264,7 +265,7 @@ export const WorkspaceMessageRow = memo(function WorkspaceMessageRow({
             {pending ? (
               <span className="user-reply-status message-send-status" role="status">
                 <span className={`user-reply-state${pending.sent ? " is-done" : " is-sending"}`}>
-                  {pending.sent ? <Check /> : <LoaderCircle className="reply-status-spinner" />}
+                  {pending.sent ? <Check /> : <BusyMark />}
                   <span>{pending.sent ? t("已发送") : pending.syncing ? t("正在同步发送状态…") : t("发送中…")}</span>
                 </span>
               </span>

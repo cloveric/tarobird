@@ -1,4 +1,4 @@
-import { LoaderCircle } from "lucide-react";
+import { BusyMark } from "./BusyMark.js";
 import { CreationDialog } from "./CreationDialog.js";
 import type { useDesktopHostAccess } from "./useDesktopHostAccess.js";
 import { t, useLocale } from "./i18n.js";
@@ -19,7 +19,7 @@ export function HostBusyDialog({ access, joining = false, cancelled }: {
   const now = <button type="button" disabled={busy} onClick={() => void access.prepare("interrupt")}>{t("不等了，现在就开启（会中断当前任务）")}</button>;
   return <CreationDialog title={waiting ? t("正在等手头任务跑完") : blocked.bots ? t("有 Bot 正在工作") : t("本机主机正忙")} close={cancel} closeLabel={t("返回")} showHost={false} busy={busy} className="network-subpage host-busy-dialog">
     {waiting ? <>
-      <p role="status"><LoaderCircle className="spin" size={16} aria-hidden="true"/><span>{busy ? t("正在确认任务都已结束…") : blocked.bots
+      <p role="status"><BusyMark size={16}/><span>{busy ? t("正在确认任务都已结束…") : blocked.bots
         ? joining ? t("还有 {0} 个 Bot 在工作，做完后会自动开启并加入。请让这个窗口开着。", blocked.bots) : t("还有 {0} 个 Bot 在工作，做完后会自动开启。请让这个窗口开着。", blocked.bots)
         : joining ? t("还有工作没结束，结束后会自动开启并加入。请让这个窗口开着。") : t("还有工作没结束，结束后会自动开启。请让这个窗口开着。")}</span></p>
       <p className="network-note">{t("如果有 Bot 在等你回答或批准，请先到对应的对话里处理，否则会一直等下去。")}</p>

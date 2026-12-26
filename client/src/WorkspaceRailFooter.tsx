@@ -1,5 +1,6 @@
 import { useEffect, useId, useRef, useState, type ReactNode } from "react";
-import { Check, Download, ExternalLink, LoaderCircle, RefreshCw } from "lucide-react";
+import { Check, Download, ExternalLink, RefreshCw } from "lucide-react";
+import { BusyMark } from "./BusyMark.js";
 import {
   cliInstallResultSchema, cliUpdatesSchema, type CliInstallRequest, type CliUpdates,
 } from "../../src/client-protocol/cli-updates.js";
@@ -322,7 +323,7 @@ export function WorkspaceRailFooter({ connection, hostName, resources }: {
                               aria-disabled={busy || !eligible}
                               onClick={() => { if (!busy && eligible) controls.current?.install(update); }}
                             >
-                              {installing && <LoaderCircle aria-hidden="true" size={13}/>}
+                              {installing && <BusyMark size={13}/>}
                               {installing ? t("正在更新…") : retry ? t("重试") : t("更新")}
                             </button>
                           )}

@@ -2,7 +2,8 @@ import { CreationWorkspace } from "./CreationWorkspace.js";
 import { Avatar } from "./Avatar.js";
 import { useBotLabels } from "./BotReferences.js";
 import { useCallback, useEffect, useId, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
-import { Bot as BotIcon, Check, Folder, FolderPlus, LoaderCircle, Plus, X } from "lucide-react";
+import { Bot as BotIcon, Check, Folder, FolderPlus, Plus, X } from "lucide-react";
+import { BusyMark } from "./BusyMark.js";
 import type { ClientFrame, Conversation } from "../../src/client-protocol/index.js";
 import { groupMembersStateSchema, type GroupMemberSession } from "../../src/client-protocol/group-members.js";
 import { groupWorkspaceErrorDetailSchema, GROUP_WORKSPACES_LIMIT, supportsGroupWorkspaces, workspaceLabels, type WorkspaceProblem } from "../../src/client-protocol/group-workspaces.js";
@@ -264,7 +265,7 @@ export function NewConversation({ hostName, connection, bots, request, created, 
     </div>}
     {chosen.some((id) => !bots.find((b) => b.id === id)?.online) && <p className="muted">{t("离线 Bot 会在上线后处理消息。")}</p>}
     {error && <p role="alert" className="error-text">{error}</p>}
-    <button className="primary full" disabled={!canSubmit}>{operation === "creating" ? <LoaderCircle className="spin" size={17}/> : !phone && <Plus size={17}/>} {operation === "creating" ? t("正在创建…") : pendingRoom || (!isolated && error) ? t("重试创建") : request.kind === "group" ? t("创建群组") : request.kind === "topic" ? t("创建话题") : t("创建对话")}</button>
+    <button className="primary full" disabled={!canSubmit}>{operation === "creating" ? <BusyMark size={17}/> : !phone && <Plus size={17}/>} {operation === "creating" ? t("正在创建…") : pendingRoom || (!isolated && error) ? t("重试创建") : request.kind === "group" ? t("创建群组") : request.kind === "topic" ? t("创建话题") : t("创建对话")}</button>
     {pendingRoom && <div className="quick-actions topic-retry-abandon">
       <p className="creation-help" id={abandonHintId}>{t("主机可能已创建此话题。放弃仅清除本设备的重试记录。")}</p>
       <button type="button" disabled={busy} aria-describedby={abandonHintId} onClick={() => void abandonRoom()}>{t("放弃本地重试")}</button>

@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
-import { LoaderCircle, ShieldCheck } from "lucide-react";
+import { ShieldCheck } from "lucide-react";
+import { BusyMark } from "./BusyMark.js";
 import { completeLocalReset, type ResetStep } from "./local-reset.js";
 import { cache } from "./storage.js";
 import { clearShareInbox } from "./share-inbox.js";
@@ -33,6 +34,6 @@ export function LocalReset({ complete }: { complete: () => void }) {
   }, [attempt, complete]);
   const steps = { shared: t("共享文件"), push: t("推送注册"), browser: t("网页登录数据"), key: t("设备密钥"), cache: t("本地缓存") };
   return <main className="pairing-page"><div className="pairing-card" aria-busy={!error}><ShieldCheck size={32}/><h1>{t("正在断开此设备")}</h1><p>{t("清理完成后可重新配对。主机中的历史消息会保留。")}</p>
-    {error ? <><p role="alert" className="error-text">{t("未能清理{0}。旧连接已停止，请重试；重新打开应用也会继续清理。", steps[step])}</p><button className="primary full" onClick={() => setAttempt((value) => value + 1)}>{t("重试清理")}</button></> : <><p role="status"><LoaderCircle className="spin" size={18}/>{t("正在清理{0}…", steps[step])}</p>{step === "key" && <p>{t("系统可能正在等待钥匙串或安全存储确认。请查看系统提示，确认删除此设备的密钥；若取消，可返回这里重试。旧连接已停止，清理完成后才会开放重新配对。")}</p>}</>}
+    {error ? <><p role="alert" className="error-text">{t("未能清理{0}。旧连接已停止，请重试；重新打开应用也会继续清理。", steps[step])}</p><button className="primary full" onClick={() => setAttempt((value) => value + 1)}>{t("重试清理")}</button></> : <><p role="status"><BusyMark size={18}/>{t("正在清理{0}…", steps[step])}</p>{step === "key" && <p>{t("系统可能正在等待钥匙串或安全存储确认。请查看系统提示，确认删除此设备的密钥；若取消，可返回这里重试。旧连接已停止，清理完成后才会开放重新配对。")}</p>}</>}
   </div></main>;
 }
