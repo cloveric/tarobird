@@ -9756,5 +9756,12 @@
   "请求使用 {0}": "Asks to use {0}",
   "已用完，{0} 重置": "Used up, resets {0}",
   "约 {0} 用完": "Runs out about {0}",
-  "够用到 {0}": "Lasts to {0}"
+  "够用到 {0}": "Lasts to {0}",
+  "单核 CPU": "Per-core CPU",
+  "TaroBird CPU 占比": "TaroBird CPU share",
+  "主机未提供逻辑核数，CPU 按单核计（100% = 1 核）": "Logical core count unavailable. CPU usage is relative to one core (100% = 1 core).",
+  "TaroBird 按单核计占用 CPU {0}，主机未提供逻辑核数": "TaroBird uses {0} CPU on a single-core scale (logical core count unavailable)",
+  "单核合计 {0} · 明细按单核计（100% = 1 核，共 {1} 个逻辑核）": "{0} on a single-core scale · Breakdown uses 100% per core on this {1}-core Host",
+  "TaroBird 占整机 CPU {0}（单核合计 {1}，共 {2} 个逻辑核）": "TaroBird uses {0} of total CPU capacity ({1} on a single-core scale ÷ logical core count of {2})",
+  "资源管理 · {0}，内存 {1}": "Resource Manager · {0}, memory {1}"
 }

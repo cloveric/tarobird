@@ -46,6 +46,12 @@ let hidden = false;
 Object.defineProperty(document, "hidden", { configurable: true, get: () => hidden });
 
 const fixture = {
+  readings: {} as Partial<Record<Host, { cpu: number; cores?: number; method?: HostResourcesSnapshot["sampleMethod"] }>>,
+  setOnline(host: Host, online: boolean) {
+    const connection = hosts[host];
+    connection.state = { ...connection.state, status: online ? "online" : "offline" };
+    listeners[host].forEach(notify => notify());
+  },
   requests: () => requests.map(({ host, route, init }) => ({
     host, route, aborted: init?.signal?.aborted,
     ...(init?.method ? { method: init.method, body: JSON.parse(String(init.body)) } : {}),
@@ -95,7 +101,13 @@ function fixtureConnection(host: Host): HubConnection {
       // Deliberately let the old Host resolve after abort to exercise the UI's ownership check.
       requests.push({ host, route, init, resolve, reject });
     }),
-    hostResources: async () => ({ ...resources, sampledAt: Date.now() }),
+    hostResources: async () => {
+      const { cpu, cores, method } = fixture.readings[host] ?? { cpu: 7.5 };
+      return {
+        ...resources, sampledAt: Date.now(), cpuCores: cores, sampleMethod: method,
+        summary: { ...resources.summary, totalCpuPercent: cpu, hostCpuPercent: cpu },
+      };
+    },
   } as unknown as HubConnection;
 }
 

@@ -383,8 +383,9 @@ async function sampleOsProcesses(
   if (platform === "win32") {
     const script = buildWindowsProcessSampleScript();
     try {
-      const { stdout } = await execFileAsync("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", script], { timeout: 4000, maxBuffer: 8 * 1024 * 1024, windowsHide: true });
-      const rows = parseWindowsProcessJson(stdout);
+      // The sampler itself is a Hub child. Never filter legitimate tools by name.
+      const sampler = execFileAsync("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", script], { timeout: 4000, maxBuffer: 8 * 1024 * 1024, windowsHide: true });
+      const rows = parseWindowsProcessJson((await sampler).stdout).filter(row => row.pid !== sampler.child.pid);
       if (rows.length) return { samples: rows, method: "win_perf_counter" };
     } catch { /* Fall back to self memory sample below. */ }
     return {
@@ -428,12 +429,12 @@ async function sampleOsProcesses(
     } catch { /* Fall back to POSIX ps below. */ }
   }
   try {
-    const { stdout } = await execFileAsync("ps", ["-eo", "pid=,ppid=,%cpu=,rss=,comm="], {
+    const sampler = execFileAsync("ps", ["-eo", "pid=,ppid=,%cpu=,rss=,comm="], {
       timeout: 4000,
       maxBuffer: 8 * 1024 * 1024,
       env: { ...process.env, LC_ALL: "C" },
     });
-    const rows = parsePosixPsOutput(stdout);
+    const rows = parsePosixPsOutput((await sampler).stdout).filter(row => row.pid !== sampler.child.pid);
     if (rows.length) {
       return {
         samples: rows,
@@ -525,6 +526,7 @@ export class HubHostResources {
       && ttlMs > 0
       && this.sampleCache
       && this.sampleCache.generation === this.sampleGeneration
+      && now >= this.sampleCache.sampledAt
       && now - this.sampleCache.sampledAt < ttlMs
     ) {
       return { ...this.sampleCache, fromCache: true };
@@ -988,6 +990,7 @@ export class HubHostResources {
     const cpuCores = Math.max(1, Math.min(1024, os.cpus().length || 1));
 
     const bucket = this.historyBucket(userId);
+    if (now < bucket.lastSampleAt) bucket.points.length = 0; // Host clock moved backwards.
     const isFreshSample = !sampleResult.fromCache || sampleResult.sampledAt !== bucket.lastSampledAt;
     if (allowForce || !bucket.points.length || (isFreshSample && now - bucket.lastSampleAt >= MIN_HISTORY_INTERVAL_MS)) {
       bucket.lastSampleAt = now;
