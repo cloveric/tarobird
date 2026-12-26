@@ -19,7 +19,7 @@ const rowSchema = z.object({
   text: z.string().max(600), detail: z.string().max(4000).optional(), requestId: z.string().min(1).max(256).optional(),
   allow: z.boolean().optional(), deny: z.boolean().optional(), reply: z.boolean().optional(),
 }).strict();
-const quotaSchema = z.object({ name: z.string().max(80), label: z.string().max(80), left: z.number().min(0).max(100),
+const quotaSchema = z.object({ name: z.string().max(80), left: z.number().min(0).max(100),
   resetsAt: z.number().finite(), emptyAt: z.number().finite().nullable(), note: z.string().max(160) }).strict();
 const eye = z.object({ x: z.number(), y: z.number(), w: z.number(), h: z.number() }).strict();
 const picture = z.string().max(600_000).regex(/^data:image\/(?:png|webp|jpeg);base64,[A-Za-z0-9+/=]+$/);
@@ -106,6 +106,7 @@ export class DesktopIsland {
     for (const name of ['display-metrics-changed', 'display-added', 'display-removed']) on(screen, name, () => this.#place());
     on(powerMonitor, 'lock-screen', () => this.#lock(true));
     on(powerMonitor, 'unlock-screen', () => this.#lock(false));
+    on(powerMonitor, 'resume', () => this.#send({ type: 'clock' }));
   }
   state() { return { supported: this.supported, enabled: this.enabled }; }
   /** One switch, shown with the same words in the tray, Dock and island menus. */

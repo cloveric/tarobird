@@ -137,9 +137,15 @@ it("forecasts from the pace since the last reset and stays quiet about old or th
   // 79% used in 3.5 of 7 days: 21% lasts 3.5 × 21/79 days, well before the reset.
   expect(one(view(21, 3.5 * day))!.emptyAt! - NOW).toBeCloseTo(3.5 * day * 21 / 79, -3);
   expect(one(view(21, 3.5 * day))!.note).toContain("用完");
-  expect(one(view(80, 3.5 * day))!.note).toContain("够用到");
-  expect(one(view(97, 6.9 * day))).toMatchObject({ emptyAt: null });
-  expect(one(view(0, day))!.note).toContain("已用完");
+  expect(one(view(80, 3.5 * day))!.note).toBe("预计够用");
+  expect(one(view(97, 6.9 * day))).toMatchObject({ emptyAt: null, note: "" });
+  expect(one(view(0, day))!.note).toBe("已用完");
+  const weekly = view(80, 2 * day), hourly = view(3, HOUR, {}, 5 * HOUR);
+  expect(one(weekly)?.resetsAt).toBe(NOW + 2 * day);
+  expect(one({ ...weekly, windows: [...weekly.windows, ...hourly.windows] })).toMatchObject({ left: 3, resetsAt: NOW + HOUR });
+  expect(one({ ...weekly, windows: [{ ...weekly.windows[0]!, resetsAt: undefined }] })).toBeUndefined();
+  expect(one(view(3, 0))).toBeUndefined();
+  expect(one(view(3, -HOUR))).toBeUndefined();
   expect(one(view(21, 3.5 * day, { ageMs: 7 * HOUR }))).toBeUndefined();
   expect(one(view(21, HOUR, { ageMs: HOUR }, 5 * HOUR))).toBeUndefined();
   // Two Bots on one account show one line; the engine that runs out first leads.

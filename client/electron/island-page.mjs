@@ -24,6 +24,7 @@ function data(message) {
   for (const key of known.keys()) if (!present.has(key)) { known.delete(key); freshUntil.delete(key); }
   view.setStill(!motion || reduced.matches);
   view.setData({ ...message, rows: applySettled(rows, settled, now) });
+  scheduleClock();
   view.hit.setAttribute('aria-label', view.labels.expand ?? '');
   if (message.hello) { hello = true; clearTimeout(helloTimer); helloTimer = setTimeout(() => { hello = false; settle(); }, HELLO_MS); }
   update(); wake();
@@ -130,14 +131,26 @@ function frame(now) {
 }
 function wake() { if (running || paused) return; running = true; last = 0; requestAnimationFrame(frame); }
 addEventListener('resize', () => { view.resize(innerWidth, innerHeight, scale()); wake(); });
-// The minutes in the open list keep counting.
-setInterval(() => { if (view.view === 'list' && !paused) view.refresh(); }, 20_000);
+// Keep the local clock, but wake earlier at a reset. A sleeping computer may
+// skip several deadlines. Expired rows disappear until a new reading arrives.
+let clockTimer;
+function scheduleClock() {
+  clearTimeout(clockTimer);
+  if (paused) return;
+  const now = Date.now(), deadlines = view.quotas.map(q => q.resetsAt - now).filter(ms => ms > 0);
+  clockTimer = setTimeout(refreshClock, Math.min(20_000, ...deadlines));
+}
+function refreshClock() {
+  if (view.view === 'list' && !paused) { view.refresh(); wake(); }
+  scheduleClock();
+}
 
 bridge.receive(message => {
   if (message.type === 'state') data(message);
   else if (message.type === 'avatar') { const { type: _type, ...avatar } = message; view.setAvatar(avatar); wake(); }
   else if (message.type === 'place') { view.setNotch(message.notch); wake(); }
   else if (message.type === 'result') pending.get(message.id)?.(message.ok);
-  else if (message.type === 'pause') { paused = message.on; last = 0; wake(); }
+  else if (message.type === 'clock') refreshClock();
+  else if (message.type === 'pause') { paused = message.on; last = 0; refreshClock(); wake(); }
 });
 bridge.send({ type: 'ready' });

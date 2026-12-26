@@ -69,6 +69,18 @@ export function listLayout(rows, quotaCount, more = 0) {
 }
 
 export const fill = (template, ...values) => String(template ?? '').replace(/\{(\d)\}/g, (_match, index) => String(values[index] ?? ''));
+/** Use the selected window's deadline, never its full period or depletion estimate. */
+export function quotaCountdown(resetsAt, now, labels) {
+  const ms = resetsAt - now;
+  if (!Number.isFinite(ms) || ms <= 0) return '';
+  const hours = Math.floor(ms / 3_600_000);
+  if (hours >= 24) {
+    const days = Math.floor(hours / 24);
+    return days === 1 ? labels.resetDay : fill(labels.resetDays, days);
+  }
+  if (hours) return fill(labels.resetHours, hours);
+  return fill(labels.resetMinutes, Math.ceil(ms / 60_000));
+}
 export function elapsed(since, now, labels) {
   const minutes = Math.floor((now - since) / 60_000);
   if (minutes < 1) return labels.justNow ?? '';

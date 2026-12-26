@@ -1,6 +1,6 @@
 // Draws the black tab. Springs move one shape and the Bots; a shader paints the
 // black body and its light. Every text goes in as a text node.
-import { cardFor, elapsed, fill, listLayout, needsYou, orderRows, pillSummary, rowKey } from './island-model.mjs';
+import { cardFor, elapsed, fill, listLayout, needsYou, orderRows, pillSummary, quotaCountdown, rowKey } from './island-model.mjs';
 
 const SVG = 'http://www.w3.org/2000/svg';
 const clamp = (x, a = 0, b = 1) => Math.max(a, Math.min(b, x));
@@ -226,27 +226,40 @@ export class IslandView {
         el('div', { class: 'foot', 'data-l': true }, button('open', 'txtb', t.open), spacer, button('read', 'txtb', t.read))) };
     }
     // everybody, then what is left of each quota until it resets
-    const { groups, more } = listLayout(this.rows, this.quotas.length, this.more), lines = new Map();
+    const now = Date.now(), quotas = this.quotas.filter(q => q.resetsAt > now);
+    const { groups, more } = listLayout(this.rows, quotas.length, this.more), lines = new Map();
+    const summary = (q, time) => [quotaCountdown(q.resetsAt, time, t), fill(t.left, Math.round(q.left))].filter(Boolean).join(' · ');
+    const summaries = quotas.map(q => el('span', {}, summary(q, now)));
     const side = item => item.state === 'working' ? elapsed(item.since, Date.now(), t) : this.#status(item);
     const sub = item => (item.state === 'approval' ? item.detail?.split('\n', 1)[0] : undefined) || item.text;
+    // Keep the width stable across ticks, including weekday forecasts. The
+    // list and quota insets together take 14 px on each side of the track.
+    const listWidth = document.documentElement.lang.startsWith('ja') ? 368 : 336;
     const node = el('div', { class: 'v v-list' }, groups.map(group => [group.name && el('div', { class: 'host', 'data-l': true }, group.name), group.rows.map(item => {
       const key = rowKey(item), text = el('span', {}, sub(item)), status = el('span', { class: 'st' }, side(item)); lines.set(key, { text, status });
       return el('button', { type: 'button', class: 'item', 'data-l': true, 'data-act': 'pick', 'data-key': key, 'data-state': tone(item) }, slot(key), el('span', { class: 'mid' }, el('b', {}, item.title), text), status);
-    })]), more > 0 && el('div', { class: 'more', 'data-l': true }, fill(t.more, more)), this.quotas.length > 0 && el('div', { class: 'quota', 'data-l': true }, this.#tracks(268)));
-    const shapeOf = rows => orderRows(rows).map(item => `${rowKey(item)}|${item.state}|${item.title}`).join('\n'), before = shapeOf(this.rows), quota = JSON.stringify(this.quotas), extra = this.more;
+    })]), more > 0 && el('div', { class: 'more', 'data-l': true }, fill(t.more, more)), quotas.length > 0 && el('div', { class: 'quota', 'data-l': true }, this.#tracks(listWidth - 28, quotas, summaries, now)));
+    if (quotas.length) node.style.width = listWidth + 'px';
+    const shapeOf = rows => orderRows(rows).map(item => `${rowKey(item)}|${item.state}|${item.title}`).join('\n'), before = shapeOf(this.rows), quota = JSON.stringify([this.quotas, t]), extra = this.more;
     return { node, patchAll: () => {
-      if (shapeOf(this.rows) !== before || JSON.stringify(this.quotas) !== quota || this.more !== extra) return false;
+      const time = Date.now();
+      if (shapeOf(this.rows) !== before || JSON.stringify([this.quotas, this.labels]) !== quota || this.more !== extra || quotas.some(q => q.resetsAt <= time)) return false;
+      // A tick should not replay the entry animation or disturb the hovered row.
+      summaries.forEach((part, i) => {
+        const next = summary(quotas[i], time);
+        if (part.textContent !== next) part.textContent = next;
+      });
       for (const item of this.rows) { const at = lines.get(rowKey(item)); if (!at) continue; for (const [part, next] of [[at.text, sub(item)], [at.status, side(item)]]) if (part.textContent !== next) part.textContent = next; }
       return true;
     } };
   }
   /** One time axis for every quota: the solid line is how long it lasts at the
    * present pace, the ring is the reset, dots are the time you would go without. */
-  #tracks(width) {
-    const now = Date.now(), span = Math.max(1, ...this.quotas.map(quota => quota.resetsAt - now)), at = time => clamp((time - now) / span) * width;
-    return this.quotas.map((quota, i) => {
+  #tracks(width, quotas, summaries, now) {
+    const span = Math.max(1, ...quotas.map(quota => quota.resetsAt - now)), at = time => clamp((time - now) / span) * width;
+    return quotas.map((quota, i) => {
       const end = Math.max(16, at(quota.resetsAt)), low = quota.emptyAt !== null && quota.emptyAt < quota.resetsAt, run = clamp(low ? at(quota.emptyAt) : end, 6, end), stroke = { 'stroke-linecap': 'round' };
-      return el('div', { class: 'qq' }, el('div', { class: 'q' }, el('b', {}, quota.name), el('span', {}, [quota.label, fill(this.labels.left, Math.round(quota.left))].filter(Boolean).join(' · ')), el('em', { class: low ? 'warn' : '' }, quota.note)),
+      return el('div', { class: 'qq' }, el('div', { class: 'q' }, el('b', { title: quota.name }, quota.name), summaries[i], quota.note && el('em', { class: low ? 'warn' : '', title: quota.note }, quota.note)),
         svg(`0 0 ${width} 14`, 'trk', [
           low ? ['path', { ...stroke, class: 'gap', d: `M${Math.min(run + 8, end - 7)} 7H${end - 7}`, 'stroke-width': 3, 'stroke-dasharray': '0 7' }] : ['path', { ...stroke, class: 'rest', d: `M2 7H${end - 3}`, 'stroke-width': 4 }],
           ['path', { ...stroke, class: 'run', d: `M2 7H${Math.max(3, run - 2)}`, 'stroke-width': 4, 'data-length': Math.max(1, run - 4), 'data-i': i }],

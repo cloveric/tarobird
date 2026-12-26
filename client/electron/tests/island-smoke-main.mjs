@@ -30,14 +30,15 @@ const hostA = `hub_${'a'.repeat(64)}`, hostB = `hub_${'b'.repeat(64)}`, registra
 const dot = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8Dwn4EIwDiqkL4KAZ4SC/2VmZqKAAAAAElFTkSuQmCC';
 const faces = pictures ? JSON.parse(readFileSync(pictures, 'utf8')) : {};
 const labels = { approval: '等你批准', question: '等你回答', failed: '出错了', done: '做完了', working: '工作中', allow: '允许一次', allowed: '已允许', deny: '拒绝', open: '打开对话', answer: '去回答', read: '标为已读',
-  replyPlaceholder: '回一句…', reply: '回复', send: '发送', all: '查看全部', expand: '展开小岛', hello: '小岛已打开', justNow: '刚开始', minutes: '{0} 分钟', hours: '{0} 小时 {1} 分', more: '还有 {0} 个对话，在 TaroBird 里查看', left: '剩 {0}%', readFirst: '内容较长，请打开对话看完再决定。', actionFailed: '没有成功，请打开对话处理。' };
+  replyPlaceholder: '回一句…', reply: '回复', send: '发送', all: '查看全部', expand: '展开小岛', hello: '小岛已打开', justNow: '刚开始', minutes: '{0} 分钟', hours: '{0} 小时 {1} 分', more: '还有 {0} 个对话，在 TaroBird 里查看', left: '剩 {0}%',
+  resetDay: '1 天后重置', resetDays: '{0} 天后重置', resetHours: '{0} 小时后重置', resetMinutes: '{0} 分钟后重置', readFirst: '内容较长，请打开对话看完再决定。', actionFailed: '没有成功，请打开对话处理。' };
 const row = (id, hostId, avatar, title, botName, state, extra = {}) => ({ hostId, registrationId, conversationId: id, title, botName, hostName: hostId === hostA ? 'macmini' : 'MacBook Air', state, since: Date.now() - 6 * 60_000, avatar, text: '', ...extra });
 const work = { fox: row('fox', hostA, 'pastel-fox', '发布说明', 'Codex', 'working', { text: '正在整理更新说明' }), phoenix: row('phoenix', hostA, 'pastel-phoenix', '官网改版', 'Claude Code', 'working', { text: '正在改首页的三张图', since: Date.now() - 12 * 60_000 }),
   bunny: row('bunny', hostA, 'cream-bunny', '调研笔记', 'Kimi', 'working', { text: '正在读第三家的价格页', since: Date.now() - 4 * 60_000 }), whale: row('whale', hostB, 'mini-whale', '发布检查', 'DeepSeek Harness', 'working', { text: '正在检查安装包', since: Date.now() - 2 * 60_000 }) };
 const ask = (extra = {}) => ({ ...work.fox, state: 'approval', since: Date.now() - 20_000, text: '更新说明写好了，要推送到 main 吗？', detail: 'git push origin main', requestId: 'request-1', allow: true, deny: true, ...extra });
 const done = { ...work.bunny, state: 'done', since: Date.now(), text: '三家的价格整理好了，企业版差得最多。', reply: true };
 const hours = value => Date.now() + value * 3_600_000;
-const quotas = [{ name: 'Claude Code', label: '7 天', left: 21, resetsAt: hours(90), emptyAt: hours(42), note: '约 周六 15:00 用完' }, { name: 'Codex', label: '7 天', left: 51, resetsAt: hours(65), emptyAt: hours(127), note: '够用到 周日 14:00' }];
+const quotas = [{ name: 'Claude Code', left: 21, resetsAt: hours(90), emptyAt: hours(42), note: '约 周六 15:00 用完' }, { name: 'Codex', left: 51, resetsAt: hours(65), emptyAt: hours(127), note: '预计够用' }];
 
 async function run() {
   const events = [], menus = [], calls = [];
@@ -117,7 +118,9 @@ async function run() {
   const everyone = Object.values(work); await update(everyone, { quotas }); await film('enter', 900); await visibleView('pill');
   check('visible_with_work', window().isVisible()); check('pill', (await views()) === 'pill' && /工作中\s*4/.test(await text())); await capture('pill');
   check('no_focus_taken', owner.isFocused() === before && !window().isFocused()); notes.dock = app.dock?.isVisible?.();
-  await hover(true); await film('list', 900); await visibleView('list'); check('hover_opens_list', (await views()) === 'list' && (await text()).includes('MacBook Air') && (await text()).includes('12 分钟')); notes.list = await size(); check('list_stays_small', within(notes.list, 296, 300 + (notch ? 45 : 0))); await capture('list');
+  await hover(true); await film('list', 900); await visibleView('list'); check('hover_opens_list', (await views()) === 'list' && (await text()).includes('MacBook Air') && (await text()).includes('12 分钟')); notes.list = await size(); check('list_stays_small', within(notes.list, 336, 300 + (notch ? 45 : 0))); await capture('list');
+  check('quota_labels_fit', await page(`[...document.querySelectorAll('.v-list:not([inert]) .q')].every(row => row.clientWidth >= row.scrollWidth && [...row.children].every(part => part.clientWidth >= part.scrollWidth))`));
+  check('quota_countdown', (await text()).includes('2 天后重置 · 剩 51%') && (await text()).includes('约 周六 15:00 用完'));
   await hover(false); await visibleView('pill'); check('leave_folds', (await views()) === 'pill');
   await update([ask(), work.phoenix, work.bunny, work.whale], { quotas }); await film('peek', 700); await visibleView('peek'); check('request_stands_out', (await views()) === 'peek' && (await text()).includes('等你批准')); await capture('peek');
   await hover(true); await film('ask', 800); await visibleView('ask'); check('ask_card', (await views()) === 'ask' && (await text()).includes('git push origin main')); notes.ask = await size(); check('card_stays_small', within(notes.ask, notch?.top ? 308 : 304, 132 + (notch ? 45 : 0))); await capture('ask');
