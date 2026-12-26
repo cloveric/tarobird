@@ -56,6 +56,19 @@ ssh -N -L 127.0.0.1:PORT:127.0.0.1:PORT user@nas.example
 
 保持 SSH 连接，原样打开邀请链接，点击「配对此设备」，再在服务器上用上面的批准命令确认。邀请仅供本人使用，不要公开链接、二维码或配对码。其他访问方式见[网页版指南](client/web-client.zh-CN.md)。请勿将本地 HTTP 端口开放到公网。
 
+## 验证模型回复和数据保留
+
+容器健康检查只检查主机。要确认引擎也能工作，请在已配对的浏览器或手机里新建 Bot，选择账号可用的模型。新建对话，让它做一道简单的加法题，检查 Bot 的回复中是否有正确答案。如果服务商提示模型不可用，请检查登录状态，换一个可用模型再试。
+
+例如，可以在运行中的容器里安装 OpenCode，列出内置服务商提供的模型。模型是否可用、是否收费由服务商决定。
+
+```sh
+docker compose exec tarobird npm install -g opencode-ai
+docker compose exec tarobird opencode models opencode
+```
+
+在测试环境中，等所有任务结束，在原目录沿用相同的 Compose 项目名，执行 `docker compose up -d --force-recreate --wait`。用之前配对的浏览器重新打开主机地址，无需重新生成邀请。确认原来的 Bot 和回复还在。更换 Compose 项目名会创建独立的数据卷。
+
 ## 更新、备份与排错
 
 - 默认项目名为 `tarobird`，数据卷为 `tarobird_home`。整个 `/home/node` 会保留，包括主机身份、配对、会话、Bot 工作区和引擎登录信息。使用同一项目名和本地数据卷，避免同时启动第二份主机。容器以 UID 1000 运行。

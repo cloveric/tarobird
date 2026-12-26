@@ -55,6 +55,19 @@ ssh -N -L 127.0.0.1:PORT:127.0.0.1:PORT user@nas.example
 
 Keep the tunnel open, follow the original link, choose **Pair this device** and approve the code on the server as above. Keep invitations, QR codes and approval codes private. Do not expose the local HTTP port to the internet. See the [web client guide](client/web-client.md) for trusted HTTPS access.
 
+## Verify a real reply and saved data
+
+The health check tests the Host. To check an engine as well, use a paired browser or phone to create a Bot with a model available to your account. Start a conversation and ask it to calculate a small sum. Check for the answer in the Bot's reply. If a provider reports that the model is unavailable, check the engine's login and try another available model.
+
+For example, you can install OpenCode in the running container and list the models offered by its built-in provider. Availability and any charges depend on the provider.
+
+```sh
+docker compose exec tarobird npm install -g opencode-ai
+docker compose exec tarobird opencode models opencode
+```
+
+On a test deployment, wait for all tasks to finish, then run `docker compose up -d --force-recreate --wait` from the same checkout with the same Compose project name. Reopen the original link to the Host in the paired browser profile, without generating another invitation. Verify that the Bot and the answer are still there. A new project name creates a separate volume.
+
 ## Upgrade and recover
 
 The default Compose project `tarobird` uses a named volume `tarobird_home` for all of `/home/node`, including the Host identity, paired devices, chats, Bot workspaces and engine credentials. The service runs as UID 1000. Keep the same project name and local volume and run only one container per home.
