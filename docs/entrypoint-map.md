@@ -211,7 +211,8 @@ See the renderer and Electron `windows-tray-activity` tests.
 
 The desktop island shows working Bots, open requests and finished replies.
 On Windows it defaults to on when the preference file is absent and sits at the
-top of the primary work area, clear of the taskbar. On macOS it defaults to off.
+top of the primary work area, clear of the taskbar. On macOS it also defaults
+to on only when the preference file is absent. An explicit off choice persists.
 `client/electron/island.mjs` owns `desktop-island.json` in the desktop profile.
 Unreadable or damaged settings keep the island off. Change the switch in
 Settings → Desktop or right-click the island, the Windows tray icon, or the

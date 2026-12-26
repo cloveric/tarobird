@@ -91,10 +91,10 @@ export class DesktopIsland {
     if (this.supported && this.file) {
       try {
         const saved = JSON.parse(readFileSync(this.file, 'utf8'));
-        this.enabled = saved?.enabled === true && (platform === 'darwin' || saved.version === 1);
+        this.enabled = saved?.enabled === true && saved.version === 1;
       } catch (error) {
-        // Only a missing preference opts Windows in. Never expose rows on a read or parse error.
-        this.enabled = platform === 'win32' && error.code === 'ENOENT';
+        // Only a missing preference defaults to on. Never expose rows on a read or parse error.
+        this.enabled = error.code === 'ENOENT';
       }
     }
   }
