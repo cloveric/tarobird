@@ -3312,11 +3312,13 @@ and the existing network/run/delete suites listed in that audit.
   created direct conversation and a local draft. No automatic send or installation.
   Retries retain one action ID; old dialog completions cannot navigate a new dialog
   or host. Browser regressions: `capability-help`, `capability-help-lifecycle`.
-- `client/src/IntegrationRecommendations.tsx`, `client/src/NewBot.tsx`
-  Optional Qwen3-ASR 0.6B and Tavily + Brave guidance after the first native-local
-  Bot creation; later access through Skills & MCP. Native host identity, rather
-  than route shape, determines locality. Reuses the editable capability draft
-  handoff without automatic installation, downloads or credential submission.
+- `client/src/FirstChatSetup.tsx`, `client/src/QingYuDownload.tsx`,
+  `client/src/IntegrationRecommendations.tsx`, `client/src/NewBot.tsx`
+  First local Bot setup offers a QingYu download for Mac and Windows and
+  optional search configuration. The created-Bot fallback uses the same link
+  and excludes the local ASR installer and its draft. Skills & MCP keeps manual
+  configuration. Native host identity determines locality. The editable search
+  draft requires confirmation before sending.
   The persisted handoff also refreshes an already-selected first conversation
   and invalidates earlier empty composer reads; regression: delayed first-setup
   draft in `integration-recommendations`.

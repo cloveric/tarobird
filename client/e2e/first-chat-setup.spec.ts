@@ -163,7 +163,8 @@ test("the first chat offers voice and search once, through their existing entrie
     });
     const voice = cards(page).locator("article").filter({ has: page.locator("h4[id$='-voice']") });
     await expect(voice).toContainText("推荐清语 · Apple 芯片 Mac");
-    await expect(voice).toContainText("模型需另行配置；已有本机千问可直接共用");
+    await expect(voice).toContainText("启用兼容的本机识别服务");
+    await expect(voice).not.toContainText(/千问|Qwen/);
     await voice.getByRole("button", { name: "下载清语", exact: true }).click();
     await expect.poll(() => page.evaluate(() => (window as any).openedLinks)).toEqual(["https://github.com/cloveric/tarovoice/releases/latest"]);
     await page.evaluate(() => (window as any).restoreInvoke());
@@ -172,11 +173,7 @@ test("the first chat offers voice and search once, through their existing entrie
     expect(asrReads).toEqual([]);
     expect(await local.store.conversations("owner")).toHaveLength(1);
 
-    await voice.getByRole("button", { name: "打开语音设置", exact: true }).click();
-    await expect(page.locator('[data-section="voice"]')).toHaveAttribute("aria-current", "page");
-    await expect(page.locator(".local-asr-setup")).toBeVisible();
-    await page.getByRole("button", { name: "关闭设置", exact: true }).click();
-
+    await expect(voice.getByRole("button")).toHaveCount(1);
     await cards(page).getByRole("button", { name: "更多能力（通义听悟 · Skills 与 MCP）", exact: true }).click();
     await expect(page.locator(".capabilities-panel")).toBeVisible();
     await page.keyboard.press("Escape");
@@ -215,27 +212,25 @@ test("the voice card follows the local host's system and never reads its speech 
     // Located by structure: the region's name changes with the language below.
     const section = page.locator(".first-chat-setup"), voice = section.locator("article").filter({ has: page.locator("h4[id$='-voice']") });
     const download = voice.getByRole("button", { name: "下载清语", exact: true });
-    // QingYu has no Linux build: the earlier card stays, with no download.
-    await expect(voice).toContainText("千问 Qwen3-ASR 0.6B");
-    await expect(voice.getByRole("button", { name: "前往部署", exact: true })).toBeVisible();
-    await expect(download).toHaveCount(0);
-    await expect(voice).not.toContainText("清语");
+    await expect(section.locator("article")).toHaveCount(2);
+    await expect(voice).toHaveCount(0);
+    await expect(section).not.toContainText(/千问|Qwen|清语|前往部署/);
+    await expect(section.locator(".first-chat-trio")).toHaveCount(0);
 
     await setHostSystem(page, "darwin");
     await expect(voice).toContainText("推荐清语 · Apple 芯片 Mac");
     await expect(download).toBeVisible();
-    await expect(voice.getByRole("button", { name: "打开语音设置", exact: true })).toBeVisible();
-
-    // Windows has no one-click installer: its earlier entry stays the Bot draft.
+    await expect(voice.getByRole("button")).toHaveCount(1);
     await setHostSystem(page, "win32");
     await expect(voice).toContainText("推荐清语 · Windows x64");
     await expect(download).toBeVisible();
-    await expect(voice.getByRole("button", { name: "打开语音设置", exact: true })).toHaveCount(0);
     for (const locale of ["ja", "en", "zh"]) {
       await page.evaluate(async value => { const modulePath = "/src/i18n.ts"; (await import(modulePath)).setLocale(value); }, locale);
       for (const width of [1240, 640]) {
         await page.setViewportSize({ width, height: 816 });
-        await expect(voice.getByRole("button")).toHaveCount(2);
+        await expect(voice.getByRole("button")).toHaveCount(1);
+        await expect(voice).not.toContainText(/千问|Qwen|前往部署|协助配置/);
+        await voice.scrollIntoViewIfNeeded();
         expect(await section.evaluate(node => node.scrollWidth <= node.clientWidth), `${locale}/${width}`).toBe(true);
         expect(await voice.evaluate(node => [...node.querySelectorAll("button")].every(button => {
           const box = button.getBoundingClientRect(), card = node.getBoundingClientRect();
@@ -244,15 +239,25 @@ test("the voice card follows the local host's system and never reads its speech 
         await page.screenshot({ path: info.outputPath(`first-chat-windows-${locale}-${width}.png`), animations: "disabled" });
       }
     }
-    await voice.getByRole("button", { name: "让 Bot 协助配置", exact: true }).click();
-    const preview = page.getByRole("textbox", { name: "配置消息", exact: true });
-    await expect(preview).toHaveValue(/Qwen3-ASR-0\.6B/);
-    // The draft asks for the host's existing speech services before any install.
-    await expect(preview).toHaveValue(/是否已有清语或其他可用的本机语音服务/);
-    await expect(preview).toHaveValue(/tarobot integrations asr status --json/);
-    await expect(preview).not.toHaveValue(/8412|18413/);
-    await expect(preview).not.toHaveValue(/Tavily/);
-    await page.getByRole("button", { name: "关闭配置消息", exact: true }).click();
+    // An unavailable browser must not silently start Bot configuration.
+    await page.evaluate(() => {
+      const ipc = (window as any).__TAURI_INTERNALS__, invoke = ipc.invoke;
+      const urls: string[] = [];
+      ipc.invoke = (command: string, args: any, options: unknown) => {
+        if (command !== "plugin:opener|open_url") return invoke(command, args, options);
+        urls.push(args.url);
+        if (urls.length === 1) return Promise.reject(new Error("browser_unavailable"));
+        return Promise.resolve(null);
+      };
+      Object.assign(window, { openedLinks: urls });
+    });
+    await download.click();
+    await expect(voice.getByRole("alert")).toContainText("请重试");
+    await download.click();
+    await expect(voice.getByRole("alert")).toHaveCount(0);
+    const url = "https://github.com/cloveric/tarovoice/releases/latest";
+    await expect.poll(() => page.evaluate(() => (window as any).openedLinks)).toEqual([url, url]);
+    await expect(page.getByRole("dialog")).toHaveCount(0);
     expect(await local.store.conversations("owner")).toHaveLength(1);
     expect(asrReads).toEqual([]);
   }, "linux");

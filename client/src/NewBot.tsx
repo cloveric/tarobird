@@ -370,7 +370,7 @@ export function NewBot({ hostName, localHost = false, soleHost = false, desktopP
       <button type="button" disabled={busy || chatBusy || !canBrowseWorkspaces} onClick={() => { void retryWorkspaceSave(); }}>{t("重试收藏工作区")}</button>
     </div>}
     {chatError && <p className="error-text" role="alert">{chatError}</p>}
-    {recommend && <IntegrationRecommendations connection={connection} disabled={chatBusy || state.status !== "online"} prepare={features => setup!(bot, features)}/>}<button className={recommend ? "full" : "primary full"} disabled={busy || chatBusy} onClick={() => void chat(bot, firstRun)}>{chatError ? t("重试打开对话") : recommend ? t("跳过，开始对话") : t("开始对话")}</button></div> : <form className="new-bot-form" aria-busy={busy || undefined} onSubmit={(e) => {
+    {recommend && <IntegrationRecommendations onboarding connection={connection} disabled={chatBusy || state.status !== "online"} prepare={features => setup!(bot, features)}/>}<button className={recommend ? "full" : "primary full"} disabled={busy || chatBusy} onClick={() => void chat(bot, firstRun)}>{chatError ? t("重试打开对话") : recommend ? t("跳过，开始对话") : t("开始对话")}</button></div> : <form className="new-bot-form" aria-busy={busy || undefined} onSubmit={(e) => {
       e.preventDefault();
       void submit((e.nativeEvent as SubmitEvent).submitter?.getAttribute("value") === "chat");
     }}>
