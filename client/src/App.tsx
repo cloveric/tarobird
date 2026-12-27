@@ -169,7 +169,7 @@ import { commandDescription, t, useLocale, setLocale } from "./i18n.js";
 import { lazy, Suspense, useCallback, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type FocusEvent, type FormEvent, type SetStateAction } from "react";
 import { defaultRangeExtractor, useVirtualizer } from "@tanstack/react-virtual";
 import { createReadingScroll } from "./reading-scroll.js";
-import { clearedDirectSend, createCloseWorkspace, createControllerSubscriber, createDraftStatusReader, createElementReader, createFilePreviewOpener, createGroupRemoteSessionOpener, createMessageKey, createMessageLocator, createNativeContext, createOpenWorkbench, createPanelAvailable, createPanelScope, createPiCommandReceiver, createQuoteImage, createRailJump, createRailPositionSync, createReplyWidthMeasure, createRightModeSetter, createRowAnchor, createRowKey, createTailMeasure, createToggleSide, createToggleWorkspace, createUsageOverviewCloser, createWorkbenchEntry, createWorkbenchErrorReporter, createWorkspaceToolOpener, type CoveredMode, type RightMode } from "./workspace-callbacks.js";
+import { clearedDirectSend, createCloseWorkspace, createControllerSubscriber, createDraftStatusReader, createElementReader, createFilePreviewOpener, createGroupRemoteSessionOpener, createMessageKey, createMessageLocator, createNativeContext, createOpenWorkbench, createWorkspacePanelAvailable, createPanelScope, createPiCommandReceiver, createQuoteImage, createRailJump, createRailPositionSync, createReplyWidthMeasure, createRightModeSetter, createRowAnchor, createRowKey, createTailMeasure, createToggleSide, createToggleWorkspace, createUsageOverviewCloser, createWorkbenchEntry, createWorkbenchErrorReporter, createWorkspaceToolOpener, type CoveredMode, type RightMode } from "./workspace-callbacks.js";
 import { useStableValue } from "./stable-value.js";
 import { useConnectionSelection } from "./connection-selection.js";
 import { CalendarClock, Activity, Archive, ArrowLeft, AtSign, Folder, FolderInput, FolderOpen, ArrowUp, CornerDownLeft, Compass, Bot as BotIcon, Check, ChevronDown, ChevronLeft, ChevronRight, CircleStop, Copy, Forward, Hash, Info, MoreHorizontal, MessageSquare, MessageSquarePlus, Monitor, PanelRight, Pencil, Plug, Plus, RotateCcw, Search, Settings, ShieldCheck, Trash2, Users, Wifi, WifiOff, X, MonitorCog, Zap } from "lucide-react";
@@ -692,12 +692,9 @@ export function Workspace({ connection, forget, shell, pane }: WorkspaceProps) {
   const pluginRuntimeAvailable = isPluginSandboxSupported();
   const sidePanelPlugins = pluginRuntimeAvailable ? activePluginRegistry.enabledContributions(phone ? "phone" : "desktop", "side-panel") : [];
   const canRetainPanel = !connection.isClosed && !connection.isReadOnly;
-  const panelAvailable = useMemo(() => {
-    const available = createPanelAvailable(canRetainPanel, panelScope, conversationIdSet, pluginStore.installed);
-    return (scope: string, panel: ConversationPlugin) => available(scope, panel)
-      && (panel.community ? visible && activePluginRegistry.isCommunityActive(panel.community)
-        : !!pluginStore.installed[panel.pluginId]?.manifest.official);
-  }, [canRetainPanel, panelScope, conversationIdSet, pluginStore.installed, activePluginRegistry, visible]);
+  const panelAvailable = useMemo(() => createWorkspacePanelAvailable(
+    canRetainPanel, panelScope, conversationIdSet, pluginStore.installed, activePluginRegistry, visible,
+  ), [canRetainPanel, panelScope, conversationIdSet, pluginStore.installed, activePluginRegistry, visible]);
   useLayoutEffect(() => {
     if (visible && !pane) return () => activePluginRegistry.cancelFileReviews();
   }, [visible, !!pane, activePluginRegistry, connection]);

@@ -241,9 +241,11 @@ References: [Google installed-app OAuth](https://developers.google.com/identity/
 
 Calendar opens on the month. To add an external calendar, use
 **Calendar → Subscribe by URL** or **My calendars → Subscribe by URL**.
-New Google Calendar sign-ins and reconnections are hidden in the default build.
-Existing calendar connections remain available for management. Calendar access
-is separate from Docs in packaged builds. The Host stores no copy of the Google
+The default build hides new Google and Microsoft calendar sign-ins and Google
+reconnection. Existing accounts and events remain available. Microsoft accounts
+show Reconnect only with a working desktop client. General → Google Docs uses
+its own sign-in and never requests Calendar permission.
+The Host stores no copy of the Google
 events on disk and does not pass them to Bots or AI models. The bundled client
 uses `calendar.events.owned` and keeps its grant by Host identity and client.
 Revoking a grant can affect other connections for the same Google account and project.

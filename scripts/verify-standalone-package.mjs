@@ -14,7 +14,7 @@ import { integrationAssets } from './integration-assets.mjs';
 import { verifyHostLauncher } from './verify-host-launcher.mjs';
 import { verifyWebGuideLinks } from './verify-web-guide-links.mjs';
 const root = path.resolve(process.argv[2] || 'dist/standalone-package');
-await verifyCalendarClients(root, process.argv.includes('--official') || process.env.TAROBIRD_REQUIRE_CALENDAR_CLIENTS === '1');
+await verifyCalendarClients(root);
 await verifyHostLauncher(root);
 const local = process.argv.includes('--local');
 if (local && process.argv.includes('--official')) throw new Error('An official package must be universal');

@@ -136,29 +136,6 @@ pub(super) fn checked_config_content(permission: Permission, existing_raw: Optio
     tb_js::json::stringify(&Value::Object(base))
 }
 
-#[cfg(test)]
-mod rule_tests {
-    use super::*;
-
-    #[test]
-    fn a_pattern_matches_the_whole_policy_action() {
-        assert!(covers(b"g**?e*p", b"grep"));
-        assert!(!covers(b"g?p", b"grep"));
-        assert!(!covers(b"read", b"reader"));
-        assert!(covers(b"*", b""));
-        assert!(!covers(b"?", b""));
-    }
-
-    #[test]
-    fn unknown_permissions_never_get_a_relaxing_override() {
-        for permission in [Permission::Mode(ApprovalMode::Bypass), Permission::Mode(ApprovalMode::Normal), Permission::ReadOnly] {
-            let content = checked_config_content(permission, Some(r#"{"theme":"dark","permissions":[{"effect":"allow"}]}"#), vec![], false);
-            assert_eq!(tb_js::json::parse(&content).unwrap(), json!({ "theme": "dark", "permission": "deny" }));
-            assert_eq!(build_opencode_config_content(permission, Some("{"), vec![]), r#"{"permission":"deny"}"#);
-        }
-    }
-}
-
 pub fn prompt_capability(initialized: &Value, name: &str) -> bool {
     initialized.pointer(&format!("/agentCapabilities/promptCapabilities/{name}")) == Some(&Value::Bool(true))
 }
@@ -530,5 +507,28 @@ impl ToolState {
         let now = !self.emitted_result && self.finished();
         self.emitted_result |= now;
         now
+    }
+}
+
+#[cfg(test)]
+mod rule_tests {
+    use super::*;
+
+    #[test]
+    fn a_pattern_matches_the_whole_policy_action() {
+        assert!(covers(b"g**?e*p", b"grep"));
+        assert!(!covers(b"g?p", b"grep"));
+        assert!(!covers(b"read", b"reader"));
+        assert!(covers(b"*", b""));
+        assert!(!covers(b"?", b""));
+    }
+
+    #[test]
+    fn unknown_permissions_never_get_a_relaxing_override() {
+        for permission in [Permission::Mode(ApprovalMode::Bypass), Permission::Mode(ApprovalMode::Normal), Permission::ReadOnly] {
+            let content = checked_config_content(permission, Some(r#"{"theme":"dark","permissions":[{"effect":"allow"}]}"#), vec![], false);
+            assert_eq!(tb_js::json::parse(&content).unwrap(), json!({ "theme": "dark", "permission": "deny" }));
+            assert_eq!(build_opencode_config_content(permission, Some("{"), vec![]), r#"{"permission":"deny"}"#);
+        }
     }
 }

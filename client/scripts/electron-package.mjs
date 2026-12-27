@@ -69,7 +69,7 @@ export async function packageDesktop(options) {
     cp(addon, path.join(native, 'tarobot-desktop-native.node')),
     cp(await realpath(options.host), host, { recursive: true, dereference: true }),
   ]);
-  await verifyCalendarClients(host, production || process.env.TAROBIRD_REQUIRE_CALENDAR_CLIENTS === '1');
+  await verifyCalendarClients(host, undefined, path.join(source, 'dist'));
   if (platform === 'darwin') {
     const target = arch === 'arm64' ? 'arm64' : 'x86_64';
     await exec('/usr/bin/xcrun', ['swiftc', '-O', '-target', target + '-apple-macos13.0',

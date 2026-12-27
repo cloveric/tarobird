@@ -20,10 +20,12 @@ it("keeps coded causes without serializing paths, secrets, arbitrary names or cy
 });
 
 async function entrypointFixture(desktopModule?: string, corruptAddon = false) {
-  const directory = await mkdtemp(path.join(os.tmpdir(), "tb-startup-error-")); directories.push(directory);
+  const root = await mkdtemp(path.join(os.tmpdir(), "tb-startup-error-")); directories.push(root);
+  const directory = path.join(root, "dist", "src");
+  await mkdir(path.join(directory, "host-cli"), { recursive: true });
   await mkdir(path.join(directory, "runtime")); await mkdir(path.join(directory, "hub"));
-  await writeFile(path.join(directory, "package.json"), '{"type":"module"}');
-  for (const source of ["index", "runtime/startup-error"]) {
+  await writeFile(path.join(root, "package.json"), '{"type":"module"}');
+  for (const source of ["index", "runtime/startup-error", "host-cli/standalone-worker", "host-cli/worker-distribution"]) {
     const result = await transform(await readFile(path.resolve(`src/${source}.ts`), "utf8"), { loader: "ts", format: "esm" });
     await writeFile(path.join(directory, `${source}.js`), result.code);
   }

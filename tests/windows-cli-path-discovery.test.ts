@@ -17,7 +17,11 @@ const fixture = vi.hoisted(() => {
 
 vi.mock("node:path", async original => {
   const actual = await original<typeof import("node:path")>();
-  return { ...actual.win32, default: actual.win32 };
+  // The worker reads the real package manifest relative to import.meta.url.
+  // Keep native paths for that lookup, simulate Windows for engine discovery.
+  const win = { ...actual.win32, join: (...parts: string[]) => parts[0]?.startsWith("/") && parts[1] === "package.json"
+    ? actual.posix.join(...parts) : actual.win32.join(...parts) };
+  return { ...win, default: win };
 });
 
 vi.mock("node:fs", async original => {

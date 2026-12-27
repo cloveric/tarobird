@@ -50,10 +50,14 @@ fn the_timeout_policy_is_read_for_every_turn() {
         let folder = Folder::new();
         let bridge = FakeBridge::answering("done");
         let handler = create_bus_talk_handler(bridge.clone(), &folder.bot("worker", "{}"), "worker");
-        for config in [r#"{"disableRuntimeTimeout":true}"#, r#"{"disableRuntimeTimeout":false}"#, "{broken"] {
+        for config in [r#"{"disableRuntimeTimeout":true}"#, r#"{"disableRuntimeTimeout":false}"#, "{}"] {
             folder.bot("worker", config);
             handler(request("Long task", 1), AbortController::new().signal()).await.unwrap();
         }
+        // A corrupt configuration cannot establish the budget. It must never start a turn.
+        folder.bot("worker", "{broken");
+        let error = handler(request("Long task", 1), AbortController::new().signal()).await.expect_err("invalid budget must block a turn");
+        assert!(error.is("EngineConfigError") && error.message().contains("budget"));
         let turns = bridge.turns.borrow();
         assert_eq!(turns.iter().map(|turn| turn.disable_runtime_timeout).collect::<Vec<_>>(), [true, false, false]);
         assert_eq!(turns.iter().map(|turn| turn.chat_id).collect::<Vec<_>>(), [-1, -2, -3]);

@@ -84,6 +84,8 @@ export function AccountList({ state, reconnect }: { state: Accounts; reconnect: 
   const [remove, setRemove] = useState<string>();
   return <>{state.accounts.map(account => {
     const { provider, label: name, id } = account, error = state.issues.find(issue => issue.account === id);
+    const canReconnect = provider === "google" ? GOOGLE_CALENDAR_LOGIN
+      : provider !== "microsoft" || state.clients?.microsoft === "ready";
     return <section className="calendar-account" key={id}>
       <strong><Mark provider={provider}/>{provider === "file" ? "ICS" : label(provider)}</strong>
       {name && provider !== "file" && <small>{name}</small>}
@@ -95,7 +97,7 @@ export function AccountList({ state, reconnect }: { state: Accounts; reconnect: 
           <button type="button" disabled={state.busy} className="is-danger" onClick={() => void state.run("remove", { account: id })}>{t("移除")}</button></div></div>
         : <footer>{provider !== "file" && <>
           <button type="button" className="paper-link" disabled={state.busy} onClick={() => void state.run("refresh", { account: id })}>{t("刷新")}</button>
-          {(provider !== "google" || GOOGLE_CALENDAR_LOGIN) && <button type="button" className="paper-link" disabled={state.busy} onClick={() => reconnect(account)}>{t("重新连接")}</button>}</>}
+          {canReconnect && <button type="button" className="paper-link" disabled={state.busy} onClick={() => reconnect(account)}>{t("重新连接")}</button>}</>}
           <button type="button" className="paper-link" disabled={state.busy} onClick={() => setRemove(id)}>{provider === "file" ? t("移除") : t("断开")}</button></footer>}
     </section>;
   })}{state.error && <p className="paper-alert" role="alert">{state.error}</p>}</>;

@@ -98,10 +98,10 @@ it.each(["owner", "member"] as const)("retains and dates a failed resource sampl
   const button = container.querySelector("button")!;
   const tooltip = () => button.getAttribute("title");
   const description = () => document.getElementById(button.getAttribute("aria-describedby")!)?.textContent;
-  expect(tooltip()).toContain("资源管理 · TaroBird 占用 CPU 7.0%，内存 128 MB");
+  expect(tooltip()).toContain("资源管理 · TaroBird 按单核计占用 CPU 7%，主机未提供逻辑核数，内存 128 MB");
   await act(async () => vi.advanceTimersByTimeAsync(15_000));
   expect(request).toHaveBeenCalledTimes(2);
-  expect(tooltip()).toContain("CPU 7.0%，内存 128 MB");
+  expect(tooltip()).toContain("CPU 7%，主机未提供逻辑核数，内存 128 MB");
   expect(tooltip()).toMatch(/上次采样于 .*15秒(?:钟)?前/);
   expect(tooltip()).toContain(new Intl.DateTimeFormat("zh-CN", { dateStyle: "short", timeStyle: "medium" }).format(baseline));
   expect(description()).toBe(tooltip());
@@ -113,7 +113,7 @@ it.each(["owner", "member"] as const)("retains and dates a failed resource sampl
   expect(request).toHaveBeenCalledTimes(2);
   await act(async () => root.render(trigger(false)));
   expect(request).toHaveBeenCalledTimes(3);
-  expect(tooltip()).toContain("CPU 23.0%");
+  expect(tooltip()).toContain("按单核计占用 CPU 23%，主机未提供逻辑核数");
   expect(tooltip()).not.toContain("上次采样");
   expect(button.hasAttribute("data-stale")).toBe(false);
   expect(button.querySelector(".resources-footer-metrics")?.textContent).not.toContain("旧读数");
@@ -144,7 +144,7 @@ it("marks an aged resource sample during polling suspension using the Host clock
   await act(async () => vi.advanceTimersByTimeAsync(1));
   expect(request).toHaveBeenCalledTimes(1);
   expect(button.getAttribute("title")).toMatch(/上次采样于 .*30秒(?:钟)?前/);
-  expect(button.getAttribute("title")).toContain("CPU 7.0%");
+  expect(button.getAttribute("title")).toContain("按单核计占用 CPU 7%，主机未提供逻辑核数");
   await act(async () => root.render(trigger(false)));
   expect(request).toHaveBeenCalledTimes(2);
   expect(button.getAttribute("title")).toContain("上次采样");

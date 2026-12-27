@@ -481,9 +481,10 @@ fn evicts_closed_receipts_instead_of_refusing_new_owners() {
 fn records_a_failed_side_answers_measured_usage_once() {
     run(async {
         let billed = || AdapterUsage { estimated_cost_usd: Some(0.001), ..usage() };
-        let fixture = Fixture::with(move |_| Box::pin(async move {
-            Err(tb_engine_api::errors::with_failed_turn_usage(JsError::new("provider failed"), Some(&billed())))
-        }), false);
+        let fixture = Fixture::with(
+            move |_| Box::pin(async move { Err(tb_engine_api::errors::with_failed_turn_usage(JsError::new("provider failed"), Some(&billed()))) }),
+            false,
+        );
         let id = fixture.start("open").await;
         fixture.ask(&id, "one", "question").unwrap();
         fixture.ask(&id, "one", "question").unwrap();

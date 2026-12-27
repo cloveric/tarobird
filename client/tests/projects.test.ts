@@ -1,3 +1,4 @@
+import { deferred } from "../../tests/helpers/deferred.js";
 import { beforeEach, expect, it, vi } from "vitest";
 import type { Conversation } from "../../src/client-protocol/index.js";
 import { mergeProjects, PROJECT_ITEMS_LIMIT, PROJECTS_LIMIT, projectsChangeSchema, projectsStateSchema, type Project, type ProjectRecord } from "../../src/client-protocol/projects.js";
@@ -307,7 +308,7 @@ function workHost(name: string, work: (repo: string) => Promise<number>, convers
 
 it.each(["success", "failure"])("ignores a stale list %s, including its preferred host and fallback", async result => {
   resetWork();
-  const old = Promise.withResolvers<number>();
+  const old = deferred<number>();
   const a = workHost("a", () => old.promise);
   const b = workHost("b", async () => 2);
   const slow = refreshWork(["Octo/Demo"], [a, b]);
@@ -323,7 +324,7 @@ it.each(["success", "failure"])("ignores a stale list %s, including its preferre
 
 it("ignores obsolete links and errors after a newer refresh", async () => {
   resetWork();
-  const start = Promise.withResolvers<void>(), reply = Promise.withResolvers<ReturnType<typeof links>>();
+  const start = deferred<void>(), reply = deferred<ReturnType<typeof links>>();
   const slow = refreshWork(["o/r"], [workHost("a", async () => 1, async () => { start.resolve(); return reply.promise; })]);
   await start.promise;
   const fresh = workHost("a", async () => 2);
@@ -331,7 +332,7 @@ it("ignores obsolete links and errors after a newer refresh", async () => {
   reply.resolve(links([], [[1, "old", 1]]));
   await slow;
   expect(readWork()["o/r"]?.links.a).toEqual(links([], [[2, "a", 1]]));
-  const failure = Promise.withResolvers<number>();
+  const failure = deferred<number>();
   const obsolete = refreshWork(["o/r"], [workHost("a", () => failure.promise)]);
   await refreshWork(["o/r"], [fresh]);
   failure.reject(new Error());
@@ -341,7 +342,7 @@ it("ignores obsolete links and errors after a newer refresh", async () => {
 
 it("orders refreshes at enqueue time, even when all three readers are busy", async () => {
   resetWork();
-  const old = Promise.withResolvers<number>();
+  const old = deferred<number>();
   const slow = refreshWork(["o/a", "o/b", "o/c", "o/d"], [workHost("a", () => old.promise)]);
   await refreshWork(["o/d"], [workHost("a", async () => 2)]);
   old.resolve(1);
