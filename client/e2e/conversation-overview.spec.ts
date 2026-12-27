@@ -6,7 +6,7 @@ import { HOST_PROFILE_KEY } from "../../src/hub/host-profile.js";
 import { HubServer } from "../../src/hub/server.js";
 import { preparePairing } from "./fixtures/pairing-invite.js";
 import { clickAppAction } from "./fixtures/desktop-actions.js";
-import { expectMobilePage, mobileNavItem, openMobilePage } from "./fixtures/mobile.js";
+import { expectMobilePage, mobileNavItem, openMobilePage, showAllRailPages } from "./fixtures/mobile.js";
 
 test.use({ serviceWorkers: "block" });
 const workspace = (page: Page) => page.locator(".host-workspace:not([hidden])");
@@ -276,6 +276,7 @@ test("phone portrait Overview groups multi-host chats with same-ID isolation, li
     await b.store.publishBotMessage("gamma", { conversationId: bShared.id, blocks: [{ type: "text", text: "主机乙已完成。" }] });
 
     // The rail has a 44 × 44 Overview touch target.
+    await showAllRailPages(page);
     const btnBox = (await mobileNavItem(page, "overview").boundingBox())!;
     expect(btnBox.width).toBeGreaterThanOrEqual(44);
     expect(btnBox.height).toBeGreaterThanOrEqual(44);

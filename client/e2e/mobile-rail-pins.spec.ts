@@ -3,7 +3,7 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { HubServer } from '../../src/hub/server.js';
-import { mobileHome, mobileNavItem, openMobileHome, openMobilePage, showMobileRail, waitForClientOnline } from './fixtures/mobile.js';
+import { mobileHome, mobileNavItem, openMobileHome, openMobilePage, showAllRailPages, showMobileRail, waitForClientOnline } from './fixtures/mobile.js';
 import { preparePairing } from './fixtures/pairing-invite.js';
 
 test.use({ serviceWorkers: 'block', hasTouch: true, viewport: { width: 390, height: 780 } });
@@ -114,6 +114,7 @@ test('holding a conversation keeps it in the phone rail, and holding it there ta
       await expect(sheet(page)).toHaveCount(0);
     }
     await expect(names).toHaveText(['审阅', '官网', '三语', '人工', 'Win', 'Taro', '修输入', '周末', '读书']);
+    await showAllRailPages(page);
     for (const place of ['chats', 'byBot', 'recent', 'overview', 'teamwork', 'me'] as const) await expect(mobileNavItem(page, place)).toBeInViewport({ ratio: 1 });
     // The end that hides more of them fades out, as in the desktop rail.
     const list = home.locator('.mh-rail-pins'), more = () => list.evaluate(node => [node.hasAttribute('data-more-up'), node.hasAttribute('data-more-down')]);

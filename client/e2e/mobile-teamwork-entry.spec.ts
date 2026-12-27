@@ -6,7 +6,7 @@ import { createServer } from "./fixtures/vite.js";
 import type { TeamworkNode, TeamworkWorkflow } from "../../src/client-protocol/teamwork.js";
 import { messageHostId } from "../../src/hub/bot-messages.js";
 import { HubServer } from "../../src/hub/server.js";
-import { expectMobilePage, mobileHome, mobileNavItem, openMobilePage, setListOption, waitForClientOnline } from "./fixtures/mobile.js";
+import { expectMobilePage, mobileHome, mobileNavItem, openMobilePage, showAllRailPages, setListOption, waitForClientOnline } from "./fixtures/mobile.js";
 import { preparePairing } from "./fixtures/pairing-invite.js";
 
 test.use({ serviceWorkers: "block", hasTouch: true });
@@ -70,6 +70,7 @@ test("phone lists saved workflows across real paired Hosts and opens the exact o
     await page.goto(a.url);
     await pair(page, a);
 
+    await showAllRailPages(page);
     const tabs = nav(page).locator(".mh-rail-item");
     expect(await tabs.evaluateAll(buttons => buttons.map(button => button.getAttribute("aria-label")))).toEqual(["按对话", "按 Bot", "按项目", "最近", "全览", "TeamWork", "我的"]);
     // The rail slides in; measure it at rest.

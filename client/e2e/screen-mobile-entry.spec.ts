@@ -5,7 +5,7 @@ import path from "node:path";
 import { HubServer } from "../../src/hub/server.js";
 import { createServer } from "./fixtures/vite.js";
 import { preparePairing } from "./fixtures/pairing-invite.js";
-import { mobileHome, openMobileHome, openMobilePage, openWorkspacePage, selectConversation, showDisconnectedBots, waitForClientOnline } from "./fixtures/mobile.js";
+import { mobileHome, openMobileHome, openMobilePage, openWorkspacePage, selectConversation, showAllRailPages, showDisconnectedBots, waitForClientOnline } from "./fixtures/mobile.js";
 
 test.use({ serviceWorkers: "block", hasTouch: true });
 
@@ -164,6 +164,7 @@ for (const width of [390, 950]) test(`native phone uses More while keeping wide/
       // "Me" has one entry for everything about connections; screen control is on the computer's page there.
       await openMobileHome(page);
       const rail = mobileHome(page).getByRole("navigation", { name: "主导航" });
+      await showAllRailPages(page);
       await rail.getByRole("button", { name: "屏幕控制", exact: true }).click();
       await expect(page.getByRole("complementary", { name: "远程屏幕", exact: true })).toBeVisible();
       await page.getByRole("button", { name: "断开并关闭屏幕", exact: true }).click();
