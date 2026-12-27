@@ -11,6 +11,7 @@ import type { Route } from "./storage.js";
 import { DEFAULT_MONO_ACCENT, DEFAULT_PALETTE, isColorPalette, isMonoAccent } from "./palettes.js";
 import { normalizeDesktopLayout } from "./desktop-layout.js";
 import { normalizeLayoutDensity } from "./layout-density.js";
+import { normalizeRailKept } from "./mobile-rail-kept.js";
 import { normalizeReplyColors } from "./reply-colors.js";
 import { hostProfileSchema, type HostProfileState } from "../../src/client-protocol/host-profile.js";
 import { removeCrossHostFolderOrderHost } from "./cross-host-folder-order.js";
@@ -98,7 +99,7 @@ export class HostRegistry {
     const preferences = { ...defaultPreferences, ...stored };
     // Retired palettes fall back without resetting the other device preferences.
     // Ignore an old disabled-animation choice after removing the App switch.
-    return { ...preferences, locale: storedLocale(stored), palette: isColorPalette(stored?.palette) ? stored.palette : DEFAULT_PALETTE, monoAccent: isMonoAccent(stored?.monoAccent) ? stored.monoAccent : DEFAULT_MONO_ACCENT, replyColors: normalizeReplyColors(stored?.replyColors), animations: true, animatedAvatars: stored?.animatedAvatars !== false, linkPreviewStyle: stored?.linkPreviewStyle === "inline" ? "inline" : "card", desktopLayout: normalizeDesktopLayout(stored?.desktopLayout), desktopRailCollapsed: stored?.desktopRailCollapsed === true, mobileRailCollapsed: stored?.mobileRailCollapsed === true, layoutDensity: normalizeLayoutDensity(stored?.layoutDensity), sidebarGroupByHost: preferences.sidebarGroupByHost === true, showDisconnectedBots: preferences.showDisconnectedBots === true, showTicketConversations: preferences.showTicketConversations === true, globalModelChanges: preferences.globalModelChanges === true, sidebarLayout: preferences.sidebarLayout === "conversations" || preferences.sidebarLayout === "recent" ? preferences.sidebarLayout : "bots" };
+    return { ...preferences, locale: storedLocale(stored), palette: isColorPalette(stored?.palette) ? stored.palette : DEFAULT_PALETTE, monoAccent: isMonoAccent(stored?.monoAccent) ? stored.monoAccent : DEFAULT_MONO_ACCENT, replyColors: normalizeReplyColors(stored?.replyColors), animations: true, animatedAvatars: stored?.animatedAvatars !== false, linkPreviewStyle: stored?.linkPreviewStyle === "inline" ? "inline" : "card", desktopLayout: normalizeDesktopLayout(stored?.desktopLayout), desktopRailCollapsed: stored?.desktopRailCollapsed === true, mobileRailCollapsed: stored?.mobileRailCollapsed === true, mobileRailReduced: stored?.mobileRailReduced === true, mobileRailKept: normalizeRailKept(stored?.mobileRailKept), layoutDensity: normalizeLayoutDensity(stored?.layoutDensity), sidebarGroupByHost: preferences.sidebarGroupByHost === true, showDisconnectedBots: preferences.showDisconnectedBots === true, showTicketConversations: preferences.showTicketConversations === true, globalModelChanges: preferences.globalModelChanges === true, sidebarLayout: preferences.sidebarLayout === "conversations" || preferences.sidebarLayout === "recent" ? preferences.sidebarLayout : "bots" };
   }
   async savePreferences(value: Preferences): Promise<void> { await (await this.db).put("meta", JSON.stringify(value), "preferences"); }
   async adhdBoard(): Promise<AdhdBoardState> {

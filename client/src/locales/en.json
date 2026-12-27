@@ -9896,5 +9896,9 @@
   "让 Bot 帮你搭建 TaroBird Relay，外出也能连回这台电脑。": "Ask a Bot to set up TaroBird Relay for remote access.",
   "返回对话": "Back to chat",
   "用自己的云服务器搭建 TaroBird Relay": "Set up TaroBird Relay on your own VPS",
-  "外出时，手机可以通过云服务器（VPS）连回这台电脑。": "Use your own server to reach this computer from your phone when you’re away."
+  "外出时，手机可以通过云服务器（VPS）连回这台电脑。": "Use your own server to reach this computer from your phone when you’re away.",
+  "缩小图标": "Show fewer icons",
+  "展开全部图标": "Show all icons",
+  "侧栏缩小后保留": "Icons kept in the reduced rail",
+  "点侧栏图标上方的箭头可缩小或展开。选 1 到 {0} 个留下，仅影响这台设备。": "Tap the arrow above the side rail icons to reduce or restore them. Choose 1 to {0} to keep. Applies to this device only."
 }

@@ -68,7 +68,32 @@
     opacity: .8;
   }
   /* Pages sit at the foot of the rail, where the thumb is. */
-  .mobile-home .mh-rail-group:first-of-type { margin-top: auto; }
+  .mobile-home .mh-rail-pages > :first-child { margin-top: auto; }
+
+  /* The arrow above the pages leaves only the kept ones, or brings all back. */
+  .mobile-home .mh-rail-reduce {
+    position: relative;
+    display: grid;
+    flex: none;
+    place-items: center;
+    width: 44px;
+    height: 28px;
+    padding: 0;
+    border: 0;
+    border-radius: 10px;
+    background: transparent;
+    box-shadow: none;
+    color: var(--mh-rail-ink);
+    touch-action: manipulation;
+  }
+  /* The pins above end 8px earlier; the finger may use that room too. */
+  .mobile-home .mh-rail-reduce::before { content: ""; position: absolute; inset: -8px 0 0; }
+  .mobile-home .mh-rail-reduce:active:not(:disabled) { background: var(--hover); }
+  .mobile-home .mh-rail-reduce > span[aria-hidden] { position: relative; display: grid; opacity: .72; }
+  .mobile-home .mh-rail-reduce:has(i) > span[aria-hidden] { opacity: 1; }
+  .mobile-home .mh-rail-reduce i { position: absolute; top: -1px; right: -5px; width: 7px; height: 7px; border-radius: 50%; background: #e47c0a; }
+  .mobile-home .mh-rail-reduce i[data-state=failed] { background: #d13e42; }
+  .mobile-home .mh-rail-reduce i[data-state=running] { background: #367fe5; }
 
   .mobile-home .mh-rail-item {
     position: relative;
@@ -88,6 +113,10 @@
   }
   .mobile-home .mh-rail-item[aria-current=page] { background: var(--mh-rail-on); box-shadow: var(--mh-rail-on-shadow); color: var(--text); }
   .mobile-home .mh-rail-item:active:not(:disabled, [aria-current=page]) { background: var(--hover); }
+  .mobile-home .mh-rail-item { transition: height var(--t-med) var(--ease-out), opacity var(--t-fast) var(--ease), visibility var(--t-med); }
+  .mobile-home .mh-rail-item[data-away] { height: 0; min-height: 0; opacity: 0; visibility: hidden; }
+  .mobile-home .mh-rail-pages[data-reduced] .mh-rail-group { gap: 0; --divider-space: 0px; }
+  .mobile-home .mh-rail-pages[data-reduced] .mh-rail-group::before { opacity: 0; }
   .mobile-home .mh-rail-icon { position: absolute; inset: 0; display: grid; place-items: center; }
   .mobile-home .mh-rail-icon :is(.mh-tab-badge, .mh-workflow-badge) { top: 3px; left: calc(var(--mh-rail-item) / 2 + 2px); place-self: start; box-shadow: 0 0 0 2px var(--mh-rail-bg); }
   .mobile-home .mh-rail-item[aria-current=page] .mh-rail-icon :is(.mh-tab-badge, .mh-workflow-badge) { box-shadow: 0 0 0 2px var(--mh-rail-on); }
@@ -181,6 +210,7 @@
 @media (max-width: 760px) and (orientation: portrait) {
   /* Keep the full button height and the space for pinned avatars. */
   .mobile-home .mh-rail-group { gap: 0; --divider-space: 3px; }
+  .mobile-home .mh-rail-pages[data-reduced] .mh-rail-group { --divider-space: 0px; }
   /* Leave room for touch hit testing between the handle and the page buttons. */
   .mobile-home[data-rail=open] .mh-rail-toggle { left: calc(var(--app-safe-left) + (var(--mh-rail-width) + var(--mh-rail-item)) / 2 + 3px); }
   .mobile-home[data-rail=open] .mh-rail-toggle::before { left: 0; right: -4px; }
@@ -205,4 +235,4 @@
   from { opacity: 0; transform: translateX(-12px); }
   to { opacity: 1; transform: none; }
 }
-@media (prefers-reduced-motion: reduce) { .mobile-home .mh-rail { animation: none; } }
+@media (prefers-reduced-motion: reduce) { .mobile-home .mh-rail { animation: none; } .mobile-home .mh-rail-item { transition: none; } }

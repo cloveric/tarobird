@@ -70,8 +70,10 @@ test("phone lists saved workflows across real paired Hosts and opens the exact o
     await page.goto(a.url);
     await pair(page, a);
 
-    const tabs = nav(page).getByRole("button");
-    expect(await tabs.evaluateAll(buttons => buttons.map(button => button.getAttribute("aria-label")))).toEqual(["按对话", "按 Bot", "最近", "全览", "TeamWork", "我的"]);
+    const tabs = nav(page).locator(".mh-rail-item");
+    expect(await tabs.evaluateAll(buttons => buttons.map(button => button.getAttribute("aria-label")))).toEqual(["按对话", "按 Bot", "按项目", "最近", "全览", "TeamWork", "我的"]);
+    // The rail slides in; measure it at rest.
+    await expect.poll(async () => (await page.locator(".mh-rail").boundingBox())?.x).toBe(0);
     for (const button of await tabs.all()) {
       const box = await button.boundingBox();
       expect(box!.x).toBeGreaterThanOrEqual(0);
