@@ -11,7 +11,10 @@ import { EVENT_HISTORY_SCHEMA } from "./event-history-sql.js";
 import { MESSAGE_ACTIVITY_SCHEMA } from "./message-activity-sql.js";
 
 export type SqlValue = string | number | Buffer | null;
+export type ReplayRow = { seq: number; at: number; kind: string; payload_json: Buffer | string | null };
+
 export class HubDatabase {
+  private utf8 = false;
   private tail: Promise<unknown> = Promise.resolve();
   private readonly closing = new Set<() => Promise<void>>();
   private constructor(private readonly db: sqlite3.Database, readonly file: string) {}
@@ -50,6 +53,9 @@ export class HubDatabase {
       if (!await result.get("SELECT 1 FROM sqlite_master WHERE type='table' LIMIT 1")) await result.exec("PRAGMA auto_vacuum=INCREMENTAL");
       await result.exec("PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON; PRAGMA busy_timeout=5000; PRAGMA synchronous=FULL; PRAGMA journal_size_limit=8388608;");
       await result.exec("CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)");
+      // CAST(TEXT AS BLOB) follows the file encoding. Restored UTF-16
+      // databases must keep using SQLite's own conversion to strings.
+      result.utf8 = (await result.get<{ encoding: string }>("PRAGMA encoding"))?.encoding === "UTF-8";
       const version = await result.get<{ value: string }>("SELECT value FROM meta WHERE key='schema_version'");
       if (version && !["1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12", "13", "14", "15", "16", "17", "18", "19", "20", "21", "22", "23", "24", "25", "26", "27", "28", "29"].includes(version.value)) throw new Error("unsupported_hub_schema_version");
       await result.transaction(async () => {
@@ -291,6 +297,20 @@ export class HubDatabase {
       });
       return result;
     } catch (error) { await result.close().catch(() => undefined); throw error; }
+  }
+  /** Cap the native handoff at 64 × 16 KiB plus a single lookahead.
+   * octet_length(TEXT) reads the record header without materializing a huge
+   * body. Only the replay cursor may fetch an oversized payload separately. */
+  async replayWindow(conversationId: string, after: number, remaining: number) {
+    const count = Math.min(64, remaining);
+    const payload = this.utf8 ? "CAST(payload_json AS BLOB)" : "payload_json";
+    const rows = await this.all<ReplayRow>(`SELECT seq,kind,at,
+      CASE WHEN octet_length(payload_json)<=16384 THEN ${payload} END AS payload_json
+      FROM events WHERE conversation_id=? AND seq>? ORDER BY seq LIMIT ?`,
+      [conversationId, after, count + 1]);
+    const more = rows.length > count;
+    if (more) rows.pop();
+    return { rows, more };
   }
   run(sql: string, params: SqlValue[] = []): Promise<{ changes: number; lastID: number }> {
     return new Promise((resolve, reject) => this.db.run(sql, params, function (error) { error ? reject(error) : resolve({ changes: this.changes, lastID: this.lastID }); }));
