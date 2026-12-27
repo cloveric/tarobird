@@ -514,6 +514,7 @@ export async function readValidatedConfigFile(configPath: string, options: { for
   } catch (error) {
     if (options.forExecution) throw new EngineConfigError();
     const code = (error as NodeJS.ErrnoException).code;
+    if (options.requireValidBudget && code !== "ENOENT") throw new EngineConfigError("budget");
     if (code !== "ENOENT") {
       console.error(
         `Failed to read ${configPath}, falling back to defaults:`,
@@ -528,6 +529,7 @@ export async function readValidatedConfigFile(configPath: string, options: { for
     parsed = JSON.parse(raw);
   } catch (error) {
     if (options.forExecution) throw new EngineConfigError();
+    if (options.requireValidBudget) throw new EngineConfigError("budget");
     console.error(
       `Malformed ${configPath} (${error instanceof Error ? error.message : error}); running on defaults until this is repaired.`,
     );
@@ -544,7 +546,10 @@ export async function readValidatedConfigFile(configPath: string, options: { for
       if (!ConfigFileSchema.shape[key].safeParse(record[key]).success) throw new EngineConfigError();
     }
   }
-  if (options.requireValidBudget && !ConfigFileSchema.shape.budgetUsd.safeParse((parsed as Record<string, unknown>)?.budgetUsd).success) throw new EngineConfigError("budget");
+  if (options.requireValidBudget) {
+    if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) throw new EngineConfigError("budget");
+    if (!ConfigFileSchema.shape.budgetUsd.safeParse((parsed as Record<string, unknown>).budgetUsd).success) throw new EngineConfigError("budget");
+  }
   parsed = normalizeConfigNames(parsed);
   const result = ConfigFileSchema.safeParse(parsed);
   if (!result.success) {

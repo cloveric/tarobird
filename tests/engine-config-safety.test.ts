@@ -20,6 +20,18 @@ describe("execution configuration safety", () => {
   beforeEach(async () => { root = await mkdtemp(path.join(os.tmpdir(), "engine-config-safety-")); file = path.join(root, "config.json"); });
   afterEach(async () => { await rm(root, { recursive: true, force: true }); });
 
+  it("distinguishes an absent budget file from an unreadable or malformed one", async () => {
+    const options = { requireValidBudget: true };
+    await expect(readValidatedConfigFile(file, options)).resolves.toEqual({});
+    await expect(readValidatedConfigFile(root, options)).rejects.toMatchObject({ name: "EngineConfigError", setting: "budget" });
+    for (const raw of ["", "{broken", "null", "[]", "42", '{"budgetUsd":"bad"}']) {
+      await writeFile(file, raw);
+      await expect(readValidatedConfigFile(file, options)).rejects.toMatchObject({ name: "EngineConfigError", setting: "budget" });
+    }
+    await writeFile(file, '{"budgetUsd":0.5}');
+    await expect(readValidatedConfigFile(file, options)).resolves.toMatchObject({ budgetUsd: 0.5 });
+  });
+
   it.each(["missing", "{broken-private-secret", "null", "[]", '{"approvalMode":"typo"}', '{"approvalMode":null}', '{"claudePermissionMode":"bad"}', '{"kimiAutoNeverAskAcknowledged":"true"}', '{"codexRuntime":"bad"}', '{"engine":"unknown"}'])("rejects %s without exposing config contents", async content => {
     if (content !== "missing") await writeFile(file, content);
     await expect(readValidatedConfigFile(file, { forExecution: true })).rejects.toBeInstanceOf(EngineConfigError);
