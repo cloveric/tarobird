@@ -112,7 +112,7 @@ const errorText = (error: unknown) => {
   return error instanceof Error && !/^[a-z_]+$/.test(error.message) ? error.message : t("操作未完成，请重试。");
 };
 
-export function NetworkManager({ page, savedHosts, entries, browserUnavailablePeers, addHost, openBots, confirmDevice, joined, joinCancelled, onChanged, initialJoin, directPair, showDisconnectedBots, localHostKey = "", localHostStart, localHostStop }: {
+export function NetworkManager({ page, savedHosts, entries, browserUnavailablePeers, addHost, openBots, openRelayDraft, confirmDevice, joined, joinCancelled, onChanged, initialJoin, directPair, showDisconnectedBots, localHostKey = "", localHostStart, localHostStop }: {
   /** The settings page this fills: its frame, its devices and how to leave it. */
   page: NetworkPage;
   /** What this device keeps of a host: its removal and its cached history. */
@@ -122,6 +122,7 @@ export function NetworkManager({ page, savedHosts, entries, browserUnavailablePe
   /** This device pairs with another host (the existing pairing screen). */
   addHost: () => void;
   /** Only the desktop shell can invite this computer into a network. */
+  openRelayDraft?: (target: ConnectedHost, conversationId: string) => void;
   openBots?: (registration: string, action: "view" | "create") => void;
   /** Optional: open device approval on this host: the selected network's
    * coordinator, otherwise the opening host or the only manageable host. */
@@ -181,6 +182,8 @@ export function NetworkManager({ page, savedHosts, entries, browserUnavailablePe
   const [screenFor, setScreenFor] = useState<string>();
   const [discardRename, setDiscardRename] = useState(false), [leaveDetails, setLeaveDetails] = useState(false);
   // One settings page inside a computer's details, and whether it can be left.
+  // A first-chat shortcut is consumed once, after the desktop identifies itself.
+  const [relayShortcut, setRelayShortcut] = useState(page.request?.relayBot);
   const [routePage, setRoutePage] = useState<ComputerRouteTarget>(), [routeDirty, setRouteDirty] = useState(false), [routeBusy, setRouteBusy] = useState(false);
   const [discardRoute, setDiscardRoute] = useState(false), [leaveRoute, setLeaveRoute] = useState(false), [routesRead, setRoutesRead] = useState(0);
   const overviewHeading = useRef<HTMLHeadingElement>(null);
@@ -432,7 +435,7 @@ export function NetworkManager({ page, savedHosts, entries, browserUnavailablePe
     // The list has computers of every network; details read theirs.
     const own = !network?.hosts.some(host => host.publicKey === key) ? networks.find(value => value.hosts.some(host => host.publicKey === key && !host.revoked)) : undefined;
     if (own) setSelectedNetwork(`${own.authorityKey}:${own.id}`);
-    setDetails(key); setRename(undefined); setRoutePage(undefined); setRoutesSuccess(undefined); setError("");
+    setRelayShortcut(undefined); setDetails(key); setRename(undefined); setRoutePage(undefined); setRoutesSuccess(undefined); setError("");
   }
   async function renameHost(entry: ConnectedHost) {
     const c = connectionOf(entry)!;
@@ -453,12 +456,16 @@ export function NetworkManager({ page, savedHosts, entries, browserUnavailablePe
   }
   const direct = page.phone && !!details && openedAt.current === details;
   function leaveDetailsPage() {
+    setRelayShortcut(undefined);
     setRename(undefined); setError("");
     if (direct) page.exit(); else setDetails(undefined);
   }
   const leaveRoutePage = () => { setRoutePage(undefined); setRoutesRead(value => value + 1); };
   function closeRoutePage() {
     if (busyRef.current || routeBusy) return;
+    // Returning to first chat leaves the entire settings context. Its
+    // discard prompt covers both address edits and other settings drafts.
+    if (routePage?.relayBot) { page.leave(() => {}); return; }
     if (routeDirty) setDiscardRoute(true); else leaveRoutePage();
   }
   useLayoutEffect(() => { if (leaveRoute) { setLeaveRoute(false); leaveRoutePage(); } }, [leaveRoute]);
@@ -469,7 +476,7 @@ export function NetworkManager({ page, savedHosts, entries, browserUnavailablePe
   // would drop a host name being typed or interrupt an operation.
   const detailsShown = !!details && !!(detailEntry || detailHost || detailRevokedHost);
   const routeEntry = detailsShown && routePage && detailEntry?.connection && !detailEntry.host.networkBlocked ? detailEntry : undefined;
-  const routeTitleText = routePage ? computerRouteTitle(routePage.kind, routePage.localHost ? [] : routeEntry?.connection?.identity.routes) : "";
+  const routeTitleText = routePage?.localHost && routePage.kind === "server" ? t("VPS 中转") : routePage ? computerRouteTitle(routePage.kind, routePage.localHost ? [] : routeEntry?.connection?.identity.routes) : "";
   // Its computer is gone or was blocked: nothing is left to return to there.
   useEffect(() => { if (routePage && !routeEntry) { setRoutePage(undefined); setDiscardRoute(false); } }, [routePage, !!routeEntry]);
   const view = routeEntry ? "route" : detailsShown ? "details" : networkOpen && network ? "network" : balancingOpen && page.balancing ? "balancing" : "";
@@ -876,7 +883,7 @@ export function NetworkManager({ page, savedHosts, entries, browserUnavailablePe
   // Beside the name, like every other rename in settings.
   const renameButton = detailEntry && !detailRevokedHost && <button type="button" className="icon-button network-page-edit" aria-label={t("修改主机名称")} title={t("修改主机名称")} disabled={busy || !canRename(detailEntry)} onClick={() => void run(() => renameHost(detailEntry))}><Pencil size={15} aria-hidden="true"/></button>;
   const sharedRoutes = detailEntry ? publicRoutes(detailEntry) : detailHost?.routes ?? [], sharedCount = sharedRoutes.length ? t("已共享 {0} 条线路", sharedRoutes.length) : t("尚未共享线路");
-  const openRoutePage = (target: ComputerRouteTarget) => { setError(""); setRoutePage(target); };
+  const openRoutePage = (target: ComputerRouteTarget) => { setRelayShortcut(undefined); setError(""); setRoutePage(target); };
   const detailContent = details && <>
       <p className="network-detail-facts">{detailState}<span className="network-fingerprint">{t("主机身份")} · {fingerprint(details)}</span></p>
       {network && details === network.authorityKey && <p className="network-note">{t("协调主机：负责确认新主机和新设备，日常对话无需通过它转发。")}</p>}
@@ -912,7 +919,7 @@ export function NetworkManager({ page, savedHosts, entries, browserUnavailablePe
         {localHostStart ? <LocalHostStartError control={localHostStart}/> : <p className="network-note">{t("停止后这台电脑上的 Bot 不再工作，手机也连不上它；随时可以在这里重新启动。")}</p>}
         {!localHostStart && !stopConfirm && localHostStop?.error && <p role="alert" className="error-text">{localHostStop.error}</p>}
       </section>}
-      {detailEntry?.connection && !detailEntry.host.networkBlocked && !detailRevokedHost && <RuntimeHostContext.Provider value={detailName}><ComputerRoutes key={detailEntry.host.registrationId} connection={connectionOf(detailEntry)!} known={detailIssue?.detail} refresh={routesRead} disabled={busy || preparingLocal || routeBusy} open={openRoutePage} busyChange={setRouteBusy}/></RuntimeHostContext.Provider>}
+      {detailEntry?.connection && !detailEntry.host.networkBlocked && !detailRevokedHost && <RuntimeHostContext.Provider value={detailName}><ComputerRoutes key={detailEntry.host.registrationId} connection={connectionOf(detailEntry)!} known={detailIssue?.detail} relayShortcut={details === page.request?.hostKey && details === localHostKey ? relayShortcut : undefined} refresh={routesRead} disabled={busy || preparingLocal || routeBusy} open={openRoutePage} busyChange={setRouteBusy}/></RuntimeHostContext.Provider>}
       {!detailRevokedHost && !(detailEntry && !currentNetwork(detailEntry)) && <section className="network-detail-section">
         <h4>{t("共享给网络成员")}</h4>
         <div className="network-detail-card">
@@ -1204,7 +1211,9 @@ export function NetworkManager({ page, savedHosts, entries, browserUnavailablePe
       </section>}
     </div>
     {detailsShown && <NetworkSubpage phone={page.phone} hidden={view !== "details"} title={detailTitle} busy={pageBusy} back={closeDetails} className="network-detail" named badge={tags(details!, true)} edit={renameButton} aside={detailStatus}>{detailContent}</NetworkSubpage>}
-    {routeEntry && routePage && <NetworkSubpage phone={page.phone} title={routeTitleText} parent={detailTitle} busy={pageBusy} back={closeRoutePage} className="computer-route"><RuntimeHostContext.Provider value={hostName(routeEntry)}><ComputerRoutePage key={`${routeEntry.host.registrationId}:${routePage.kind}`} connection={connectionOf(routeEntry)!} target={routePage} dirtyChange={setRouteDirty} busyChange={setRouteBusy}/></RuntimeHostContext.Provider></NetworkSubpage>}
+    {routeEntry && routePage && <NetworkSubpage phone={page.phone} title={routeTitleText} parent={routePage.relayBot ? t("返回对话") : detailTitle} backLabel={routePage.relayBot ? t("返回对话") : undefined} busy={pageBusy} back={closeRoutePage} className="computer-route"><RuntimeHostContext.Provider value={hostName(routeEntry)}><ComputerRoutePage key={`${routeEntry.host.registrationId}:${routePage.kind}`} connection={connectionOf(routeEntry)!} target={routePage}
+      openRelayDraft={openRelayDraft && routeEntry.host.publicKey === localHostKey ? id => openRelayDraft(routeEntry, id) : undefined}
+      dirtyChange={setRouteDirty} busyChange={setRouteBusy}/></RuntimeHostContext.Provider></NetworkSubpage>}
     {networkOpen && network && <NetworkSubpage phone={page.phone} hidden={view !== "network"} title={network.name} named aside={<span className={`network-member-status${state.tone === "ok" ? " is-online" : ""}`} data-tone={state.tone}><i aria-hidden="true"/>{state.label}</span>} busy={pageBusy} back={() => viewBack.current()}>{networkSwitch}{notices}{summary}{revokedSection}{help}</NetworkSubpage>}
     {view === "balancing" && <NetworkSubpage phone={page.phone} title={viewTitle} back={() => setBalancingOpen(false)}>{page.balancing?.content}</NetworkSubpage>}
     {dialogs}

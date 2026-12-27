@@ -1,5 +1,5 @@
 import { useId } from "react";
-import { ArrowRight, AudioLines, Globe, Smartphone, X } from "lucide-react";
+import { ArrowRight, AudioLines, ChevronRight, Globe, Server, Smartphone, X } from "lucide-react";
 import { t, useLocale } from "./i18n.js";
 import { ProjectInvitation } from "./ProjectInvitation.js";
 import { QingYuDownload, qingYuPlatform } from "./QingYuDownload.js";
@@ -7,10 +7,11 @@ import "./first-chat-setup.css";
 
 /** Optional peers in the first local chat. Nothing here polls a service,
  * prepares a pairing code or starts installation. */
-export function FirstChatSetup({ platform, askBot, openMore, dismiss, phonePairing }: {
+export function FirstChatSetup({ platform, askBot, openMore, dismiss, phonePairing, openRelay }: {
   platform?: "darwin" | "win32" | "linux";
   askBot: (feature: "search") => void;
   openMore: () => void;
+  openRelay?: () => void;
   dismiss: () => void;
   /** When given, a third card offers the existing pairing flow. Only `open`
    * starts that flow; `dismiss` puts off this card alone and leaves the rest. */
@@ -50,6 +51,11 @@ export function FirstChatSetup({ platform, askBot, openMore, dismiss, phonePairi
           <button type="button" className="primary" onClick={() => askBot("search")}>{t("配置搜索")}<ArrowRight size={15} aria-hidden="true"/></button></footer>
       </article>
     </div>
+    {openRelay && <button type="button" className="first-chat-relay" onClick={openRelay}>
+      <Server size={16} aria-hidden="true"/>
+      <span><strong>{t("已有云服务器？")}</strong>{" "}{t("让 Bot 帮你搭建 TaroBird Relay，外出也能连回这台电脑。")}</span>
+      <ChevronRight size={15} aria-hidden="true"/>
+    </button>}
     <div className="first-chat-links">
       <ProjectInvitation placement="first"/>
       <button type="button" className="first-chat-more" onClick={openMore}>{t("更多能力（通义听悟 · Skills 与 MCP）")}</button>

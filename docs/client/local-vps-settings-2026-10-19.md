@@ -7,7 +7,15 @@ ordinary route editor. Its replacement opened only LAN/Tailscale setup, leaving
 no VPS field on the host itself. A browser regression first reproduced the
 missing entry against the unchanged production components.
 
-The local Connection page now contains **本机 VPS 中转 → 添加 VPS 中转**.
+On the desktop, open **设备与网络 → 本机 → 自己的服务器 → 已有中转地址？**
+to enter a relay address. The optional **已有云服务器？** link below the
+three first-chat cards opens the same page. It links to the localized
+[TaroBird Relay project](https://github.com/cloveric/tarobird-relay) and manual.
+Choose a Bot on this computer to draft a setup request in a new conversation
+or copy the instructions. Drafts are not sent automatically and include no
+addresses from settings. Once an address is saved, **部署与升级** expands
+the same instructions below the existing controls.
+
 Owners can add, reorder, rename and remove deployed HTTPS endpoints. Existing
 entries offer a connection code for new-device pairing. LAN/Tailscale setup
 remains separately available; the desktop's own loopback connection is unchanged.

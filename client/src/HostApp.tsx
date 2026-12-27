@@ -1568,6 +1568,21 @@ function HostAppSession({ Workspace, Pairing }: HostAppProps) {
   };
   // Computers and networks of this device, wherever settings show them.
   const networkPage = (page: NetworkPage) => <PageLoadBoundary beside={page.devices}><Suspense fallback={null}><NetworkManager page={page} entries={state.hosts} browserUnavailablePeers={state.browserUnavailablePeers} localHostKey={localHostKey} localHostStart={localStopped ? localStartControl : undefined} localHostStop={isElectron() && localHostKey && !localStopped ? localStopControl : undefined} initialJoin={managing ? initialJoin : undefined}
+    openRelayDraft={isDesktop() ? (target, conversationId) => page.leave(() => {
+      leaveTeamworkForNavigation(() => {
+        // The settings guard can outlive this connection, even for a local host.
+        const entry = entriesRef.current.find(item => item.host.registrationId === target.host.registrationId);
+        if (!entry?.connection || entry.connection !== target.connection || entry.host.publicKey !== pool.localHostKey
+          || networkHostBlocked(entry, pool.localHostKey) || entry.connection.isClosed || entry.connection.isReadOnly
+          || entry.connection.state.status !== "online" || entry.connection.state.user?.role !== "owner") {
+          setError(t("主机当前不可用，请检查连接和权限后重试。"));
+          return;
+        }
+        const hostId = entry.host.id;
+        if (adhdRef.current) setBoardNavigation({ hostId, conversationId, serial: ++sequence.current });
+        else command(hostId, { kind: "select", conversationId, focusComposer: true });
+      });
+    }) : undefined}
     directPair={managing ? directPair : undefined} showDisconnectedBots={preferences.showDisconnectedBots}
     addHost={() => page.leave(() => {
       if (isDesktop()) { setPairingFocus(undefined); setPairingOrigin((networkSettingsHost ?? currentHost)?.host.registrationId); }

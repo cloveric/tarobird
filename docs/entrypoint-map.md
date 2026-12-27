@@ -3319,6 +3319,12 @@ and the existing network/run/delete suites listed in that audit.
   and excludes the local ASR installer and its draft. Skills & MCP keeps manual
   configuration. Native host identity determines locality. The editable search
   draft requires confirmation before sending.
+  The separate desktop VPS shortcut opens the local computer's server page
+  only after the local identity check. `RelayProject.tsx` and `relay-setup.ts`
+  link to the official relay project and share the same localized request.
+  The user chooses a Bot on that host. Only a fresh, empty composer is seeded,
+  with no send, deployment or network mutation. Existing addresses stay first.
+  Browser coverage: `first-chat-setup`, `local-relay`, `relay-deployment-prompt`.
   The persisted handoff also refreshes an already-selected first conversation
   and invalidates earlier empty composer reads; regression: delayed first-setup
   draft in `integration-recommendations`.
