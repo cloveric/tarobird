@@ -18,15 +18,16 @@ Hub 会得到另一台独立主机，不会自动出现电脑上的 Bot 或历�
 
 ## 方式一：让有终端和 SSH 能力的 Agent 配置
 
-适合能访问运行主机的 Codex、Claude Code 等 Agent。Agent 需要本地文件与
-终端权限、仓库访问权限，以及你授权使用的 VPS SSH 登录；普通聊天窗口不能
-仅凭一句话完成部署。在 App 的「连接」中打开「给部署 Bot 的 VPS 中转说明」即可复制。
-也可复制以下完整说明，再替换尖括号中的内容。
+新建普通 TCP 中继，推荐 [TaroBird Relay](https://github.com/cloveric/tarobird-relay)。
+可以直接[复制简短提示词](../../README.zh-CN.md#relay-prompt)，也可按 [Rust 部署指南](https://github.com/cloveric/tarobird-relay/blob/main/docs/setup.md)手动搭建。
+已有中继、多人共用 VPS 或需要实验性屏幕 UDP 时，复制下面的完整说明并填入已知信息。
+助手需要本机终端和你授权的 SSH 访问权限。不要粘贴密码、私钥或配对链接。
 
 ```text
 请为 TaroBird 配置手机通过 VPS 连接现有电脑主机的线路，并实际验证连通。
 
 仓库：https://github.com/cloveric/tarobird
+Rust TCP 中继指南：https://github.com/cloveric/tarobird-relay/blob/main/docs/agent.md
 运行 Bot 的电脑系统：<macOS / Linux / Windows>
 TaroBird 安装位置或源码目录：<路径>
 现有 Hub 状态目录：<路径；不确定时请先从正在运行的主机确认>
@@ -38,19 +39,24 @@ VPS 上是否已有本项目的中转：<有 / 没有；不确定时先检查>
 入口选择：<已有域名，或公网 IPv4 + 受信任的 IP 证书>
 新建中转的屏幕传输：<仅 TCP（默认） / TCP + 实验性屏幕 UDP；留空请先问我>
 
-先读 AGENTS.md、docs/entrypoint-map.md、docs/client/remote-access.md、
-docs/client/vps-relay-manual.md 和 docs/client/relay-deployment.md。
+先读 AGENTS.md、docs/entrypoint-map.md、docs/client/remote-access.md。
+按实际情况选用下面的部署指南。
 我要保留电脑上原来的 Bot、文件、聊天和设备配对，VPS 只做中转。
 
 在已授权范围内完成部署：
 1. 确认现有 Hub 状态目录、身份、运行状态和备份；盘点 VPS 端口及已有服务。
    使用已核验的 SSH 主机密钥，不关闭主机密钥校验。
-2. VPS 上已有本项目的中转时，把这台电脑加进去（手动教程第 8 步）：共用原来的
+2. 已有中继先确认类型。Rust 版按中继仓库 docs/operations.md 增加主机，
+   Node 版按本仓库 docs/client/vps-relay-manual.zh-CN.md 第 8 步操作。
+   未知或托管服务先停下来问我。经授权添加时共用原来的
    隧道端口，只新增一个手机入口端口，不另装一套；原有电脑的配置、端口和线路
    保持不变。没有时再选择空闲的公网 HTTPS 与 mTLS 隧道端口。共享 VPS 不运行
    专用服务器防火墙安装器，不覆盖现有网站、证书或服务，不把本地管理接口暴露到公网。
    新建中转前，请明确让我选择「仅 TCP（默认，连接和传屏照常）」或
    「TCP + 实验性屏幕 UDP」，等我确认再部署。已有中转沿用现有设置。
+   新建仅 TCP 时按上述 Rust 指南和中继仓库 docs/setup.md 部署，不安装 Node 中继。
+   新建时如需 localTls 或实验性屏幕 UDP，请改用本仓库的 Node 手动教程和 docs/client/relay-deployment.md。
+   已有中继缺少所需功能时先说明差异，不要擅自迁移。
    选择 UDP 时，按手动教程仅在共享隧道端口额外放行 IPv4 UDP（含云安全组）。
    各主机的 HTTPS 入口和原 mTLS 隧道继续用 TCP。画质共用默认关闭的 UDP 加速
    复选框。兼容的两端可在 720p/1080p 协商 UDP。2K 和最高 3K 还要求主机、查看器
@@ -60,7 +66,8 @@ docs/client/vps-relay-manual.md 和 docs/client/relay-deployment.md。
 4. 配置可信域名或 IP 证书、自动续期、主机接收新证书并安全加载的完整流程；
    配置中转开机自启与故障重启。不要把一次签发当成续期已经完成。
 5. 验证公网 HTTPS、实际 TLS 证书绑定的 Hub 身份、已配对设备认证、历史同步、
-   未授权访问拒绝，以及中转重启后的恢复；不要向真实 Bot 发测试任务。
+   未授权访问拒绝和测试附件传输。只在独立测试实例验证中转重启后的恢复。
+   不要向真实 Bot 发测试任务。切换正式线路前先征得我同意，并给出回退步骤。
    多台电脑共用中转时，确认每个入口应答的是各自那台主机，其他电脑的线路仍在线。
 6. 给我手机实际填写的 HTTPS 地址、准确的设置路径、必须保持在线的机器、
    已验证项和仍需我在真机验证的项目。不得只以 /health 成功宣称全部完成。
@@ -79,12 +86,15 @@ docs/client/vps-relay-manual.md 和 docs/client/relay-deployment.md。
 
 **多台电脑共用一台 VPS。**一个中转程序可以接多台电脑：所有电脑连同一个隧道端口，
 中转按各自的隧道证书认出是哪一台；每台电脑仍有自己的手机入口端口。给下一台电脑
-配置时仍用上面的说明，并写明 VPS 上已有中转；步骤见
-[给已有中转再加一台电脑](vps-relay-manual.zh-CN.md#8-给已有中转再加一台电脑)。
+配置时说明已有中继的类型，按 [Rust 中继运维指南](https://github.com/cloveric/tarobird-relay/blob/main/docs/operations.md)
+或 [Node 中转教程第 8 步](vps-relay-manual.zh-CN.md#8-给已有中转再加一台电脑)添加。
 
 ## 方式二：自己手动配置
 
-[手动教程](vps-relay-manual.zh-CN.md)提供按执行机器标明的命令和配置，顺序是：
+新建普通 TCP 中继请按 [Rust 部署指南](https://github.com/cloveric/tarobird-relay/blob/main/docs/setup.md)操作。
+使用 Node 中转或实验性屏幕 UDP 时，请按 [Node 手动教程](vps-relay-manual.zh-CN.md)操作。
+
+两种方式都要完成以下步骤。
 
 1. 核对 SSH、原主机状态目录和端口；在私有目录保存凭据。
 2. 在原主机生成 mTLS CA、隧道客户端／服务端证书和业务 HTTPS 私钥。
@@ -93,7 +103,7 @@ docs/client/vps-relay-manual.md 和 docs/client/relay-deployment.md。
 5. 向原 Hub 配置追加监听与出站隧道，空闲时重启同一台主机。
 6. 设置证书续期和加载，再在手机添加线路并完成验收。
 
-已有中转、只是再加一台电脑时不必重装，见教程第 8 步。
+已有中转只需增加主机，请按上文对应版本的说明操作。
 
 命令中的 `192.0.2.10`、`/absolute/path/...` 等均是示例，不能直接作为连接地址。
 手动教程当前面向 macOS/Linux 运行主机和 Debian/Ubuntu VPS；Windows 原生服务

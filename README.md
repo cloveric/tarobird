@@ -373,7 +373,23 @@ Install and sign in to any one engine on the computer that runs your Bots to get
 
 1. [Download the desktop app](https://github.com/cloveric/tarobird/releases/latest). On first launch, make the computer a host, then create a Bot.
 2. Install TaroBird on your phone, scan the QR code on the computer, then enter the 8-digit pairing code there.
-3. Away from home, connect over Tailscale or relay through a VPS. Bots and files stay on your own computer.
+3. Away from home, use Tailscale or [run TaroBird Relay on your VPS](https://github.com/cloveric/tarobird-relay). Your Bots and files stay on your computer.
+
+<a id="relay-prompt"></a>
+<details>
+<summary><b>Copy a setup prompt for your agent · Rust TCP relay</b></summary>
+
+Give this to an agent with terminal access on your computer and authorized SSH access to your VPS. For an existing relay or experimental screen UDP, use the [full guide](docs/client/remote-access.en.md#ask-an-agent-to-configure-it).
+
+```text
+Use this guide to set up a TCP relay for my TaroBird computer on my Linux VPS.
+https://github.com/cloveric/tarobird-relay/blob/main/docs/agent.md
+Check existing services first. Keep my routes and pairings. Never print secrets.
+Use separate test ports. Verify external HTTPS, host identity, an attachment and reconnection.
+Report what you tested and how to roll back. Ask before switching live traffic.
+```
+
+</details>
 
 <a id="setup-steps"></a>
 <details>
@@ -407,7 +423,7 @@ Install and sign in to any one engine on the computer that runs your Bots to get
 
 With every option above, Bots run on your computer, and chats, files and sign-ins stay there, so keep the computer on and online. **The VPS relay only forwards connections; it does not run your Bots.** To keep Bots working while the computer is off, see [running a full host on a VPS](docs/client/host-deployment.md).
 
-> **Let your own agent set up the VPS relay.** Give Codex, Claude Code or another agent the [ready-to-use setup instructions](docs/client/remote-access.en.md#ask-an-agent-to-configure-it), and ask it to follow the project documentation to deploy and verify the relay. The agent needs terminal access on your host computer and authorized SSH access to your VPS.
+> [Copy the Rust TCP setup prompt](#relay-prompt) or [choose a different relay configuration](docs/client/remote-access.en.md).
 
 **Connection options**
 
@@ -457,12 +473,12 @@ Keep Tailscale connected on both devices, and make sure your Tailscale access ru
 
 **Option 2 · VPS relay (recommended: let an AI deploy it)**
 
-1. On the computer, open an AI agent that can use a terminal and SSH, such as Codex or Claude Code. Give it the complete [setup prompt](docs/client/remote-access.en.md#ask-an-agent-to-configure-it) together with the VPS SSH alias and the **path** to your private key (never the key itself). It deploys the relay, issues certificates with automatic renewal, verifies the connection end to end and returns an HTTPS address. To deploy it yourself, follow the [manual guide](docs/client/vps-relay-manual.md).
+1. Set up [TaroBird Relay](https://github.com/cloveric/tarobird-relay) with the [Rust TCP guide](https://github.com/cloveric/tarobird-relay/blob/main/docs/setup.md) or [give the instructions to your agent](#relay-prompt). Keep existing routes. Verify the HTTPS address and host identity before saving.
 2. On the computer, open **Settings → Network & connections → Connection status & routes**. Under **VPS relays for this host**, click **Add VPS relay**, enter the address and click **Verify and save relays**.
 3. If an already paired phone does not receive the new route automatically, open **Me → Connection status & routes → Edit routes → Add VPS relay address**, enter the same address and tap **Save routes**. A new phone can scan the computer's QR code with **VPS relay** selected.
 4. Turn off the phone's Wi-Fi and confirm that it connects over cellular data.
 
-**Several computers on one VPS:** all computers share one relay process and one tunnel port, and each computer takes only one more port for its phones. When you set up the next computer, tell the agent that the VPS already runs a relay and ask it to add the new computer; the existing computers keep their addresses and configuration. [Steps](docs/client/vps-relay-manual.md#8-add-another-computer-to-an-existing-relay)
+**Several computers on one VPS** share one tunnel port. Each computer needs its own public HTTPS port and tunnel credentials. Follow the guide for your existing relay · [Rust](https://github.com/cloveric/tarobird-relay/blob/main/docs/operations.md) or [Node](docs/client/vps-relay-manual.md#8-add-another-computer-to-an-existing-relay).
 
 **Add more computers**
 
