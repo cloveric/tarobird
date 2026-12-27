@@ -16,8 +16,8 @@ separate host; it does not recover the computer's existing history or pairing.
 
 ## Ask an Agent to configure it
 
-For a new TCP relay, use [TaroBird Relay](https://github.com/cloveric/tarobird-relay). You can [copy the short prompt](../../README.md#relay-prompt)
-or follow the [Rust setup guide](https://github.com/cloveric/tarobird-relay/blob/main/docs/setup.md). For existing relays, shared servers or
+For a new relay, use [TaroBird Relay](https://github.com/cloveric/tarobird-relay). You can [copy the short prompt](../../README.md#relay-prompt)
+or follow the [Rust setup guide](https://github.com/cloveric/tarobird-relay/blob/main/docs/setup.en.md). For existing relays, shared servers or
 experimental screen UDP, fill in the full prompt below. Your agent needs terminal
 access on your computer and authorized SSH access to your VPS. Keep passwords,
 private keys and pairing links out of chat.
@@ -25,7 +25,7 @@ private keys and pairing links out of chat.
 ```text
 Configure TaroBird remote phone access through my VPS to my existing computer.
 Repository: https://github.com/cloveric/tarobird
-Rust TCP relay guide: https://github.com/cloveric/tarobird-relay/blob/main/docs/agent.md
+Rust relay guide: https://github.com/cloveric/tarobird-relay/blob/main/docs/agent.md
 Bot host OS and app/source path: <fill in>
 Existing Hub state directory: <path, or inspect the running host to find it>
 VPS SSH alias and local private-key path: <paths only; never paste key contents>
@@ -49,9 +49,9 @@ preserve existing services and do not run the dedicated-VPS firewall installer.
 Before creating a relay, ask me to choose TCP only (default, regular connections
 and screen viewing) or TCP + experimental screen UDP. Wait for my answer before
 deploying. Retain the existing transport settings when adding a host to a relay.
-For a new TCP-only relay use the Rust guide above and docs/setup.md in the relay
-repository. Do not install a second Node service. For new setups with localTls or experimental
-screen UDP follow docs/client/vps-relay-manual.md and docs/client/relay-deployment.md
+Use docs/setup.en.md in the Rust relay repository for new relays. For screen UDP,
+follow docs/screen-udp.md there. Check the VPS IPv4, Host list and UDP port mapping.
+For localTls follow docs/client/vps-relay-manual.md and docs/client/relay-deployment.md
 in the main repository instead. Ask before migrating any existing relay.
 If I choose UDP, allow IPv4 UDP on the shared tunnel port in the VPS firewall
 and cloud security group. Per-host HTTPS and the existing mTLS tunnel still use
@@ -94,8 +94,9 @@ same prompt for the next computer and specify your existing relay. Follow the
 
 ## Set it up manually
 
-For a new TCP relay, follow the [Rust setup guide](https://github.com/cloveric/tarobird-relay/blob/main/docs/setup.md).
-For a Node relay or experimental screen UDP, follow the [Node guide](vps-relay-manual.md).
+For a new relay, follow the [Rust setup guide](https://github.com/cloveric/tarobird-relay/blob/main/docs/setup.en.md).
+For screen acceleration, see the [Rust screen UDP guide](https://github.com/cloveric/tarobird-relay/blob/main/docs/screen-udp.md).
+For Node relays or localTls, follow the [Node guide](vps-relay-manual.md).
 In both cases, locate the existing
 Hub, verify SSH, create separate tunnel and public TLS credentials, install the
 VPS relay, append the host listener/tunnel configuration, arrange renewal and

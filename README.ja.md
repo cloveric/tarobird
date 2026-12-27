@@ -377,15 +377,17 @@ TaroBird は、チャットアプリ（IM）のようなオープンソース・
 
 <a id="relay-prompt"></a>
 <details>
-<summary><b>AI に渡すセットアップ用プロンプト · Rust TCP リレー</b></summary>
+<summary><b>AI に渡すセットアップ用プロンプト · Rust リレー</b></summary>
 
 PC のターミナルと VPS への SSH 接続を許可したエージェントに渡してください。既存のリレーや画面転送用の実験的な UDP を使う場合は[詳しいガイド（英語）](docs/client/remote-access.en.md#ask-an-agent-to-configure-it)をご覧ください。
 
 ```text
-この手順で自分の Linux VPS に TaroBird 用の TCP リレーを構築してください。
+この手順で自分の Linux VPS に TaroBird 用の Rust リレーを構築してください。
 https://github.com/cloveric/tarobird-relay/blob/main/docs/agent.md
 既存のサービスを確認し、接続経路とペアリングを維持してください。秘密鍵は表示しないでください。
+標準の TCP のみか、実験的な画面用 UDP も使うか、導入前に私に確認してください。
 別のポートで外部からの HTTPS 接続、ホストの識別、添付ファイルの転送、再接続をテストしてください。
+UDP を有効にした場合は、実際の映像と TCP への復帰も確認してください。
 結果と元に戻す手順を報告し、本番経路の切り替え前に確認を取ってください。
 ```
 
@@ -423,7 +425,7 @@ https://github.com/cloveric/tarobird-relay/blob/main/docs/agent.md
 
 上のどの方法でも、Bot はあなたのコンピュータ上で動作し、チャット、ファイル、サインイン情報もそこに保存されます。そのため、コンピュータは電源を入れたままオンラインにしておいてください。**VPS リレーは接続を転送するだけで、Bot は実行しません。** コンピュータの電源を切っている間も Bot を動かし続けたい場合は、[VPS でフルホストを実行する](docs/client/host-deployment.md)をご覧ください。
 
-> [Rust TCP リレー用のプロンプトをコピー](#relay-prompt)するか、[その他の設定（英語）](docs/client/remote-access.en.md)をご覧ください。
+> [Rust リレー用のプロンプトをコピー](#relay-prompt)するか、[その他の設定（英語）](docs/client/remote-access.en.md)をご覧ください。
 
 **接続方法**
 
@@ -471,7 +473,7 @@ flowchart TB
 
 **方法 2 · VPS リレー（推奨：AI にデプロイさせる）**
 
-1. [TaroBird Relay の TCP 設定手順](https://github.com/cloveric/tarobird-relay/blob/main/docs/setup.md)に従うか、[プロンプトをコピーして AI に依頼](#relay-prompt)します。既存のルートを残し、HTTPS アドレスとホストの識別情報を確認してから保存してください。
+1. [TaroBird Relay の設定手順](https://github.com/cloveric/tarobird-relay/blob/main/docs/setup.ja.md)に従うか、[プロンプトをコピーして AI に依頼](#relay-prompt)します。既存のルートを残し、HTTPS アドレスとホストの識別情報を確認してから保存してください。
 2. コンピュータで **設定 → ネットワークと接続 → 接続状態とルート** を開きます。**このホストの VPS リレー** で **VPS リレーを追加** をクリックし、アドレスを入力して **検証してリレーを保存** をクリックします。
 3. ペアリング済みのスマートフォンに新しいルートが自動で届かない場合は、**マイページ → 接続状態とルート → ルートを編集 → VPS リレーアドレスを追加** を開き、同じアドレスを入力して **ルートを保存** をタップします。新しいスマートフォンは、**VPS リレー** を選んで表示したコンピュータの QR コードをスキャンできます。
 4. スマートフォンの Wi-Fi をオフにして、モバイルデータ通信で接続できることを確認します。

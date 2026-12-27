@@ -377,16 +377,18 @@ Install and sign in to any one engine on the computer that runs your Bots to get
 
 <a id="relay-prompt"></a>
 <details>
-<summary><b>Copy a setup prompt for your agent · Rust TCP relay</b></summary>
+<summary><b>Copy a setup prompt for your agent · Rust relay</b></summary>
 
 Give this to an agent with terminal access on your computer and authorized SSH access to your VPS. For an existing relay or experimental screen UDP, use the [full guide](docs/client/remote-access.en.md#ask-an-agent-to-configure-it).
 
 ```text
-Use this guide to set up a TCP relay for my TaroBird computer on my Linux VPS.
+Set up a Rust relay for this TaroBird computer on my Linux VPS using this guide.
 https://github.com/cloveric/tarobird-relay/blob/main/docs/agent.md
-Check existing services first. Keep my routes and pairings. Never print secrets.
-Use separate test ports. Verify external HTTPS, host identity, an attachment and reconnection.
-Report what you tested and how to roll back. Ask before switching live traffic.
+Keep my existing routes and pairings. Never print secrets. Check existing services first.
+Ask me to choose TCP (default) or TCP with experimental screen UDP before deployment.
+On separate ports, verify HTTPS from outside, Host identity, an attachment and reconnection.
+If enabled, verify video over UDP and fallback to TCP.
+Report results and rollback steps. Ask before switching live traffic.
 ```
 
 </details>
@@ -423,7 +425,7 @@ Report what you tested and how to roll back. Ask before switching live traffic.
 
 With every option above, Bots run on your computer, and chats, files and sign-ins stay there, so keep the computer on and online. **The VPS relay only forwards connections; it does not run your Bots.** To keep Bots working while the computer is off, see [running a full host on a VPS](docs/client/host-deployment.md).
 
-> [Copy the Rust TCP setup prompt](#relay-prompt) or [choose a different relay configuration](docs/client/remote-access.en.md).
+> [Copy the Rust setup prompt](#relay-prompt) or [choose a different relay configuration](docs/client/remote-access.en.md).
 
 **Connection options**
 
@@ -473,7 +475,7 @@ Keep Tailscale connected on both devices, and make sure your Tailscale access ru
 
 **Option 2 · VPS relay (recommended: let an AI deploy it)**
 
-1. Set up [TaroBird Relay](https://github.com/cloveric/tarobird-relay) with the [Rust TCP guide](https://github.com/cloveric/tarobird-relay/blob/main/docs/setup.md) or [give the instructions to your agent](#relay-prompt). Keep existing routes. Verify the HTTPS address and host identity before saving.
+1. Set up [TaroBird Relay](https://github.com/cloveric/tarobird-relay) with the [Rust guide](https://github.com/cloveric/tarobird-relay/blob/main/docs/setup.en.md) or [give the instructions to your agent](#relay-prompt). Keep existing routes. Verify the HTTPS address and host identity before saving.
 2. On the computer, open **Settings → Network & connections → Connection status & routes**. Under **VPS relays for this host**, click **Add VPS relay**, enter the address and click **Verify and save relays**.
 3. If an already paired phone does not receive the new route automatically, open **Me → Connection status & routes → Edit routes → Add VPS relay address**, enter the same address and tap **Save routes**. A new phone can scan the computer's QR code with **VPS relay** selected.
 4. Turn off the phone's Wi-Fi and confirm that it connects over cellular data.

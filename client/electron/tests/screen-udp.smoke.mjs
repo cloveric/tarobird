@@ -17,6 +17,7 @@ import { deviceProof, hashSecret } from '../../../src/hub/auth.ts';
 import { screenConfigureText } from '../../../src/client-protocol/remote-screen.ts';
 import { SCREEN_RTC_SEQUENCE_START, SCREEN_RTC_HD_FEATURE, screenRtcOfferText } from '../../../src/client-protocol/screen-rtc.ts';
 import { deviceActionProofText } from '../../../src/client-protocol/device-actions.ts';
+import { rustScreenRelay } from './screen-rust-relay.mjs';
 import { RelayServer } from '../../../src/relay/server.ts';
 import { RelayTunnel } from '../../../src/relay/tunnel.ts';
 import { probeScreenUdp } from '../../../src/relay/screen-udp-probe.ts';
@@ -24,7 +25,7 @@ import { deviceFields, enrollTrusted, loginFor, testDevice } from '../../../test
 import { isolatedRoot } from '../isolation.mjs';
 import { helperEnvironment } from '../helper-rpc.mjs';
 
-const { values } = parseArgs({ options: { lab: { type: 'string' }, electron: { type: 'string' }, browser: { type: 'string' }, mode: { type: 'string' },
+const { values } = parseArgs({ options: { 'rust-relay': { type: 'string' }, lab: { type: 'string' }, electron: { type: 'string' }, browser: { type: 'string' }, mode: { type: 'string' },
   'surface-lab': { type: 'string' }, 'before-confirm': { type: 'string' }, quality: { type: 'string' }, 'legacy-peer': { type: 'string' }, 'no-hd-encoder': { type: 'boolean' }, 'udp-disabled': { type: 'boolean' }, 'deny-all-udp': { type: 'boolean' },
   'sustain-seconds': { type: 'string' }, 'disable-while-playing': { type: 'boolean' }, 'stall-hd-decoder': { type: 'boolean' }, 'retry-hd-probes': { type: 'boolean' }, 'direct-video': { type: 'boolean' }, 'interaction': { type: 'boolean' }, 'delay-stamps': { type: 'boolean' } } });
 if (!values.lab || !values.electron || !['chromium', 'webkit'].includes(values.browser ?? 'chromium') || !['relay', 'lan'].includes(values.mode ?? 'relay')) throw new Error('usage: --lab <private .noindex dir> --electron <executable> [--browser chromium|webkit] [--mode relay|lan]');
@@ -35,10 +36,12 @@ if (quality && (!['qhd', 'sharp'].includes(quality) || beforeConfirm)) throw new
 if (legacy && (!quality || !['viewer', 'target'].includes(legacy))) throw new Error('--legacy-peer requires an HD quality and viewer or target');
 const noHdEncoder = values['no-hd-encoder'];
 if (noHdEncoder && (!quality || legacy)) throw new Error('--no-hd-encoder requires an HD quality without a legacy peer');
+const rust = values['rust-relay'];
 const udpDisabled = values['udp-disabled'], denyAllUdp = values['deny-all-udp'], duration = Number(values['sustain-seconds'] ?? 0);
 if ([legacy, noHdEncoder, udpDisabled, denyAllUdp].filter(Boolean).length > 1 || (udpDisabled || denyAllUdp || duration) && !quality)
   throw new Error('HD negative cases require --quality and only one failure mode');
-if (!Number.isInteger(duration) || duration < 0 || duration > 120) throw new Error('--sustain-seconds must be between 0 and 120');
+const maxDuration = rust ? 400 : 120;
+if (!Number.isInteger(duration) || duration < 0 || duration > maxDuration) throw new Error('--sustain-seconds must be between 0 and ' + maxDuration);
 const disableWhilePlaying = values['disable-while-playing'];
 if (disableWhilePlaying && (!quality || mode !== 'relay' || legacy || noHdEncoder || udpDisabled || denyAllUdp))
   throw new Error('--disable-while-playing requires an HD relay session with UDP enabled');
@@ -48,6 +51,8 @@ if (stallHdDecoder && (!quality || legacy || noHdEncoder || denyAllUdp || disabl
 const retryHdProbes = values['retry-hd-probes'] === true;
 if (retryHdProbes && (!quality || [legacy, noHdEncoder, udpDisabled, denyAllUdp, stallHdDecoder].some(Boolean)))
   throw new Error('--retry-hd-probes requires HD UDP without another injected failure');
+if (rust && (!quality || mode !== 'relay' || beforeConfirm || legacy || noHdEncoder || udpDisabled || denyAllUdp || stallHdDecoder || retryHdProbes || disableWhilePlaying))
+  throw new Error('--rust-relay requires an HD relay session with no other failure injection');
 const encoderProbeScript = noHdEncoder
   ? "Object.defineProperty(navigator.mediaCapabilities, 'encodingInfo', { value: async () => ({ supported: false }) });"
   : retryHdProbes ? `{
@@ -88,11 +93,13 @@ const openssl = args => execFileSync('openssl', args, { cwd: run, stdio: 'ignore
 openssl(['req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-keyout', 'ca.key', '-out', 'ca.pem', '-days', '1', '-subj', '/CN=Fixture CA', '-addext', 'basicConstraints=critical,CA:TRUE']);
 const certPair = async (name, purpose) => {
   openssl(['req', '-newkey', 'rsa:2048', '-nodes', '-keyout', name + '.key', '-out', name + '.csr', '-subj', '/CN=' + name + '.test']);
-  await writeFile(path.join(run, name + '.ext'), `subjectAltName=DNS:${name}.test\nextendedKeyUsage=${purpose}\n`);
+  await writeFile(path.join(run, name + '.ext'), `subjectAltName=${rust ? 'IP:127.0.0.1,' : ''}DNS:${name}.test\nextendedKeyUsage=${purpose}\n`);
   openssl(['x509', '-req', '-in', name + '.csr', '-CA', 'ca.pem', '-CAkey', 'ca.key', '-CAcreateserial', '-out', name + '.pem', '-days', '1', '-extfile', name + '.ext']);
   return { key: await readFile(path.join(run, name + '.key')), cert: await readFile(path.join(run, name + '.pem')) };
 };
 const ca = await readFile(path.join(run, 'ca.pem')), serverPair = await certPair('relay', 'serverAuth'), clientPair = await certPair('host', 'clientAuth');
+const hubPair = rust && await certPair('hub', 'serverAuth');
+if (rust) (await import('node:tls')).setDefaultCACertificates([ca.toString()]);
 const fingerprint = new X509Certificate(clientPair.cert).fingerprint256;
 const wait = async (f, ms = 8000) => {
   const deadline = performance.now() + ms;
@@ -111,7 +118,7 @@ try {
     try {
       if (req.url?.startsWith('/?')) { res.writeHead(200, { 'Content-Type': 'text/html' }); res.end('<!doctype html><meta name="viewport" content="width=device-width,initial-scale=1"><div style="position:relative;width:100%;max-width:640px"><canvas tabindex="0" style="width:100%;display:block"></canvas><video muted playsinline autoplay style="position:absolute;inset:0;width:100%;height:100%;object-fit:fill;pointer-events:none;display:none"></video></div><script type="module" src="/viewer.js"></script>'); return; }
       if (req.url === '/viewer.js') { res.writeHead(200, { 'Content-Type': 'text/javascript' }); res.end(scripts); return; }
-      if (req.url === '/fixture') return json(res, 200, { join, url: hub.url.replace('http', 'ws') });
+      if (req.url === '/fixture') return json(res, 200, { join, url: rust ? 'wss://127.0.0.1:' + relay.status.publicPort : hub.url.replace('http', 'ws') });
       if (req.url === '/identity') return json(res, 200, hub.auth.publicKey);
       let body = '';
       for await (const chunk of req) { body += chunk; if (body.length > 16384) throw new Error('oversized test request'); }
@@ -143,7 +150,7 @@ try {
   });
   await new Promise(resolve => web.listen(0, '127.0.0.1', resolve));
   const webUrl = 'http://127.0.0.1:' + web.address().port;
-  hub = await HubServer.start({ stateDir: hostDir, origins: [webUrl], screenUdpRelay: {
+  hub = await HubServer.start({ ...(rust && { tls: hubPair, host: '127.0.0.1', port: 0 }), stateDir: hostDir, origins: [webUrl], screenUdpRelay: {
     endpoint: () => denyAllUdp ? undefined : tunnel?.screenUdpEndpoint,
     lease: () => denyAllUdp ? Promise.resolve(undefined) : tunnel?.screenUdpLease() ?? Promise.resolve(undefined),
   } });
@@ -155,7 +162,7 @@ try {
       else confirm(...args);
     };
   }
-  relay = await RelayServer.start({ publicHost: '127.0.0.1', publicPort: 0, tunnelHost: '127.0.0.1', tunnelPort: 0,
+  relay = rust ? await rustScreenRelay(rust, run, fingerprint, wait) : await RelayServer.start({ publicHost: '127.0.0.1', publicPort: 0, tunnelHost: '127.0.0.1', tunnelPort: 0,
     serverName: 'hub.test', clientFingerprint256: fingerprint, tls: { ca, ...serverPair }, screenUdp: { address: '127.0.0.1', hosts: [fingerprint] } });
   tunnel = new RelayTunnel({ host: '127.0.0.1', port: relay.status.tunnelPort, servername: 'relay.test', tls: { ca, ...clientPair },
     targetHost: '127.0.0.1', targetPort: Number(new URL(hub.url).port) });
@@ -192,7 +199,8 @@ try {
     return (status = await hub.remoteScreen.status(remote.session)).desktop;
   }, 14_000);
   const display = status.desktop.displays[0];
-  const query = 'screenRtc=1' + (interaction ? '&screenCursor=1' : '') + (quality && legacy !== 'viewer' ? '&screenRtcHd=1' : '') + (legacy !== 'viewer' ? '&screenRtcH264=1&screenRtcInput=1' : '');
+  const query = 'screenRtc=1' + (interaction ? '&screenCursor=1' : '') + (quality && legacy !== 'viewer' ? '&screenRtcHd=1' : '') + (legacy !== 'viewer' ? '&screenRtcH264=1&screenRtcInput=1' : '')
+    + (rust ? '&screenRtcHandover=1&screenRtcRelayFirst=1' : '');
   const opened = await fetch(hub.url + '/api/screens/sessions?' + query, { method: 'POST',
     headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + viewer.token },
     body: JSON.stringify({ desktopId: status.desktop.desktopId, displayId: display.id, displayRevision: display.revision,
@@ -203,8 +211,22 @@ try {
   if (!!join.rtc === !!(legacy || udpDisabled)) throw new Error('unexpected RTC negotiation');
   const denied = await postHub({ type: 'prepare', sessionId: join.session.id, generation: join.session.generation, mode: 'relay' }, outsider.token);
   if (denied.status !== 403) throw new Error('ungranted device could reach signaling');
-  browser = await (engine === 'webkit' ? webkit : chromium).launch();
-  const page = await browser.newPage(engine === 'webkit' ? { viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true } : { viewport: { width: 1280, height: 800 } });
+  const spki = rust && createHash('sha256').update(new X509Certificate(hubPair.cert).publicKey.export({ type: 'spki', format: 'der' })).digest('base64');
+  browser = await (engine === 'webkit' ? webkit : chromium).launch(spki && engine === 'chromium' ? { args: ['--ignore-certificate-errors-spki-list=' + spki] } : {});
+  const page = await browser.newPage(engine === 'webkit' ? { ...(rust && { ignoreHTTPSErrors: true }), viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true } : { viewport: { width: 1280, height: 800 } });
+  // Interrupt only packets between the browser and the TURN socket.
+  // Keep the route in the signed offer identical to the actual Rust relay.
+  if (rust) await page.addInitScript(({ tunnelPort, proxyPort }) => {
+    window.RTCPeerConnection = class extends RTCPeerConnection {
+      constructor(config) {
+        for (const ice of config?.iceServers ?? []) {
+          if (ice.urls === 'turn:127.0.0.1:' + tunnelPort + '?transport=udp')
+            ice.urls = 'turn:127.0.0.1:' + proxyPort + '?transport=udp';
+        }
+        super(config);
+      }
+    };
+  }, { tunnelPort: relay.status.tunnelPort, proxyPort: relay.proxyPort });
   if (quality) await page.addInitScript(({ width, height, stall, retry }) => {
     const capabilities = navigator.mediaCapabilities, native = capabilities.decodingInfo.bind(capabilities);
     window.hdDecodeProbes = [];
@@ -348,6 +370,10 @@ try {
     await page.waitForFunction(() => window.receipt.value?.metrics?.bitrateKbps > 0 && window.receipt.value.metrics.sampleCount >= 5);
     if (tamperDenied !== 403) throw new Error('a substituted DTLS fingerprint was accepted');
     const udp = await page.evaluate(() => ({ ...window.receipt, value: window.receipt.value }));
+    if (rust) {
+      relay.status = await relay.health();
+      if (relay.status.hosts[0].active < 2) throw new Error('missing screen sockets through the Rust relay');
+    }
     const relayBytes = relay.status.screenUdp.hosts[0].bytesForwarded;
     let hd;
     if (quality) {
@@ -473,6 +499,18 @@ try {
             height: afterLoss.state.height, codec: afterLoss.state.metrics.codec, fallbackAt: after.fallbackAt, lossAt }));
       recovery = { sameSession: true, changedPixels: true, fallbackMs: Math.round(after.fallbackAt - lossAt), codec: 'h264',
         width: afterLoss.state.width, height: afterLoss.state.height, generation: afterLoss.generation };
+    }
+    if (rust) {
+      const bytes = (await relay.health()).screenUdp.hosts[0].bytesForwarded;
+      relay.restore();
+      await page.waitForFunction(() => window.receipt.value?.metrics?.udpConnected && window.receipt.value.fresh
+        && window.screenSelectedStats?.framesDecoded > 1 && window.receipt.value.metrics.route === 'udp_vps_relay', undefined, { timeout: 80_000 });
+      const resumed = await page.evaluate(() => ({ closed: window.receipt.closed, pixels: window.fixturePixels() }));
+      await page.waitForFunction(pixels => window.fixturePixels().some((value, i) => value !== pixels[i]), resumed.pixels);
+      const sessions = (await hub.remoteScreen.status(remote.session)).sessions;
+      if (resumed.closed || sessions.length !== 1 || sessions[0].id !== join.session.id
+        || (await relay.health()).screenUdp.hosts[0].bytesForwarded <= bytes) throw new Error('screen did not resume via Rust UDP');
+      recovery.udpRestored = true;
     }
     report = { mode, engine, prepareModes, selected: pair, ...(gestures ? { gestures } : {}), ...(hd ? { quality, changedPixels: true, tcpFirst: true, udpEnabled: Boolean(policy?.udpBoost),
       disableWhilePlaying, continuity, recovery } : {}), viewport: page.viewportSize(), denied: denied.status, tamperDenied, udpAcks: udp.udpAcks,
