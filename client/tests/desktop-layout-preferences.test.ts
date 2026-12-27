@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { applyAppearance, restoreAppearance } from "../src/appearance.js";
 import { DEFAULT_DESKTOP_LAYOUT, normalizeDesktopLayout, type DesktopLayout } from "../src/desktop-layout.js";
 import { HostRegistry } from "../src/host-registry.js";
+import { defaultRailKept, normalizeRailKept } from "../src/mobile-rail-kept.js";
 import { ClientCache, defaultPreferences } from "../src/storage.js";
 
 const desktopLayouts: readonly DesktopLayout[] = ["modern", "classic"];
@@ -18,13 +19,17 @@ describe("device-local desktop layout preferences", () => {
       expect(initial.desktopLayout).toBe(DEFAULT_DESKTOP_LAYOUT);
       expect(initial.desktopRailCollapsed).toBe(false);
       expect(initial.mobileRailCollapsed).toBe(false);
+      expect(initial.mobileRailReduced).toBe(false);
+      expect(initial.mobileRailKept).toEqual(["chats", "recent", "teamwork", "me"]);
 
       for (const layout of desktopLayouts) {
-        await preferences.savePreferences({ ...defaultPreferences, desktopLayout: layout, desktopRailCollapsed: layout === "modern", mobileRailCollapsed: layout === "classic" });
+        await preferences.savePreferences({ ...defaultPreferences, desktopLayout: layout, desktopRailCollapsed: layout === "modern", mobileRailCollapsed: layout === "classic", mobileRailReduced: layout === "classic", mobileRailKept: ["projects", "me"] });
         const loaded = await preferences.preferences();
         expect(loaded.desktopLayout).toBe(layout);
         expect(loaded.desktopRailCollapsed).toBe(layout === "modern");
         expect(loaded.mobileRailCollapsed).toBe(layout === "classic");
+        expect(loaded.mobileRailReduced).toBe(layout === "classic");
+        expect(loaded.mobileRailKept).toEqual(["projects", "me"]);
       }
 
       const db = await openDB(databaseName);
@@ -32,8 +37,8 @@ describe("device-local desktop layout preferences", () => {
         const older = { theme: "dark", fontSize: 16 };
         for (const stored of [
           older,
-          { ...older, desktopLayout: "retired", desktopRailCollapsed: "yes", mobileRailCollapsed: "yes" },
-          { ...older, desktopLayout: null, desktopRailCollapsed: null, mobileRailCollapsed: null },
+          { ...older, desktopLayout: "retired", desktopRailCollapsed: "yes", mobileRailCollapsed: "yes", mobileRailReduced: "yes", mobileRailKept: "chats" },
+          { ...older, desktopLayout: null, desktopRailCollapsed: null, mobileRailCollapsed: null, mobileRailReduced: null, mobileRailKept: [] },
         ]) {
           if (store === "registry") await db.put("meta", JSON.stringify(stored), "preferences");
           else await db.put("settings", stored, "preferences");
@@ -42,6 +47,8 @@ describe("device-local desktop layout preferences", () => {
             desktopLayout: DEFAULT_DESKTOP_LAYOUT,
             desktopRailCollapsed: false,
             mobileRailCollapsed: false,
+            mobileRailReduced: false,
+            mobileRailKept: defaultRailKept,
           });
         }
       } finally {
@@ -51,6 +58,12 @@ describe("device-local desktop layout preferences", () => {
       preferences.close();
     }
   });
+});
+
+it("keeps up to four known phone rail pages, in the rail's order", () => {
+  expect(normalizeRailKept(["me", "retired", "chats"])).toEqual(["chats", "me"]);
+  expect(normalizeRailKept(["me", "screen", "teamwork", "overview", "recent"])).toEqual(["recent", "overview", "teamwork", "screen"]);
+  expect(normalizeRailKept(["retired"])).toEqual(defaultRailKept);
 });
 
 describe("startup desktop layout mirror", () => {

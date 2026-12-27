@@ -25,6 +25,8 @@ import { ExpressivePreview } from "./ExpressivePreview.js";
 import { FontSizeSlider } from "./FontSizeSlider.js";
 import { normalizeReplyColors, replyColorOptions } from "./reply-colors.js";
 import { LayoutDensityPicker } from "./LayoutDensityPicker.js";
+import { MobileRailKeptPicker } from "./MobileRailKeptPicker.js";
+import { normalizeRailKept } from "./mobile-rail-kept.js";
 import { useBackAction } from "./back-navigation.js";
 import { useCallback, useContext, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactNode, type RefObject } from "react";
 import { ArrowLeft, AudioLines, Bell, Database, FolderOpen, Check, ChevronLeft, ChevronRight, Globe, Info, Keyboard, Link, MessageCircle, Monitor, Puzzle, QrCode, RefreshCw, ScanLine, Settings2, ShieldCheck, Gauge, X } from "lucide-react";
@@ -682,6 +684,7 @@ export function PreferencesPanel({ connection, preferences, update, close, forge
           </div>
           <p id="animated-avatars-note" className="settings-note muted">{t("让列表头像随 Bot 状态变化。关闭后头像静止，状态提示仍保留，仅影响此设备。")}</p>
           <LayoutDensityPicker value={preferences.layoutDensity} onChange={layoutDensity => update({ ...preferences, layoutDensity })}/>
+          {phone && <MobileRailKeptPicker value={normalizeRailKept(preferences.mobileRailKept)} onChange={mobileRailKept => update({ ...preferences, mobileRailKept })}/>}
           <fieldset className="palette-picker">
             <legend>{t("配色风格")}</legend>
             <p className="settings-note muted">{t("终端 CLI 固定使用深色；其他风格支持浅色、深色和跟随系统。")}</p>

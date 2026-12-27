@@ -58,9 +58,10 @@ test('the phone rail names pages by icon, keeps the Host choice as the title and
     const home = mobileHome(page), rail = home.getByRole('navigation', { name: '主导航', exact: true });
     const hosts = home.locator('.mh-host-trigger');
     await expect(home.locator('.mh-tabbar')).toHaveCount(0);
-    expect(await rail.getByRole('button').evaluateAll(items => items.map(item => [item.getAttribute('aria-label'), item.textContent!.replace(/\d.*/, '')])))
+    const pages = rail.locator('.mh-rail-item');
+    expect(await pages.evaluateAll(items => items.map(item => [item.getAttribute('aria-label'), item.textContent!.replace(/\d.*/, '')])))
       .toEqual([['按对话', ''], ['按 Bot', ''], ['按项目', ''], ['最近', ''], ['全览', ''], ['TeamWork', ''], ['我的', '']]);
-    for (const item of await rail.getByRole('button').all()) {
+    for (const item of await pages.all()) {
       const box = (await item.boundingBox())!;
       expect(box.width).toBeGreaterThanOrEqual(44); expect(box.height).toBeGreaterThanOrEqual(44);
     }
@@ -217,5 +218,77 @@ test('collapsing the phone rail brings the bottom bar and turns the top-left cor
     await expectMobilePage(page, 'byBot');
     await showMobileRail(page, false);
     await expect(home.locator('.mh-view-trigger')).toHaveAccessibleName('按 Bot');
+  });
+});
+
+test('the phone rail can be reduced to the pages this device keeps', async ({ page }) => {
+  await twoHosts(async ({ a, b }) => {
+    await page.setViewportSize({ width: 360, height: 792 });
+    await pairHost(page, a, 'macmini');
+    await pairHost(page, b, 'MacBook Pro', true);
+    await openMobilePage(page, 'chats');
+    const home = mobileHome(page), rail = home.locator('.mh-rail'), arrow = rail.locator('.mh-rail-reduce');
+    const shown = () => rail.locator('.mh-rail-item').evaluateAll(items => items.filter(item => getComputedStyle(item).visibility === 'visible').map(item => (item as HTMLElement).dataset.place));
+    const heights = () => rail.locator('.mh-rail-item:not([data-away])').evaluateAll(items => items.map(item => item.getBoundingClientRect().height));
+    const all = ['chats', 'byBot', 'projects', 'recent', 'overview', 'teamwork', 'me'];
+    expect(await shown()).toEqual(all);
+    const top = async () => (await arrow.boundingBox())!.y, open = await top();
+
+    // Reduced, four pages keep their full size and an even distance.
+    await expect(arrow).toHaveAccessibleName('缩小图标');
+    await arrow.tap();
+    await expect.poll(shown).toEqual(['chats', 'recent', 'teamwork', 'me']);
+    await expect(arrow).toHaveAccessibleName('展开全部图标');
+    await expect(arrow).toHaveAttribute('aria-expanded', 'false');
+    await expect.poll(async () => await top() - open).toBeGreaterThan(130);
+    expect(await heights()).toEqual([44, 44, 44, 44]);
+    const rows = await rail.locator('.mh-rail-item:not([data-away])').evaluateAll(items => items.map(item => Math.round(item.getBoundingClientRect().top)));
+    expect(rows.map(row => row - rows[0]!)).toEqual([0, 44, 88, 132]);
+    await expect(rail.getByRole('button', { name: '全览', exact: true })).toHaveCount(0);
+    await expect(arrow.locator('i')).toHaveCount(0);
+    await mobileNavItem(page, 'recent').tap();
+    await expectMobilePage(page, 'recent');
+    expect(await shown()).toEqual(['chats', 'recent', 'teamwork', 'me']);
+
+    // The page that is open stays visible until another one opens.
+    await arrow.tap();
+    await expect.poll(shown).toEqual(all);
+    await mobileNavItem(page, 'overview').tap();
+    await expectMobilePage(page, 'overview');
+    await arrow.tap();
+    await expect.poll(shown).toEqual(['chats', 'recent', 'overview', 'teamwork', 'me']);
+    await mobileNavItem(page, 'chats').tap();
+    await expect.poll(shown).toEqual(['chats', 'recent', 'teamwork', 'me']);
+
+    // Settings choose which pages stay: at most four, at least one.
+    await openSettings(page);
+    const picker = page.locator('.rail-kept-picker'), choice = (name: string) => picker.getByRole('checkbox', { name, exact: true });
+    await picker.scrollIntoViewIfNeeded();
+    await expect(picker.locator('legend small')).toHaveText('4 / 4');
+    await expect(picker.getByRole('checkbox')).toHaveCount(7);
+    await expect(choice('全览')).toBeDisabled();
+    await choice('按对话').uncheck();
+    await choice('TeamWork').uncheck();
+    await choice('按项目').check();
+    await expect(picker.locator('legend small')).toHaveText('3 / 4');
+    await choice('最近').uncheck();
+    await choice('按项目').uncheck();
+    await expect(choice('我的')).toBeChecked();
+    await expect(choice('我的')).toBeDisabled();
+    await choice('按项目').check();
+    await closeSettings(page);
+    await expectMobilePage(page, 'me');
+    await expect.poll(shown).toEqual(['projects', 'me']);
+
+    // A count on a hidden page moves to the arrow, and this device remembers both choices.
+    await page.reload(); await waitForClientOnline(page);
+    await expect.poll(shown).toEqual(['chats', 'projects', 'me']);
+    await mobileNavItem(page, 'me').tap();
+    await expect.poll(shown).toEqual(['projects', 'me']);
+    await expect(arrow.locator('i')).toBeVisible();
+    await expect(arrow).toHaveAccessibleDescription('2 条未读');
+    await arrow.tap();
+    await expect.poll(shown).toEqual(all);
+    await expect(arrow.locator('i')).toHaveCount(0);
   });
 });
