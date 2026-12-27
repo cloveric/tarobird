@@ -373,7 +373,23 @@ TaroBird 是像聊天软件（IM）一样的开源、自托管 ADE（Agentic Dev
 
 1. [下载桌面版](https://github.com/cloveric/tarobird/releases/latest)，首次启动时点「开始使用」，新建一个 Bot。
 2. 手机装好 TaroBird，扫描电脑上的二维码，再到电脑上输入 8 位配对码。
-3. 外出使用，选 Tailscale 或一台 VPS 做中转。Bot 和文件始终在你自己的电脑上。
+3. 出门后，用 Tailscale 或在自己的 VPS 上搭建 [TaroBird 中继](https://github.com/cloveric/tarobird-relay)。Bot 和文件都留在电脑上。
+
+<a id="relay-prompt"></a>
+<details>
+<summary><b>复制给 AI 的部署提示词 · Rust TCP 中继</b></summary>
+
+把下面这段话交给能使用本机终端、已获准通过 SSH 连接 VPS 的助手。如果已有中继或要用实验性屏幕 UDP，请看[完整说明](docs/client/remote-access.md#方式一让有终端和-ssh-能力的-agent-配置)。
+
+```text
+请按这份指南，在我的 Linux VPS 上给这台 TaroBird 电脑搭建 TCP 中继。
+https://github.com/cloveric/tarobird-relay/blob/main/docs/agent.md
+先检查已有服务，保留原线路和配对，不要输出密钥。
+用独立端口测试外网 HTTPS、主机身份、附件传输和断线重连。
+告诉我实测结果和回退办法，切换正式线路前先问我。
+```
+
+</details>
 
 <a id="setup-steps"></a>
 <details>
@@ -407,7 +423,7 @@ TaroBird 是像聊天软件（IM）一样的开源、自托管 ADE（Agentic Dev
 
 采用上述任一种方式，Bot 都运行在你的电脑上，聊天记录、文件与登录信息也保存在电脑上，因此电脑需保持开机联网。**这里的 VPS 只做中转，不运行 Bot。** 如需在电脑关机后继续运行 Bot，请参阅[在 VPS 上运行完整主机](docs/client/host-deployment.md)。
 
-> **可以让你自己的 Agent 帮忙配置 VPS 中转。** 将[可直接复制的部署说明](docs/client/remote-access.md#方式一让有终端和-ssh-能力的-agent-配置)交给 Codex、Claude Code 等 Agent，让它按项目文档完成部署与连通验证。Agent 需要运行主机上的终端权限，以及你授权的 VPS SSH 访问权限。
+> [复制 Rust TCP 中继部署提示词](#relay-prompt)，或查看[其他中转配置](docs/client/remote-access.md)。
 
 **联机方式对比**
 
@@ -457,12 +473,12 @@ flowchart TB
 
 **方式二 · VPS 中转（推荐交由 AI 部署）**
 
-1. 在电脑上打开具备终端与 SSH 能力的 AI 智能体（如 Codex、Claude Code），将[部署说明](docs/client/remote-access.md#方式一让有终端和-ssh-能力的-agent-配置)完整复制给它，并提供 VPS 的 SSH 别名与私钥**路径**（请勿粘贴私钥内容）。它将完成中转部署、证书签发与自动续期，并实际验证连通性，最终返回一个 HTTPS 地址。如需手动部署，请参阅[手动部署教程](docs/client/vps-relay-manual.zh-CN.md)。
+1. 按 [TaroBird Relay 的 TCP 部署指南](https://github.com/cloveric/tarobird-relay/blob/main/docs/setup.md)自建中继，或[复制提示词交给 AI](#relay-prompt)。保留原线路，确认 HTTPS 地址和主机身份后再保存。
 2. 在电脑上打开 **设置 → 网络与连接 → 连接状态与线路**，在「本机 VPS 中转」下点击 **添加 VPS 中转**，填入该地址后点击 **验证并保存中转**。
 3. 已配对的手机若未自动获得新线路，可在 **我的 → 连接状态与线路 → 编辑线路 → 添加 VPS 中转地址** 中填入同一地址并 **保存线路**。新手机可直接扫描电脑上的二维码，连接方式选择 **VPS 中转**。
 4. 关闭手机 Wi-Fi，使用蜂窝网络确认可以连接。
 
-**多台电脑共用一台 VPS**：所有电脑共用一个中转程序和一个隧道端口，每台电脑只需再占一个手机入口端口。给下一台电脑部署时，告诉 Agent 这台 VPS 上已有中转，让它把新电脑加进去；原有电脑的地址和配置不变。[步骤](docs/client/vps-relay-manual.zh-CN.md#8-给已有中转再加一台电脑)
+**多台电脑共用一台 VPS** 时可共用隧道端口，每台电脑单独分配 HTTPS 入口和隧道凭据。按已有中继选择[Rust 版加主机步骤](https://github.com/cloveric/tarobird-relay/blob/main/docs/operations.md)或 [Node 版加主机步骤](docs/client/vps-relay-manual.zh-CN.md#8-给已有中转再加一台电脑)。
 
 **添加更多电脑**
 

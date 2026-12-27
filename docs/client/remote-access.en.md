@@ -16,15 +16,16 @@ separate host; it does not recover the computer's existing history or pairing.
 
 ## Ask an Agent to configure it
 
-Use a terminal-capable Agent such as Codex or Claude Code on the Bot host. It
-needs access to the repository and your authorized SSH connection. A chat-only
-assistant cannot deploy the service. In the app's Connection settings, expand
-**VPS relay instructions for a deployment Bot** to copy the prompt. You can
-also replace the placeholders in the full prompt below and give it to the Agent:
+For a new TCP relay, use [TaroBird Relay](https://github.com/cloveric/tarobird-relay). You can [copy the short prompt](../../README.md#relay-prompt)
+or follow the [Rust setup guide](https://github.com/cloveric/tarobird-relay/blob/main/docs/setup.md). For existing relays, shared servers or
+experimental screen UDP, fill in the full prompt below. Your agent needs terminal
+access on your computer and authorized SSH access to your VPS. Keep passwords,
+private keys and pairing links out of chat.
 
 ```text
 Configure TaroBird remote phone access through my VPS to my existing computer.
 Repository: https://github.com/cloveric/tarobird
+Rust TCP relay guide: https://github.com/cloveric/tarobird-relay/blob/main/docs/agent.md
 Bot host OS and app/source path: <fill in>
 Existing Hub state directory: <path, or inspect the running host to find it>
 VPS SSH alias and local private-key path: <paths only; never paste key contents>
@@ -33,20 +34,25 @@ This project's relay already on the VPS: <yes / no; inspect if unsure>
 Public entry: <existing domain, or IPv4 with a trusted IP certificate>
 Screen transport for a new relay: <TCP only (default) / TCP + experimental screen UDP; ask me if blank>
 
-Read AGENTS.md, docs/entrypoint-map.md, docs/client/remote-access.en.md,
-docs/client/vps-relay-manual.md and docs/client/relay-deployment.md first.
+Read AGENTS.md, docs/entrypoint-map.md and docs/client/remote-access.en.md first.
 The VPS is only a relay. Preserve the existing Hub identity, Bots, history and
 device enrollment. Do not create a replacement Hub or migrate the Bots.
 
 Inventory and back up the existing configuration. Verify SSH host identity.
-If the VPS already runs this project's relay, add this computer to it (manual
-step 8): reuse its tunnel port, add one public port, install no second relay and
+For an existing relay, identify the implementation first. Add a host using
+docs/operations.md in the relay repository for Rust or step 8 in this repository's
+docs/client/vps-relay-manual.md for Node. Stop and ask about managed or unknown services.
+Reuse the tunnel port, add one public port, install no second relay and
 leave the existing computers' configuration, ports and routes unchanged.
 Otherwise use unused public HTTPS and mutual-TLS tunnel ports. On a shared VPS,
 preserve existing services and do not run the dedicated-VPS firewall installer.
 Before creating a relay, ask me to choose TCP only (default, regular connections
 and screen viewing) or TCP + experimental screen UDP. Wait for my answer before
 deploying. Retain the existing transport settings when adding a host to a relay.
+For a new TCP-only relay use the Rust guide above and docs/setup.md in the relay
+repository. Do not install a second Node service. For new setups with localTls or experimental
+screen UDP follow docs/client/vps-relay-manual.md and docs/client/relay-deployment.md
+in the main repository instead. Ask before migrating any existing relay.
 If I choose UDP, allow IPv4 UDP on the shared tunnel port in the VPS firewall
 and cloud security group. Per-host HTTPS and the existing mTLS tunnel still use
 TCP. Compatible endpoints can negotiate UDP at 720p/1080p. 2K and Up to 3K
@@ -57,8 +63,9 @@ original computer. Only the explicit relay server credentials belong on the VPS.
 Configure a trusted public certificate, renewal, safe delivery and loading on
 the host, service startup and recovery. Certificate issuance alone is not renewal.
 Verify public TLS, certificate-bound Hub identity, signed device authentication,
-history sync, unauthorized access rejection and relay restart recovery without
-sending test jobs to real Bots. A successful /health response is not completion.
+history sync, test attachment transfer and rejection of unauthorized requests.
+Test restart recovery only on an isolated instance. Never send test jobs to real Bots.
+Explain rollback and ask before switching live routes. A successful /health response is not completion.
 With several computers on one relay, confirm that each public port answers as its
 own host and that the other computers stay connected.
 Provide the actual phone HTTPS address and settings steps, required online
@@ -82,18 +89,20 @@ without that dedicated-server firewall policy.
 **Several computers on one VPS.** One relay process serves several computers. They
 all connect to the same tunnel port and the relay tells them apart by their tunnel
 certificates; each computer still has its own public port for its phones. Use the
-same prompt for the next computer and state that the VPS already runs a relay; see
-[Add another computer to an existing relay](vps-relay-manual.md#8-add-another-computer-to-an-existing-relay).
+same prompt for the next computer and specify your existing relay. Follow the
+[Rust operations guide](https://github.com/cloveric/tarobird-relay/blob/main/docs/operations.md) or [step 8 for Node](vps-relay-manual.md#8-add-another-computer-to-an-existing-relay).
 
 ## Set it up manually
 
-Follow [the command-by-command guide](vps-relay-manual.md): locate the existing
+For a new TCP relay, follow the [Rust setup guide](https://github.com/cloveric/tarobird-relay/blob/main/docs/setup.md).
+For a Node relay or experimental screen UDP, follow the [Node guide](vps-relay-manual.md).
+In both cases, locate the existing
 Hub, verify SSH, create separate tunnel and public TLS credentials, install the
 VPS relay, append the host listener/tunnel configuration, arrange renewal and
 verify the phone connection. Commands are labelled by the machine that runs them.
 The examples target macOS/Linux hosts and a Debian/Ubuntu VPS. Windows requires
 its native service/task setup instead of the Unix service commands. To add a
-computer to a relay that already exists, follow step 8 instead of reinstalling.
+computer to an existing relay, follow the instructions for that implementation above.
 
 ## Configure an already-paired phone
 

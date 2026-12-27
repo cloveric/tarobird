@@ -16,6 +16,7 @@ The English overview is now the main [README](README.md). It is kept current the
 - [Conversation workspace](README.md#workspace-rail): environment, tasks, files and Bot messages beside a chat
 - [Bot isolation and sharing](docs/details.md#bot-isolation-and-sharing): conversation context, shared persona and files, session recovery and access boundaries
 - [Product guide](docs/product-guide.md): flows, setting scopes, sync and current limitations
+- [TaroBird Relay](https://github.com/cloveric/tarobird-relay) · [Copy the TCP relay setup prompt](README.md#relay-prompt)
 - [Remote phone access](docs/client/remote-access.en.md): Agent setup, manual VPS relay deployment and phone routes
 - [中文首页](README.zh-CN.md)
 - [日本語のトップページ](README.ja.md)

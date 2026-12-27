@@ -2812,6 +2812,42 @@
           "fingerprint": "ffe6deda608686b5edbe952091ac123bcfe2b4d8f247c76778ce7b05e30a606d"
         }
       ]
+    },
+    {
+      "path": "README.md",
+      "sha256": "9c079c5971676fad0a1c7fbb552c1e81c8caa0a9b64180d8f6c7f9e9dc3ac201",
+      "reviewer": "codex",
+      "note": "Verified the public project contact row against the published README. Only relay links and setup instructions changed.",
+      "findings": [
+        {
+          "kind": "personal-email",
+          "fingerprint": "ca0dbeb4ea5ac20be37c2b620413fedbcbe8a3d032b9561d9de1fac82f0147c2"
+        }
+      ]
+    },
+    {
+      "path": "README.zh-CN.md",
+      "sha256": "d68c6634c97035ae41b81a2be2bb94898e3b03fe6a0f6c3b406709d2b4501bad",
+      "reviewer": "codex",
+      "note": "Verified the public project contact row against the published README. Only relay links and setup instructions changed.",
+      "findings": [
+        {
+          "kind": "personal-email",
+          "fingerprint": "ca0dbeb4ea5ac20be37c2b620413fedbcbe8a3d032b9561d9de1fac82f0147c2"
+        }
+      ]
+    },
+    {
+      "path": "README.ja.md",
+      "sha256": "8d7bb4aae7f28d6c7b1f0e66238c7afda32cc7767acb21723c9c863b4fe69074",
+      "reviewer": "codex",
+      "note": "Verified the public project contact row against the published README. Only relay links and setup instructions changed.",
+      "findings": [
+        {
+          "kind": "personal-email",
+          "fingerprint": "ca0dbeb4ea5ac20be37c2b620413fedbcbe8a3d032b9561d9de1fac82f0147c2"
+        }
+      ]
     }
   ]
 }

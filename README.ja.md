@@ -373,7 +373,23 @@ TaroBird は、チャットアプリ（IM）のようなオープンソース・
 
 1. [デスクトップ版をダウンロード](https://github.com/cloveric/tarobird/releases/latest)します。初回起動時にこのコンピュータをホストにして、Bot を作成します。
 2. スマートフォンに TaroBird を入れて PC の QR コードをスキャンし、PC 側で 8 桁のペアリングコードを入力します。
-3. 外出先では、Tailscale か VPS の中継で接続します。Bot とファイルは自分の PC に残ります。
+3. 外出先では Tailscale を使うか、[自分の VPS に TaroBird Relay を設置](https://github.com/cloveric/tarobird-relay)します。Bot とファイルは自分の PC に残ります。
+
+<a id="relay-prompt"></a>
+<details>
+<summary><b>AI に渡すセットアップ用プロンプト · Rust TCP リレー</b></summary>
+
+PC のターミナルと VPS への SSH 接続を許可したエージェントに渡してください。既存のリレーや画面転送用の実験的な UDP を使う場合は[詳しいガイド（英語）](docs/client/remote-access.en.md#ask-an-agent-to-configure-it)をご覧ください。
+
+```text
+この手順で自分の Linux VPS に TaroBird 用の TCP リレーを構築してください。
+https://github.com/cloveric/tarobird-relay/blob/main/docs/agent.md
+既存のサービスを確認し、接続経路とペアリングを維持してください。秘密鍵は表示しないでください。
+別のポートで外部からの HTTPS 接続、ホストの識別、添付ファイルの転送、再接続をテストしてください。
+結果と元に戻す手順を報告し、本番経路の切り替え前に確認を取ってください。
+```
+
+</details>
 
 <a id="setup-steps"></a>
 <details>
@@ -407,7 +423,7 @@ TaroBird は、チャットアプリ（IM）のようなオープンソース・
 
 上のどの方法でも、Bot はあなたのコンピュータ上で動作し、チャット、ファイル、サインイン情報もそこに保存されます。そのため、コンピュータは電源を入れたままオンラインにしておいてください。**VPS リレーは接続を転送するだけで、Bot は実行しません。** コンピュータの電源を切っている間も Bot を動かし続けたい場合は、[VPS でフルホストを実行する](docs/client/host-deployment.md)をご覧ください。
 
-> **VPS リレーの構築は自分のエージェントに任せられます。** Codex、Claude Code などのエージェントに[そのまま使えるセットアップ手順](docs/client/remote-access.en.md#ask-an-agent-to-configure-it)を渡し、プロジェクトのドキュメントに従ってリレーをデプロイ・検証するよう依頼してください。エージェントには、ホストコンピュータ上のターミナルへのアクセスと、VPS への許可済みの SSH アクセスが必要です。
+> [Rust TCP リレー用のプロンプトをコピー](#relay-prompt)するか、[その他の設定（英語）](docs/client/remote-access.en.md)をご覧ください。
 
 **接続方法**
 
@@ -455,12 +471,12 @@ flowchart TB
 
 **方法 2 · VPS リレー（推奨：AI にデプロイさせる）**
 
-1. コンピュータで、Codex や Claude Code など、ターミナルと SSH を使える AI エージェントを開きます。[セットアッププロンプト](docs/client/remote-access.en.md#ask-an-agent-to-configure-it)の全文を、VPS の SSH エイリアスと秘密鍵の **パス**（鍵そのものは決して渡さないでください）と一緒に渡します。エージェントはリレーをデプロイし、自動更新付きの証明書を発行し、エンドツーエンドで接続を検証して、HTTPS アドレスを返します。自分でデプロイする場合は[手動ガイド](docs/client/vps-relay-manual.md)に従ってください。
+1. [TaroBird Relay の TCP 設定手順](https://github.com/cloveric/tarobird-relay/blob/main/docs/setup.md)に従うか、[プロンプトをコピーして AI に依頼](#relay-prompt)します。既存のルートを残し、HTTPS アドレスとホストの識別情報を確認してから保存してください。
 2. コンピュータで **設定 → ネットワークと接続 → 接続状態とルート** を開きます。**このホストの VPS リレー** で **VPS リレーを追加** をクリックし、アドレスを入力して **検証してリレーを保存** をクリックします。
 3. ペアリング済みのスマートフォンに新しいルートが自動で届かない場合は、**マイページ → 接続状態とルート → ルートを編集 → VPS リレーアドレスを追加** を開き、同じアドレスを入力して **ルートを保存** をタップします。新しいスマートフォンは、**VPS リレー** を選んで表示したコンピュータの QR コードをスキャンできます。
 4. スマートフォンの Wi-Fi をオフにして、モバイルデータ通信で接続できることを確認します。
 
-**1 台の VPS で複数のコンピュータ：** すべてのコンピュータが 1 つのリレープロセスと 1 つのトンネルポートを共有し、各コンピュータが追加で使うのはスマートフォン用のポート 1 つだけです。次のコンピュータを設定するときは、その VPS ですでにリレーが動いていることをエージェントに伝え、新しいコンピュータを追加するよう依頼してください。既存のコンピュータのアドレスと設定はそのまま保たれます。[手順](docs/client/vps-relay-manual.md#8-add-another-computer-to-an-existing-relay)
+**複数の PC で 1 台の VPS を使う場合**、トンネルポートを共有できます。HTTPS ポートとトンネルの認証情報は PC ごとに用意します。既存のリレーに合わせて [Rust 版](https://github.com/cloveric/tarobird-relay/blob/main/docs/operations.md) または [Node 版](docs/client/vps-relay-manual.md#8-add-another-computer-to-an-existing-relay) の手順で追加してください。
 
 **コンピュータを追加する**
 
