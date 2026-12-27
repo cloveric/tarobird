@@ -106,7 +106,16 @@ async function roundtrip(engine: "codex" | "claude", bin: string) {
   const task = await local("send", { text: TASK, attachments: [] }, chat.conversationId);
   // The real CLI is now answering the task; the provider holds that response.
   await until(() => provider.held(), 90_000);
-  const steered = await local("send", { text: STEER, attachments: [], delivery: "steer" }, chat.conversationId);
+  // Mix the legacy first steer with task-bound corrections. The fourth must
+  // reach the same turn before the first model response is released.
+  const followUp = { attachments: [], delivery: "steer", followUpTo: task.messageId };
+  for (let i = 1; i <= 3; i++) {
+    const data = i === 1 ? { attachments: [], delivery: "steer" } : followUp;
+    const prior = await local("send", { ...data, text: `PRIOR_CORRECTION_${i}` }, chat.conversationId);
+    expect(prior.delivery).toMatchObject({ actual: "steered", turn: { messageId: task.messageId } });
+  }
+  const steered = await local("send", { ...followUp, text: STEER }, chat.conversationId);
+  expect(steered.delivery.actual).toBe("steered");
   provider.release();
   let result: any;
   await until(async () => { result = await local("wait", { messageId: steered.messageId }, chat.conversationId); return result.status !== "pending"; }, 90_000);
@@ -116,12 +125,13 @@ async function roundtrip(engine: "codex" | "claude", bin: string) {
 
 for (const engine of ["codex", "claude"] as const) {
   const bin = engine === "codex" ? process.env.TAROBIRD_STEER_REAL_CODEX : process.env.TAROBIRD_STEER_REAL_CLAUDE;
-  it.skipIf(!bin)(`merges a Bot's steer into a live real ${engine} turn and returns that turn's final reply`, async () => {
+  it.skipIf(!bin)(`merges a Bot's fourth correction into a live real ${engine} turn and returns that turn's final reply`, async () => {
     const { steered, result, taskResult, task, provider, hub } = await roundtrip(engine, bin!);
     expect(steered).toMatchObject({ status: "steered", delivery: { requested: "steer", actual: "steered", turn: { messageId: task.messageId } } });
     // The engine's next model request carries the attributed text; it was never a separate task.
     const carrying = provider.bodies.filter(body => body.includes("STEER_MARKER_TEXT"));
     expect(carrying.length).toBeGreaterThan(0);
+    for (let i = 1; i <= 3; i++) expect(provider.bodies.some(body => body.includes(`PRIOR_CORRECTION_${i}`))).toBe(true);
     expect(carrying[0]).toContain("[Host: cross-Bot message merged into THIS turn");
     expect(carrying[0]).toContain("Authenticated source identifiers");
     expect(carrying[0]).toMatch(/BOT-TEXT-[0-9a-f]{24}(\\n|\n)STEER_MARKER_TEXT/);
