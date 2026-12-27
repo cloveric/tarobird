@@ -33,10 +33,19 @@ export async function showMobileRail(page: Page, shown = true, action: 'click' |
   await mobileHome(page).locator('.mh-rail-toggle')[action]();
   await expect(mobileHome(page)).toHaveAttribute('data-rail', shown ? 'open' : 'collapsed');
 }
+/** The open rail starts with only its kept pages; the arrow brings the others. */
+export async function showAllRailPages(page: Page, action: 'click' | 'tap' = 'click') {
+  const arrow = mobileHome(page).locator('.mh-rail-reduce[aria-expanded="false"]');
+  if (await arrow.count()) await arrow[action]();
+  await expect(arrow).toHaveCount(0);
+  // The icons unfold; measure them at rest.
+  await expect.poll(() => mobileHome(page).locator('.mh-rail-item').evaluateAll(items => Math.min(...items.map(item => item.getBoundingClientRect().height)))).toBeGreaterThanOrEqual(44);
+}
 /** Every page has an icon in the open rail except the Bot status page, which
  * belongs to the bottom bar. */
 export async function openMobilePage(page: Page, place: MobilePlace, action: 'click' | 'tap' = 'click') {
   await showMobileRail(page, place !== 'bots', action);
+  if (await mobileNavItem(page, place).getAttribute('data-away') !== null) await showAllRailPages(page, action);
   // Pressing 最近 while it is open would leave it.
   if (place !== 'recent' || await mobileNavItem(page, place).getAttribute('aria-current') !== 'page') await mobileNavItem(page, place)[action]();
   await expectMobilePage(page, place);

@@ -3,7 +3,7 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { HubServer } from '../../src/hub/server.js';
-import { expectMobilePage, mobileHome, mobileNavItem, openMobilePage, openMobileViewMenu, showMobileRail, waitForClientOnline } from './fixtures/mobile.js';
+import { expectMobilePage, mobileHome, mobileNavItem, openMobilePage, openMobileViewMenu, showAllRailPages, showMobileRail, waitForClientOnline } from './fixtures/mobile.js';
 import { preparePairing } from './fixtures/pairing-invite.js';
 import { closeSettings, openSettings } from './fixtures/settings.js';
 
@@ -55,6 +55,7 @@ test('the phone rail names pages by icon, keeps the Host choice as the title and
     await pairHost(page, a, 'macmini');
     await pairHost(page, b, 'MacBook Pro', true);
     await openMobilePage(page, 'chats');
+    await showAllRailPages(page);
     const home = mobileHome(page), rail = home.getByRole('navigation', { name: '主导航', exact: true });
     const hosts = home.locator('.mh-host-trigger');
     await expect(home.locator('.mh-tabbar')).toHaveCount(0);
@@ -231,7 +232,12 @@ test('the phone rail can be reduced to the pages this device keeps', async ({ pa
     const shown = () => rail.locator('.mh-rail-item').evaluateAll(items => items.filter(item => getComputedStyle(item).visibility === 'visible').map(item => (item as HTMLElement).dataset.place));
     const heights = () => rail.locator('.mh-rail-item:not([data-away])').evaluateAll(items => items.map(item => item.getBoundingClientRect().height));
     const all = ['chats', 'byBot', 'projects', 'recent', 'overview', 'teamwork', 'me'];
-    expect(await shown()).toEqual(all);
+    // A new device starts with four pages, and one that brought back the others keeps them.
+    await expect.poll(shown).toEqual(['chats', 'recent', 'teamwork', 'me']);
+    await arrow.tap();
+    await expect.poll(shown).toEqual(all);
+    await page.reload(); await waitForClientOnline(page);
+    await expect.poll(shown).toEqual(all);
     const top = async () => (await arrow.boundingBox())!.y, open = await top();
 
     // Reduced, four pages keep their full size and an even distance.

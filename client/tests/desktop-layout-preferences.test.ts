@@ -19,7 +19,7 @@ describe("device-local desktop layout preferences", () => {
       expect(initial.desktopLayout).toBe(DEFAULT_DESKTOP_LAYOUT);
       expect(initial.desktopRailCollapsed).toBe(false);
       expect(initial.mobileRailCollapsed).toBe(false);
-      expect(initial.mobileRailReduced).toBe(false);
+      expect(initial.mobileRailReduced).toBe(true);
       expect(initial.mobileRailKept).toEqual(["chats", "recent", "teamwork", "me"]);
 
       for (const layout of desktopLayouts) {
@@ -47,7 +47,7 @@ describe("device-local desktop layout preferences", () => {
             desktopLayout: DEFAULT_DESKTOP_LAYOUT,
             desktopRailCollapsed: false,
             mobileRailCollapsed: false,
-            mobileRailReduced: false,
+            mobileRailReduced: true,
             mobileRailKept: defaultRailKept,
           });
         }
