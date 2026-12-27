@@ -122,7 +122,7 @@ export function NetworkManager({ page, savedHosts, entries, browserUnavailablePe
   /** This device pairs with another host (the existing pairing screen). */
   addHost: () => void;
   /** Only the desktop shell can invite this computer into a network. */
-  openRelayDraft?: (hostId: string, conversationId: string) => void;
+  openRelayDraft?: (target: ConnectedHost, conversationId: string) => void;
   openBots?: (registration: string, action: "view" | "create") => void;
   /** Optional: open device approval on this host: the selected network's
    * coordinator, otherwise the opening host or the only manageable host. */
@@ -460,7 +460,7 @@ export function NetworkManager({ page, savedHosts, entries, browserUnavailablePe
     setRename(undefined); setError("");
     if (direct) page.exit(); else setDetails(undefined);
   }
-  const leaveRoutePage = () => { if (routePage?.relayBot) { page.exit(); return; } setRoutePage(undefined); setRoutesRead(value => value + 1); };
+  const leaveRoutePage = () => { if (routePage?.relayBot && !routeDirty) { page.leave(() => {}); return; } setRoutePage(undefined); setRoutesRead(value => value + 1); };
   function closeRoutePage() {
     if (busyRef.current || routeBusy) return;
     if (routeDirty) setDiscardRoute(true); else leaveRoutePage();
@@ -1209,7 +1209,7 @@ export function NetworkManager({ page, savedHosts, entries, browserUnavailablePe
     </div>
     {detailsShown && <NetworkSubpage phone={page.phone} hidden={view !== "details"} title={detailTitle} busy={pageBusy} back={closeDetails} className="network-detail" named badge={tags(details!, true)} edit={renameButton} aside={detailStatus}>{detailContent}</NetworkSubpage>}
     {routeEntry && routePage && <NetworkSubpage phone={page.phone} title={routeTitleText} parent={routePage.relayBot ? t("返回对话") : detailTitle} backLabel={routePage.relayBot ? t("返回对话") : undefined} busy={pageBusy} back={closeRoutePage} className="computer-route"><RuntimeHostContext.Provider value={hostName(routeEntry)}><ComputerRoutePage key={`${routeEntry.host.registrationId}:${routePage.kind}`} connection={connectionOf(routeEntry)!} target={routePage}
-      openRelayDraft={openRelayDraft && routeEntry.host.publicKey === localHostKey ? id => openRelayDraft(routeEntry.host.id, id) : undefined}
+      openRelayDraft={openRelayDraft && routeEntry.host.publicKey === localHostKey ? id => openRelayDraft(routeEntry, id) : undefined}
       dirtyChange={setRouteDirty} busyChange={setRouteBusy}/></RuntimeHostContext.Provider></NetworkSubpage>}
     {networkOpen && network && <NetworkSubpage phone={page.phone} hidden={view !== "network"} title={network.name} named aside={<span className={`network-member-status${state.tone === "ok" ? " is-online" : ""}`} data-tone={state.tone}><i aria-hidden="true"/>{state.label}</span>} busy={pageBusy} back={() => viewBack.current()}>{networkSwitch}{notices}{summary}{revokedSection}{help}</NetworkSubpage>}
     {view === "balancing" && <NetworkSubpage phone={page.phone} title={viewTitle} back={() => setBalancingOpen(false)}>{page.balancing?.content}</NetworkSubpage>}

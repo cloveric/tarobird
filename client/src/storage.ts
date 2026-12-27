@@ -1536,9 +1536,15 @@ export class ClientCache {
     const tx = await this.write(["conversationDrafts"]);
     const settings = tx.objectStore("settings");
     const current = await settings.get("identity") as Identity | undefined;
-    if (!current || draftOwner(current) !== draftOwner(identity)) { tx.abort(); throw new Error("draft_identity_changed"); }
+    // A stale response can arrive after a device is unpaired or revoked.
+    const pairing = JSON.stringify([identity.deviceId, identity.hubPublicKey]);
+    const changed = !current || draftOwner(current) !== draftOwner(identity);
+    if (changed || await settings.get("revokedIdentity") === pairing) {
+      await tx.done;
+      throw new Error(changed ? "draft_identity_changed" : "draft_identity_revoked");
+    }
     const key = `draft:${id}`;
-    const empty = !await settings.get(key) && !await tx.objectStore("conversationDrafts").get(id);
+    const empty = await settings.get(key) === undefined && !await tx.objectStore("conversationDrafts").get(id);
     if (empty) await settings.put(text, key);
     await tx.done;
     if (empty) this.draftsChanged();

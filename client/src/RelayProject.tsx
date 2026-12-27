@@ -1,4 +1,4 @@
-import { useLayoutEffect, useRef, useState } from "react";
+import { useLayoutEffect, useRef, useState, type RefObject } from "react";
 import { ArrowUpRight, BookOpen, ChevronDown, ChevronRight, CircleHelp, Copy, Link, MonitorPlay, Server, SquarePen } from "lucide-react";
 import type { Conversation } from "../../src/client-protocol/index.js";
 import type { HubConnection } from "./connection.js";
@@ -34,19 +34,23 @@ function availableBots(connection: HubConnection) {
   return (state.bots ?? []).filter(bot => !isDispatcher(bot) && !bot.deletedAt && bot.online);
 }
 
-type Attempt = { action: string; botId: string; conversation?: Conversation };
+export type RelayDraftAttempt = {
+  action: string; botId: string; hostKey: string | undefined; deviceId: string;
+  conversation?: Conversation; saved?: boolean;
+};
 
-export function RelayProject({ connection, initialBot, existing, enterAddress, openDraft, busyChange }: {
+export function RelayProject({ connection, initialBot, existing, enterAddress, openDraft, busyChange, attempt }: {
+  attempt: RefObject<RelayDraftAttempt | undefined>;
   connection: HubConnection; initialBot?: string; existing: boolean; enterAddress: () => void;
   openDraft?: (id: string) => void; busyChange: (busy: boolean) => void;
 }) {
   const locale = useLocale(), links = relayLinks(locale);
   const bots = openDraft ? availableBots(connection) : [];
-  const [choice, setChoice] = useState(() => initialBot ?? (bots.length === 1 ? bots[0].id : ""));
+  const [choice, setChoice] = useState(() => attempt.current?.botId ?? initialBot ?? (bots.length === 1 ? bots[0].id : ""));
   const bot = bots.find(value => value.id === choice);
   const [expanded, setExpanded] = useState(false);
   const [busy, setBusy] = useState(false), [error, setError] = useState(""), [copied, setCopied] = useState(false);
-  const attempt = useRef<Attempt>(undefined), submitting = useRef(false), mounted = useRef(false);
+  const submitting = useRef(false), mounted = useRef(false);
   useLayoutEffect(() => {
     mounted.current = true;
     return () => { mounted.current = false; busyChange(false); };
@@ -56,24 +60,32 @@ export function RelayProject({ connection, initialBot, existing, enterAddress, o
     if (submitting.current || !openDraft || !bot || !availableBots(connection).some(value => value.id === bot.id)) return;
     submitting.current = true; setBusy(true); busyChange(true); setError("");
     const text = relaySetupPrompt();
-    const receipt: Attempt = attempt.current ??= { action: `relay_${crypto.randomUUID()}`, botId: bot.id };
+    const { hubPublicKey: hostKey, deviceId } = connection.identity;
     try {
+      if (!attempt.current || attempt.current.botId !== bot.id || attempt.current.hostKey !== hostKey || attempt.current.deviceId !== deviceId) {
+        attempt.current = { action: `relay_${crypto.randomUUID()}`, botId: bot.id, hostKey, deviceId };
+      }
+      const receipt = attempt.current;
       // Retry the same creation if its receipt was lost. Only the confirmed
       // conversation gets a local draft. There is no send or queue operation.
       receipt.conversation ??= await connection.createConversation({
         v: 1, type: "conversation.create", conversationType: "direct", botIds: [receipt.botId],
         title: t("搭建中转 · {0}", bot.name).slice(0, 256), titleFromFirstPrompt: true, clientActionId: receipt.action,
       });
+      if (!mounted.current || attempt.current !== receipt || !availableBots(connection).some(value => value.id === receipt.botId)) return;
       const chat = receipt.conversation;
       if (chat.archived || chat.botIds.length !== 1 || chat.botIds[0] !== receipt.botId || chat.titleFromFirstPrompt !== true
-        || !await connection.cache.seedDraft(chat.id, text, connection.identity)) {
-        attempt.current = undefined;
+        || (!receipt.saved && !await connection.cache.seedDraft(chat.id, text, connection.identity))) {
+        if (attempt.current === receipt) attempt.current = undefined;
         setError(t("新对话已有内容或已归档。未改动原内容，请重新生成。"));
         return;
       }
-      if (mounted.current) openDraft(chat.id);
+      // The settings discard prompt may be cancelled. Reopen the saved draft
+      // without reseeding it, even if the user has since edited its contents.
+      receipt.saved = true;
+      if (mounted.current && attempt.current === receipt) openDraft(chat.id);
     } catch {
-      setError(receipt.conversation ? t("对话已创建，草稿未能保存。请重试。") : t("未能确认对话已创建，请重试。"));
+      setError(attempt.current?.conversation ? t("对话已创建，草稿未能保存。请重试。") : t("未能确认对话已创建，请重试。"));
     } finally {
       submitting.current = false;
       if (mounted.current) { setBusy(false); busyChange(false); }

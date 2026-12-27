@@ -3,7 +3,7 @@ import type { HubConnection } from "./connection.js";
 import type { Route } from "./storage.js";
 import type { NetworkView } from "../../src/client-protocol/private-network.js";
 import { VpsRouteFields, routeTitle } from "./RouteFields.js";
-import { RelayProject } from "./RelayProject.js";
+import { RelayProject, type RelayDraftAttempt } from "./RelayProject.js";
 import { SettingsGroupHeading } from "./SettingsParts.js";
 import { ConnectionInviteCode } from "./ConnectionInviteCode.js";
 import { hubFetch } from "./transport.js";
@@ -21,6 +21,9 @@ export function LocalRelaySettings({ connection, dirtyChange, busyChange, initia
   const [loading, setLoading] = useState(true), [attempt, setAttempt] = useState(0);
   const [editing, setEditing] = useState(false), [relays, setRelays] = useState<Route[]>([]), [baseline, setBaseline] = useState("[]");
   const [busy, setBusy] = useState(false), [error, setError] = useState(""), [notice, setNotice] = useState("");
+  // The project card unmounts while reconnecting. A lost create receipt must
+  // still retry with the same action id on this page.
+  const draftAttempt = useRef<RelayDraftAttempt>(undefined);
   const [draftBusy, setDraftBusy] = useState(false);
   const [share, setShare] = useState<string>();
   const operation = useRef<AbortController | undefined>(undefined);
@@ -94,7 +97,7 @@ export function LocalRelaySettings({ connection, dirtyChange, busyChange, initia
       {!!saved.length && <ol className="saved-routes">{saved.map((route, index) => <li key={route.url}><span className="saved-route-index" aria-hidden="true">{index + 1}</span><div><strong>{routeTitle(route, saved)}</strong><span>{route.url}</span></div><button type="button" disabled={draftBusy} onClick={() => setShare(share === route.url ? undefined : route.url)}>{share === route.url ? t("收起连接码") : t("连接码")}</button></li>)}</ol>}
       {share && saved.some(route => route.url === share) && <div className="local-relay-share"><ConnectionInviteCode connection={connection} payload={{ v: 1, kind: "connect", hubPublicKey: connection.identity.hubPublicKey!, routes: saved.filter(route => route.url === share), deployment: "computer" }}/></div>}
       {snapshot && !!saved.length && <button type="button" className="secondary" disabled={draftBusy} onClick={begin}>{t("管理 VPS 中转")}</button>}
-      {snapshot && <RelayProject key={connection.identity.hubPublicKey} connection={connection} initialBot={initialBot}
+      {snapshot && <RelayProject attempt={draftAttempt} key={connection.identity.hubPublicKey} connection={connection} initialBot={initialBot}
         existing={!!saved.length} enterAddress={begin} openDraft={openDraft} busyChange={setDraftBusy}/>}
     </>}
     {error && <p role="alert" className="error-text">{error}{!editing && <button type="button" onClick={() => setAttempt(value => value + 1)}>{t("重试")}</button>}</p>}

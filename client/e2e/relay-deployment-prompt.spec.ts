@@ -62,3 +62,28 @@ test("saved relay management stays first and opening the guide never changes the
   await upgrades.click();
   expect(await page.evaluate(() => (window as any).localRelayFixture.state.writes)).toHaveLength(1);
 });
+
+test("a late relay draft cannot replace text, attachments or a different pairing's composer", async ({ page }) => {
+  const result = await page.evaluate(async () => {
+    const modulePath = "/src/storage.ts";
+    const { ClientCache } = await import(modulePath) as typeof import("../src/storage.js");
+    const cache = new ClientCache("relay-setup-" + crypto.randomUUID());
+    const identity = { deviceId: "one", publicKey: "device", hubPublicKey: "local", name: "Desktop", routes: [] };
+    try {
+      await cache.saveIdentity(identity);
+      const races = await Promise.all([cache.seedDraft("chat", "first", identity), cache.seedDraft("chat", "second", identity)]);
+      const text = await cache.draft("chat");
+      await cache.saveConversationDraft("upload", { files: [new File(["example"], "draft.txt")], previewStyle: "card" }, identity);
+      const attachment = await cache.seedDraft("upload", "request", identity);
+      const file = (await cache.conversationDraft("upload", identity)).draft.files[0]!;
+      const other = await cache.seedDraft("other", "request", { ...identity, hubPublicKey: "another" }).catch(error => error.message);
+      await cache.markIdentityRevoked(identity);
+      const revoked = await cache.seedDraft("revoked", "request", identity).catch(error => error.message);
+      return { races, text, attachment, file: await file.text(), other, revoked, blank: await cache.draft("revoked") };
+    } finally { cache.close(); }
+  });
+  expect(result).toEqual({
+    races: [true, false], text: "first", attachment: false, file: "example",
+    other: "draft_identity_changed", revoked: "draft_identity_revoked", blank: "",
+  });
+});

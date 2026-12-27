@@ -66,15 +66,30 @@ test("first chat opens the local relay once and prepares a separate unsent draft
     await shortcut.click();
     const [original] = await local.store.conversations("owner");
     await expect(setup.getByRole("combobox")).toHaveValue(original!.botIds[0]!);
-    // A write failure must not create another conversation on retry.
+    // A lost receipt unmounts the card while offline. Retrying even after
+    // a subsequent local write failure must not create another conversation.
     await page.evaluate(() => {
       const connection = [...(window as any).hostSystemFixture.connections].find((item: any) => item.state.bots.length) as any;
+      const create = connection.createConversation.bind(connection);
+      connection.createConversation = async (request: unknown) => {
+        connection.createConversation = create;
+        await create(request);
+        connection.update({ status: "offline" });
+        throw Error("fixture_lost_receipt");
+      };
       const seed = connection.cache.seedDraft.bind(connection.cache);
       connection.cache.seedDraft = async () => { connection.cache.seedDraft = seed; throw Error("fixture_draft_write"); };
     });
     const generate = setup.getByRole("button", { name: "生成部署草稿" });
     await generate.click();
-    await expect(setup.getByRole("alert")).toContainText("草稿未能保存");
+    await expect(page.getByText("请等待本机连接恢复后设置中转。")).toBeVisible();
+    await page.evaluate(() => {
+      for (const connection of (window as any).hostSystemFixture.connections) {
+        if (connection.state.bots.length) connection.update({ status: "online" });
+      }
+    });
+    await generate.click();
+    await expect(setup.getByRole("alert")).toContainText("草稿未能保存", { timeout: 25_000 });
     await generate.click();
     await expect(composer(page)).toHaveValue(/https:\/\/github.com\/cloveric\/tarobird-relay\/blob\/main\/docs\/agent.md/);
     await expect(composer(page)).not.toHaveValue(/先保留|研究助手/);
