@@ -1,3 +1,4 @@
+import { isElectron } from "./desktop-bridge.js";
 import { isShortcutConversation, type SavedConversationShortcut, type ShortcutKind } from "./desktop-conversation-shortcut-model.js";
 import { workbenchHostCopyLinkSchema, type WorkbenchHostCopyLink } from "../../src/client-protocol/workbench-host-copy.js";
 import { createDesignBackup, type DesignBackupContent } from "./workbench-design-backup.js";
@@ -355,7 +356,8 @@ export class ClientCache {
   private readonly snapshotOwner = crypto.randomUUID();
   private snapshotLease?: Promise<void>;
   private releaseSnapshotLease?: () => void;
-  private readonly messageCache = new ConversationMessageCache();
+  // Limit retained text across chat switches without truncating any IDB row.
+  private readonly messageCache = new ConversationMessageCache(undefined, undefined, isElectron() ? 4_000_000 : Infinity);
   private readonly messageEpochs = new Map<string, number>();
   private epochSeq = 0;
   private globalMessageEpoch = 0;

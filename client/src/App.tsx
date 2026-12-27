@@ -167,6 +167,7 @@ import { useShareInbox } from "./ShareInbox.js";
 import { maintainUnifiedPush } from "./unifiedpush.js";
 import { commandDescription, t, useLocale, setLocale } from "./i18n.js";
 import { lazy, Suspense, useCallback, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type FocusEvent, type FormEvent, type SetStateAction } from "react";
+import { longTextRow, textWindow } from "./long-message-window.js";
 import { defaultRangeExtractor, useVirtualizer } from "@tanstack/react-virtual";
 import { createReadingScroll } from "./reading-scroll.js";
 import { clearedDirectSend, createCloseWorkspace, createControllerSubscriber, createDraftStatusReader, createElementReader, createFilePreviewOpener, createGroupRemoteSessionOpener, createMessageKey, createMessageLocator, createNativeContext, createOpenWorkbench, createPanelAvailable, createPanelScope, createPiCommandReceiver, createQuoteImage, createRailJump, createRailPositionSync, createReplyWidthMeasure, createRightModeSetter, createRowAnchor, createRowKey, createTailMeasure, createToggleSide, createToggleWorkspace, createUsageOverviewCloser, createWorkbenchEntry, createWorkbenchErrorReporter, createWorkspaceToolOpener, type CoveredMode, type RightMode } from "./workspace-callbacks.js";
@@ -1103,16 +1104,19 @@ export function Workspace({ connection, forget, shell, pane }: WorkspaceProps) {
   // One reply can be widened in the main chat whenever the actual chat pane
   // offers enough extra room beyond the reading width (never in an ADHD pane).
   const replyWidthEnabled = !pane;
+  const desktopHistory = isElectron();
   const virtualizer = useVirtualizer({
     count: displayedMessages.length, getItemKey: messageKey,
     ...(replyWidthEnabled ? { observeElementRect: observeReplyWidthRoom } : {}),
     getScrollElement: () => chatVisible ? scroll.current : null,
-    estimateSize: () => 160, overscan: 4, anchorTo: followingTail && !readingScroll.ios ? "end" : "start",
+    estimateSize: index => desktopHistory && longTextRow(displayedMessages[index]) ? 960 : 160,
+    overscan: 4, anchorTo: followingTail && !readingScroll.ios ? "end" : "start",
     observeElementOffset: readingScroll.observe,
     scrollToFn: readingScroll.scrollTo,
     onChange: readingScroll.changed,
     rangeExtractor: (range) => {
-      const indexes = defaultRangeExtractor(range);
+      const rows = defaultRangeExtractor(range);
+      const indexes = desktopHistory ? textWindow(rows, displayedMessages, range.startIndex, range.endIndex) : rows;
       // Measure the destination on the first commit, before the browser's
       // scroll event advances the virtual range from the previous position.
       if (followingTail && range.count > 0 && !indexes.includes(range.count - 1)) indexes.push(range.count - 1);

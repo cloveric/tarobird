@@ -178,3 +178,25 @@ describe("ConversationMessageCache", () => {
     expect(cache.inspect("c2")?.lineage).toBe("lin-b");
   });
 });
+
+it("budgets block text across histories while keeping a single oversized streaming history patchable", () => {
+  const cache = new ConversationMessageCache(16, 12_000, 28);
+  cache.set("a", [msg("a1", "a", 1, "一".repeat(12))]);
+  cache.set("b", [msg("b1", "b", 2, "two")]);
+  cache.peek("a");
+  cache.set("c", [msg("c1", "c", 3, "three!")]);
+  expect(cache.peek("b")).toBeUndefined();
+  expect(cache.peek("a")?.messages).toHaveLength(1);
+  expect(cache.patchMessage("c", { ...msg("c1", "c", 3, "大".repeat(100), 2), status: "streaming" })).toBe(true);
+  expect(cache.peek("a")).toBeUndefined();
+  expect(cache.peek("c")!.messages[0]!.version).toBe(2);
+  expect(cache.patchMessage("c", msg("c1", "c", 3, "short", 3))).toBe(true);
+  cache.set("d", [msg("d1", "d", 4, "four")]);
+  expect(cache.stats().conversations).toBe(2);
+  cache.patchMessage("d", msg("d2", "d", 5, "x".repeat(40)));
+  expect(cache.peek("c")).toBeUndefined();
+  cache.invalidate("d");
+  cache.set("a", [msg("a1", "a", 1)]);
+  cache.set("b", [msg("b1", "b", 2)]);
+  expect(cache.stats()).toEqual({ conversations: 2, totalMessages: 2 });
+});

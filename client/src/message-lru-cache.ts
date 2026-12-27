@@ -1,5 +1,21 @@
 import type { Message } from "../../src/client-protocol/index.js";
 
+// Estimate retained block text without serializing large messages. Blocks
+// come from the validated JSON protocol. A streamed patch reweighs only the
+// changed message, never the entire conversation.
+function textUnits(value: unknown): number {
+  let units = 0;
+  const pending = [value];
+  while (pending.length) {
+    const item = pending.pop();
+    if (typeof item === "string") units += item.length;
+    else if (item && typeof item === "object") {
+      for (const field of Object.values(item)) pending.push(field);
+    }
+  }
+  return units;
+}
+
 export type CachedConversationMessages = {
   messages: Message[];
   revision: number;
@@ -56,12 +72,14 @@ export function compareMessages(a: Pick<Message, "createdAt" | "id">, b: Pick<Me
  * IndexedDB reads during streaming or rapid navigation.
  */
 export class ConversationMessageCache {
-  private readonly entries = new Map<string, CachedConversationMessages>();
+  private readonly entries = new Map<string, CachedConversationMessages & { units: number }>();
   private totalMessages = 0;
+  private totalUnits = 0;
 
   constructor(
     private readonly maxConversations = DEFAULT_MESSAGE_CACHE_CONVERSATIONS,
     private readonly maxMessages = DEFAULT_MESSAGE_CACHE_MAX_MESSAGES,
+    private readonly maxTextUnits = Infinity,
   ) {}
 
   inspect(conversationId: string): CachedConversationMessages | undefined {
@@ -94,13 +112,13 @@ export class ConversationMessageCache {
       this.invalidate(conversationId);
       return false;
     }
-    const existing = this.entries.get(conversationId);
-    if (existing) {
-      this.totalMessages -= existing.messages.length;
-      this.entries.delete(conversationId);
-    }
+    this.invalidate(conversationId);
+    const units = Number.isFinite(this.maxTextUnits)
+      ? messages.reduce((sum, message) => sum + textUnits(message.blocks), 0) : 0;
+    this.totalUnits += units;
     this.entries.set(conversationId, {
       messages,
+      units,
       revision,
       lineage: options?.lineage,
       epoch: options?.epoch ?? revision,
@@ -164,8 +182,7 @@ export class ConversationMessageCache {
       }
     } else {
       if (prev.length + 1 > this.maxMessages) {
-        this.totalMessages -= prev.length;
-        this.entries.delete(conversationId);
+        this.invalidate(conversationId);
         return false;
       }
       next = prev.slice();
@@ -183,6 +200,11 @@ export class ConversationMessageCache {
       }
       this.totalMessages += 1;
     }
+    if (Number.isFinite(this.maxTextUnits)) {
+      const difference = textUnits(message.blocks) - (index < 0 ? 0 : textUnits(prev[index]!.blocks));
+      existing.units += difference;
+      this.totalUnits += difference;
+    }
     existing.messages = next;
     if (options?.nextEpoch !== undefined) existing.epoch = options.nextEpoch;
     if (options?.revision !== undefined) existing.revision = options.revision;
@@ -195,11 +217,13 @@ export class ConversationMessageCache {
     if (conversationId === undefined) {
       this.entries.clear();
       this.totalMessages = 0;
+      this.totalUnits = 0;
       return;
     }
     const existing = this.entries.get(conversationId);
     if (!existing) return;
     this.totalMessages -= existing.messages.length;
+    this.totalUnits -= existing.units;
     this.entries.delete(conversationId);
   }
 
@@ -208,11 +232,13 @@ export class ConversationMessageCache {
   }
 
   private evict(protectedKey?: string): void {
-    for (const [key, value] of this.entries) {
-      if (this.entries.size <= this.maxConversations && this.totalMessages <= this.maxMessages) break;
+    for (const key of this.entries.keys()) {
+      // One active history may exceed the text budget. Keep it patchable
+      // during streaming and clear it when the next history takes its place.
+      if (this.entries.size <= this.maxConversations && this.totalMessages <= this.maxMessages
+        && (this.totalUnits <= this.maxTextUnits || this.entries.size === 1)) break;
       if (key === protectedKey && this.entries.size > 1) continue;
-      this.entries.delete(key);
-      this.totalMessages -= value.messages.length;
+      this.invalidate(key);
     }
     if (this.totalMessages > this.maxMessages && protectedKey !== undefined) {
       this.invalidate(protectedKey);
