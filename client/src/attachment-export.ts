@@ -237,6 +237,7 @@ export function shareAttachment(blob: Blob, name: string, report: ExportReport =
   if (!Capacitor.isNativePlatform()) throw new Error("native_required");
   return exportAttachment(blob, name, report, "share");
 }
+export function chatImageSaveLabel(): string { return isElectron() ? t("保存原图") : attachmentSaveLabel(); }
 export function attachmentSaveLabel(): string { return Capacitor.isNativePlatform() ? t("保存到手机") : t("另存为"); }
 
 export type AttachmentPreview = { kind: "text" | "markdown" | "html"; text: string; truncated: boolean } | { kind: "pdf" | "docx" | "spreadsheet" | "image" | "audio" | "video"; blob: Blob } | { kind: "unsupported" };

@@ -16,33 +16,33 @@
 .image-thumbnail-loading { position:absolute; inset:0; display:grid; place-items:center; color:var(--muted); font-size:12px; font-weight:400; }
 /* Width/height attributes reserve the decoded ratio; CSS keeps the existing
    intrinsic sizing and max-size constraints for compact user thumbnails. */
-.attachment-image > .image-thumbnail img { width:auto; height:auto; max-height:220px; }
+.attachment-image > .image-thumbnail :is(img,canvas) { width:auto; height:auto; max-height:220px; }
 .attachment-image[data-long] { width:320px; }
 .attachment-image[data-long] > .image-thumbnail { width:100%; }
-.attachment-image[data-long] > .image-thumbnail img { width:100%; height:180px; object-fit:cover; object-position:top; }
+.attachment-image[data-long] > .image-thumbnail :is(img,canvas) { width:100%; height:180px; object-fit:cover; object-position:top; }
 .attachment-image > figcaption { margin:5px 2px 0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-size:11px; font-weight:400; opacity:.7; }
 .long-image-label { position:absolute; right:8px; bottom:8px; max-width:calc(100% - 16px); padding:4px 8px; border-radius:20px; background:#17191ce6; color:#fff; font-size:11px; line-height:1.4; font-weight:500; pointer-events:none; }
 .image-grid { width:420px; max-width:100%; grid-template-columns:repeat(2,minmax(0,1fr)); gap:8px; }
 .image-grid > .attachment-image { width:100%; }
-.image-grid .attachment-image > .image-thumbnail img { width:100%; height:150px; object-fit:cover; object-position:center; }
-.image-grid .attachment-image[data-long] > .image-thumbnail img { object-position:top; }
+.image-grid .attachment-image > .image-thumbnail :is(img,canvas) { width:100%; height:150px; object-fit:cover; object-position:center; }
+.image-grid .attachment-image[data-long] > .image-thumbnail :is(img,canvas) { object-position:top; }
 .message.user .message-blocks:has(>.markdown) .attachment-image figcaption { color:var(--self-message-fg); }
 
 /* Sent photos are compact chat thumbnails; opening one still uses the original. */
 .message.user .attachment-image { width:fit-content; max-width:min(100%,180px); }
-.message.user .attachment-image > .image-thumbnail img { max-height:200px; }
+.message.user .attachment-image > .image-thumbnail :is(img,canvas) { max-height:200px; }
 .message.user .attachment-image[data-long] { width:160px; }
 .message.user .attachment-image > figcaption { display:none; }
 .message.user .image-grid { width:280px; gap:6px; }
 .message.user .image-grid .attachment-image { width:100%; max-width:100%; }
-.message.user .image-grid .attachment-image > .image-thumbnail img { height:112px; }
+.message.user .image-grid .attachment-image > .image-thumbnail :is(img,canvas) { height:112px; }
 
 /* Bot output may mix poster formats in one batch. Bound the size, not the
    aspect ratio; each thumbnail retains its full composition and original bytes. */
 .message.bot .attachment-image:has(> .image-thumbnail) { align-self:flex-start; width:min(100%, calc(320px * var(--image-ratio, 1))); }
 .message.bot .attachment-image > .image-thumbnail { width:100%; }
 .message.bot .image-grid > .attachment-image:has(> .image-thumbnail) { align-self:auto; width:100%; }
-.message.bot .attachment-image > .image-thumbnail img { width:100%; height:auto; max-height:none; object-fit:contain; }
+.message.bot .attachment-image > .image-thumbnail :is(img,canvas) { width:100%; height:auto; max-height:none; object-fit:contain; }
 .message.bot .attachment-image[data-long] > .image-quick-actions { left:6px; right:auto; }
 .message.bot .image-grid > .attachment-image[data-long] > .image-quick-actions { left:auto; right:6px; }
 .message.bot .attachment-image .long-image-label { display:none; }
@@ -100,7 +100,7 @@
   .image-preview-controls .image-preview-zoom-out { display:none; }
 }
 @media(max-width:760px) {
-  .image-grid .attachment-image > .image-thumbnail img { height:130px; }
+  .image-grid .attachment-image > .image-thumbnail :is(img,canvas) { height:130px; }
   .image-grid .long-image-label { right:4px; bottom:6px; padding:3px 5px; max-width:calc(100% - 8px); font-size:10px; }
 }
 

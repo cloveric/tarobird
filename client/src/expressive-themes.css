@@ -110,7 +110,7 @@
 :root:is([data-palette=cli]) :not(.profile-avatar,.profile-avatar *,.avatar,.avatar *,.mh-avatar *,.avatar-crop-preview,.avatar-crop-preview *,.wordmark-icon,.status-dot,.activity-dot,.connection-dot,.mh-presence,.voice-recording-dot,.palette-preview,.palette-preview *,input[type=radio],input[type=checkbox],input[type=range]){border-radius:0}
 /* Rich own-message selectors otherwise outrank the shared geometry rule and
    round the terminal prompt band back into a bubble. */
-:root:is([data-palette=cli]) .message.user .message-blocks:has(>.markdown),:root:is([data-palette=cli]) .message.user .message-blocks:has(>.markdown) :is(.file-card,.attachment-image>button,.attachment-image img){border-radius:0}
+:root:is([data-palette=cli]) .message.user .message-blocks:has(>.markdown),:root:is([data-palette=cli]) .message.user .message-blocks:has(>.markdown) :is(.file-card,.attachment-image>button,.attachment-image :is(img,canvas)){border-radius:0}
 :root:is([data-palette=cli]) .mobile-home .mh-tab-icon::before{border-radius:0;transform:none}
 
 

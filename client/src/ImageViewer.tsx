@@ -15,6 +15,7 @@ import { canCopyImage, copyImage } from "./image-clipboard.js";
 
 export type ImageViewerProps = {
   windowed?: boolean;
+  saveLabel?: string;
   imageKey: string; name: string; url?: string; blob?: Blob; error?: string; retry?: () => void;
   /** The owner deleted the host copy: say so and offer no retry. */ deleted?: boolean;
   index?: number; count?: number; change?: (offset: number) => void;
@@ -25,7 +26,7 @@ export type ImageViewerProps = {
 };
 
 /** Shared by authenticated message images and already-local draft/file originals. */
-export function ImageViewer({ windowed = false, imageKey, name, url, blob, error, retry, deleted = false, index = 0, count = 1, change, close, saving = false, save, onQuote, onEditInWhiteboard, feedback, feedbackKey }: ImageViewerProps) {
+export function ImageViewer({ saveLabel = attachmentSaveLabel(), windowed = false, imageKey, name, url, blob, error, retry, deleted = false, index = 0, count = 1, change, close, saving = false, save, onQuote, onEditInWhiteboard, feedback, feedbackKey }: ImageViewerProps) {
   useLocale();
   const panel = useRef<HTMLDialogElement>(null), dismiss = useRef<HTMLButtonElement>(null), reader = useRef<HTMLDivElement>(null), canvas = useRef<HTMLDivElement>(null);
   const heading = useRef<HTMLSpanElement>(null);
@@ -155,7 +156,7 @@ export function ImageViewer({ windowed = false, imageKey, name, url, blob, error
         <span ref={heading} tabIndex={-1} className="image-preview-title" title={name}>{name}</span>
         {onQuote && <button type="button" disabled={saving || !blob} aria-label={t("引用图片")} title={t("引用图片")} onClick={onQuote}><MessageSquareQuote size={20}/><span>{t("引用图片")}</span></button>}
         {onEditInWhiteboard && <button type="button" disabled={saving || !blob} aria-label={t("白板编辑")} title={t("白板编辑")} onClick={onEditInWhiteboard}><SquarePen size={20}/><span>{t("白板编辑")}</span></button>}
-        <button type="button" disabled={saving || !blob} aria-label={attachmentSaveLabel()} title={attachmentSaveLabel()} onClick={() => save("save")}><Download size={20}/><span>{attachmentSaveLabel()}</span></button>
+        <button type="button" disabled={saving || !blob} aria-label={saveLabel} title={saveLabel} onClick={() => save("save")}><Download size={20}/><span>{saveLabel}</span></button>
         {canOpenAttachmentExternally() && <button type="button" disabled={saving || !blob} aria-label={t("分享图片")} title={t("分享图片")} onClick={() => save("share")}><Share2 size={20}/><span>{t("分享")}</span></button>}
         {fullscreen.supported && <button type="button" aria-label={fullscreen.active ? t("退出全屏") : t("全屏")} title={fullscreen.active ? t("退出全屏") : t("全屏")} onClick={fullscreen.toggle}>{fullscreen.active ? <Minimize size={20}/> : <Maximize size={20}/>}</button>}
       </div>
@@ -215,7 +216,7 @@ export function ImageViewer({ windowed = false, imageKey, name, url, blob, error
     </footer>
     {menuOpen && <DesktopMenu id={menuId} label={t("图片操作")} open close={closeMenu} trigger={reader} placement="down-start" point={menu} portalTarget={panel.current} className="image-preview-menu">
       <button type="button" role="menuitem" disabled={!loaded || !blob || copyBusy || !canCopyImage()} onClick={copy}><Copy size={16}/>{t("复制图片")}<kbd>{/Mac/.test(navigator.platform) ? "⌘C" : "Ctrl+C"}</kbd></button>
-      <button type="button" role="menuitem" disabled={saving || !blob} onClick={() => save("save")}><Download size={16}/>{attachmentSaveLabel()}</button>
+      <button type="button" role="menuitem" disabled={saving || !blob} onClick={() => save("save")}><Download size={16}/>{saveLabel}</button>
       {(onQuote || onEditInWhiteboard) && <><hr/>
         {onQuote && <button type="button" role="menuitem" disabled={saving || !blob} onClick={onQuote}><MessageSquareQuote size={16}/>{t("引用图片")}</button>}
         {onEditInWhiteboard && <button type="button" role="menuitem" disabled={saving || !blob} onClick={onEditInWhiteboard}><SquarePen size={16}/>{t("白板编辑")}</button>}

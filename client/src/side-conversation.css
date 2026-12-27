@@ -87,7 +87,7 @@
 :is(.side-question-attachments,.side-output-attachments) .file-card{min-width:0;max-width:100%}
 :is(.side-question-attachments,.side-output-attachments) .file-card-primary{min-width:0;flex:1}
 :is(.side-question-attachments,.side-output-attachments) .attachment-image{max-width:100%;margin:0}
-:is(.side-question-attachments,.side-output-attachments) .image-thumbnail img{max-height:220px;object-fit:contain}
+:is(.side-question-attachments,.side-output-attachments) .image-thumbnail :is(img,canvas){max-height:220px;object-fit:contain}
 
 /* Resolve native geometry before revealing/animating the side column. While
    opening keep the main width; a full/maximized screen keeps the existing split. */
