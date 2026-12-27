@@ -8,7 +8,7 @@ import type { ProjectRepositories, ProjectWork } from "../../src/client-protocol
 import { HubError } from "../../src/hub/store.js";
 import { HubServer } from "../../src/hub/server.js";
 import { clickAppAction } from "./fixtures/desktop-actions.js";
-import { isPhone, mobileHome, openMobilePage, waitForClientOnline } from "./fixtures/mobile.js";
+import { isPhone, mobileHome, openMobilePage, showAllRailPages, waitForClientOnline } from "./fixtures/mobile.js";
 import { preparePairing } from "./fixtures/pairing-invite.js";
 
 test.use({ serviceWorkers: "block" });
@@ -555,6 +555,7 @@ test.describe("phone projects", () => {
       await hub.store.createConversation("owner", ["writer"], "Unrelated chat", "other");
       await pair(page, hub, "Fixture");
       const button = (name: string) => page.getByRole("button", { name, exact: true });
+      await showAllRailPages(page);
       await button("按项目").click();
       await button("选择仓库").click();
       const dialog = page.getByRole("dialog", { name: "选择要管理的仓库" });
