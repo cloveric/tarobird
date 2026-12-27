@@ -3504,16 +3504,16 @@ and the existing network/run/delete suites listed in that audit.
   the same import. CLI directory selection shares `resolveHostDirectory` with
   the App/host CLI. `src/gdocs/settings.ts` owns legacy fallback, managed imports
   and local-only authorization status; `errors.ts` maps provider/config errors
-  to public codes without credentials. `src/hub/google-account.ts` owns the one
-  Google sign-in for documents and calendar (`/api/google…`, loopback on the host
-  computer); `client/src/GoogleSettings.tsx` opens `GoogleConnect.tsx` from General
+  to public codes without credentials. `src/hub/google-account.ts` separates
+  Docs-only sign-in from Calendar consent (`/api/google…`, loopback on the Host).
+  `client/src/GoogleSettings.tsx` opens `GoogleConnect.tsx` from General
   settings and `google-account.ts` holds its state. `google-docs-errors.ts` supplies
   shared localized export/status failures. Tests: `gdocs`, `gdocs-setup`,
   `google-calendar`, `hub-control-revocation`, browser `google-docs-setup` and
   `message-actions`.
-  The desktop build reads an external installed-app configuration via
-  `scripts/google-client.mjs`. The Host staging and Electron packaging checks share
-  that validator. Test the build boundary with `client/electron/tests/google-client.test.mjs`.
+  `scripts/google-client.mjs` validates optional Calendar clients for Host staging,
+  Electron and standalone packages. Dedicated renderers record their requirements
+  in `calendar-login.json` via `client/vite.config.ts`. Test the build boundary with `client/electron/tests/google-client.test.mjs`.
   [First configuration and error acceptance](client/google-docs-setup-2026-10-30.md).
 - `client/src/WorkspaceCalendar.tsx`
   Calendar tab of the desktop conversation workspace. `calendar-store.ts` and

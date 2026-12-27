@@ -16,6 +16,11 @@ export default defineConfig({ define: { __TAROBIRD_UPLOAD_WASM__: JSON.stringify
   // the final output, or one missing file makes Cache.addAll reject installation.
   enforce: "post",
   generateBundle(_options, bundle) {
+    // Preserve dedicated review requirements across separate build and packaging processes.
+    const { env } = this.environment.config;
+    const google = env.VITE_TAROBIRD_GOOGLE_CALENDAR_LOGIN === "1";
+    const microsoft = env.VITE_TAROBIRD_MICROSOFT_CALENDAR_LOGIN === "1";
+    if (google || microsoft) this.emitFile({ type: "asset", fileName: "calendar-login.json", source: JSON.stringify({ google, microsoft }) });
     const files = Object.keys(bundle).filter((file) => !file.endsWith(".map"));
     const initial = new Set<string>(), deferred = new Set<string>(), existing = new Set<string>();
     const visit = (name: string, into: Set<string>, dynamic: boolean, stop = new Set<string>()) => {
