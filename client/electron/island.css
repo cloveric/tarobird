@@ -101,8 +101,14 @@ body{margin:0;overflow:hidden;background:transparent;cursor:default;user-select:
 
 /* notched screens: the black joins the notch, text keeps to its sides */
 .hole{display:block;flex:none;width:var(--hole);height:1px}
-.isl[data-notch] .v-pill{display:grid;grid-template-columns:88px var(--hole) 88px;height:var(--bar);padding:0;gap:0}
-.isl[data-notch] .v-pill .row{justify-content:flex-end;padding-right:10px}
+/* Reserve the longest status in each locale so a status change doesn't resize
+ * the pill. Size by visible slots, not the number of unfinished conversations. */
+.isl[data-notch] .v-pill{display:grid;grid-template-columns:var(--side,88px) var(--hole) var(--side,88px);height:var(--bar);padding:0;gap:0}
+.v-pill[data-notch-slots="1"]{--side:60px}
+.v-pill[data-notch-slots="2"]{--side:72px}
+.v-pill[data-notch-slots="1"]:lang(en){--side:72px}
+.v-pill[data-notch-slots="2"]:lang(en){--side:84px}
+.isl[data-notch] .v-pill .row{justify-content:center}
 .isl[data-notch] .v-pill .hole{grid-column:2}.isl[data-notch] .v-pill b{grid-column:3;padding-left:10px;overflow:hidden;text-overflow:ellipsis}
 .isl[data-notch] .v-peek{display:grid;grid-template-columns:142px var(--hole) 142px;height:var(--bar);padding:0}
 .isl[data-notch] .v-peek .side{display:flex;align-items:center;min-width:0;height:var(--bar);padding:0 10px 0 13px}

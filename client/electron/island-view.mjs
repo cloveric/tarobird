@@ -199,7 +199,12 @@ export class IslandView {
     if (view === 'hello') return { node: el('div', { class: 'v v-pill hello' }, hole, el('b', {}, t.hello)) };
     if (view === 'pill') {
       const all = orderRows(this.rows), { label, count } = pillSummary(this.rows);
-      return { node: el('div', { class: 'v v-pill' }, el('span', { class: 'row' }, all.slice(0, this.notch ? PILL_BOTS_NOTCH : PILL_BOTS).map(item => slot(rowKey(item)))), hole, el('b', {}, t[label], el('i', {}, String(count)))) };
+      const slots = all.slice(0, this.notch ? PILL_BOTS_NOTCH : PILL_BOTS).map(item => slot(rowKey(item)));
+      // Only a lone conversation makes the count redundant. One working
+      // conversation can still share the pill with finished replies.
+      const notchSlots = this.notch && !this.top && !this.more ? slots.length : undefined;
+      return { node: el('div', { class: 'v v-pill', 'data-notch-slots': notchSlots },
+        el('span', { class: 'row' }, slots), hole, el('b', {}, t[label], notchSlots !== 1 && el('i', {}, String(count)))) };
     }
     if (view === 'peek') {
       const title = el('b', {}, row.title), status = el('em', {}, this.#status(row));
@@ -268,7 +273,7 @@ export class IslandView {
   }
   #signature() {
     const row = this.key && this.row(this.key), { label, count } = pillSummary(this.rows);
-    return JSON.stringify([row ? [row.title, row.state] : [label, count], orderRows(this.rows).map(rowKey).slice(0, PILL_BOTS), !!this.notch]);
+    return JSON.stringify([row ? [row.title, row.state, this.#status(row)] : [label, count, this.labels[label], !!this.more], orderRows(this.rows).map(rowKey).slice(0, PILL_BOTS), !!this.notch]);
   }
   /** Rows changed under the current view. False when it no longer applies. */
   refresh() {

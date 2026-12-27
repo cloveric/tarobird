@@ -115,7 +115,56 @@ async function run() {
   if (notch?.top) { const at = await page(`(()=>{const r=document.querySelector('.isl-clip').getBoundingClientRect();return [r.y,r.height,r.x+r.width/2-innerWidth/2]})()`); check('floats_around_the_camera', Math.abs(at[0] - notch.top) < 1 && at[1] >= notch.height && Math.abs(at[2]) < 1); }
   await until('hello_leaves', () => window() && !window().isVisible());
   for (const key of ['pastel-fox', 'pastel-phoenix', 'cream-bunny', 'mini-whale']) { const face = faces[key]; await request({ action: 'avatar', key, src: face?.plain ?? dot, foot: face?.foot ?? .945, round: !face, ...(face ? { eyes: face.eyes, ink: face.ink } : {}) }); }
-  const everyone = Object.values(work); await update(everyone, { quotas }); await film('enter', 900); await visibleView('pill');
+  const everyone = Object.values(work);
+  if (notch && !notch.top) {
+    // Keep the same conversations when switching languages. The longer label
+    // must trigger a fresh measurement, even if the count did not change.
+    notes.pills = [];
+    const checkPill = async (count, lang, working, side) => {
+      const name = `pill_${lang}_${count}`;
+      const rows = Array.from({ length: count }, (_, i) => ({ ...everyone[i % everyone.length], conversationId: `work-${i}` }));
+      await update(rows, { lang, labels: { ...labels, working } });
+      await until(name, async () => (await text()).replace(/\s+/g, '') === working + (count === 1 ? '' : count));
+      await visibleView('pill');
+      await wait(550);
+      const layout = await page(`(() => {
+        const pill = document.querySelector('.v-pill:not([inert])'), label = pill.querySelector('b');
+        const hole = pill.querySelector('.hole').getBoundingClientRect(), box = pill.getBoundingClientRect();
+        const slots = [...pill.querySelectorAll('.slot')].map(n => n.getBoundingClientRect());
+        const range = document.createRange(); range.selectNodeContents(label);
+        const ink = range.getBoundingClientRect();
+        return { width: box.width, hole: hole.width, center: (hole.left + hole.right - innerWidth) / 2,
+          slots: slots.length, inner: ink.left - hole.right, outer: box.right - ink.right,
+          fits: slots.every(s => s.left >= box.left + 9 && s.right <= hole.left - 9) };
+      })()`);
+      notes.pills.push({ name, ...layout });
+      check(name + '_clear', layout.slots === Math.min(count, 3) && layout.fits && layout.inner >= 9 && layout.outer >= 7);
+      check(name + '_center', Math.abs(layout.center) < 1 && layout.hole === notch.width);
+      check(name + '_width', layout.width === notch.width + 2 * side);
+      await capture(name);
+    };
+    await checkPill(1, 'zh-CN', '工作中', 60);
+    await checkPill(1, 'en', 'Working', 72);
+    await checkPill(1, 'ja', '作業中', 60);
+    await checkPill(2, 'zh-CN', '工作中', 72);
+    await checkPill(3, 'zh-CN', '工作中', 88);
+    await checkPill(24, 'en', 'Working', 88);
+    await checkPill(2, 'en', 'Working', 84);
+    await checkPill(1, 'zh-CN', '工作中', 60);
+    // After the completion preview expires, both faces are still present.
+    const failed = { ...work.whale, state: 'failed', since: Date.now() };
+    await update([done, failed, work.fox]); await visibleView('peek');
+    await visibleView('pill');
+    await update([done, failed]);
+    await until('finished_count', async () => /做完了\s*2/.test(await text()) && (await size())[0] === notch.width + 144);
+    await update([failed, work.fox]);
+    await until('mixed_count', async () => /工作中\s*1/.test(await text()) && (await size())[0] === notch.width + 144);
+    await visibleView('pill'); await wait(550); await capture('mixed');
+    await update([failed]);
+    await until('failed_status', async () => (await text()).trim() === '出错了' && (await size())[0] === notch.width + 120);
+    await update([]); await until('pill_leaves', () => !window().isVisible());
+  }
+  await update(everyone, { quotas }); await film('enter', 900); await visibleView('pill');
   check('visible_with_work', window().isVisible()); check('pill', (await views()) === 'pill' && /工作中\s*4/.test(await text())); await capture('pill');
   check('no_focus_taken', owner.isFocused() === before && !window().isFocused()); notes.dock = app.dock?.isVisible?.();
   await hover(true); await film('list', 900); await visibleView('list'); check('hover_opens_list', (await views()) === 'list' && (await text()).includes('MacBook Air') && (await text()).includes('12 分钟')); notes.list = await size(); check('list_stays_small', within(notes.list, 336, 300 + (notch ? 45 : 0))); await capture('list');
