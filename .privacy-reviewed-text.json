@@ -2874,6 +2874,18 @@
       ]
     },
     {
+      "path": "README.zh-CN.md",
+      "sha256": "6a1d14c455d3bb0eb546fbdad72816a53019bdfa103f8fbe19a910f625c48a25",
+      "reviewer": "claude",
+      "note": "Verified the public project contact row against the published README. Only relay links and setup instructions changed.",
+      "findings": [
+        {
+          "kind": "personal-email",
+          "fingerprint": "ca0dbeb4ea5ac20be37c2b620413fedbcbe8a3d032b9561d9de1fac82f0147c2"
+        }
+      ]
+    },
+    {
       "path": "README.ja.md",
       "sha256": "d84064178c43ae9faad3c02a71e5d26874cfc485d21b270a8631d534b138e828",
       "reviewer": "codex",
