@@ -28,8 +28,8 @@ export const offlineSteering: BotMessageSteeringHooks = {
   dispatch: () => undefined,
 };
 
-/** At most this many Bot steers enter one live turn. A steer starts no new
- * turn and raises no hop count, so this caps two live turns steering each other. */
+/** Additional per-turn loop guard for relays and unbound steers. All steers
+ * count toward it, including direct corrections that use only the edge limit. */
 export const STEER_TURN_LIMIT = 3;
 /** Per sender edge (source Host + source Bot → target Bot). */
 export const STEER_EDGE_LIMIT = 6;

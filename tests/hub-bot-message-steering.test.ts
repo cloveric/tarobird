@@ -725,6 +725,16 @@ describe("R17: requirements pinned so that breaking them fails", () => {
     expect(results.map(result => result.delivery.actual).sort()).toEqual(["fell_back_to_queue", "steered"]);
     expect(results.find(result => result.delivery.actual === "fell_back_to_queue")!.delivery.reason).toBe("turn_steer_limit");
   });
+  it("admits only one of two task-bound corrections racing for the last slot", async () => {
+    const { conversationId } = await resolve(), { sourceMessageId } = await liveTurn(conversationId);
+    const data = { delivery: "steer", followUpTo: sourceMessageId };
+    for (let i = 0; i < 5; i++) expect((await send(conversationId, `Earlier ${i}`, data)).delivery.actual).toBe("steered");
+    barrier(2);
+    const results = await Promise.all(["A", "B"].map(text => send(conversationId, text, data)));
+    expect(results.map(r => r.delivery.actual).sort()).toEqual(["fell_back_to_queue", "steered"]);
+    expect(results.find(r => r.delivery.actual === "fell_back_to_queue")!.delivery.reason).toBe("steer_rate_limited");
+    expect(fake.steer).toHaveBeenCalledTimes(6);
+  });
   it("holds the per-edge limit inside the creating transaction under concurrency", async () => {
     const chat = await resolve(); await liveTurn(chat.conversationId);
     const edge = `bot-messages:steer-rate:${hashSecret(JSON.stringify([a.auth.publicKey, "source", "target"]))}`, now = Date.now();
@@ -902,6 +912,50 @@ describe("M3: blank steer text", () => {
 });
 
 describe("loop limits", () => {
+  it("keeps the original dispatch open for first-hop corrections as the rolling window advances", async () => {
+    const { conversationId } = await resolve(), { sourceMessageId } = await liveTurn(conversationId);
+    const data = { delivery: "steer", followUpTo: sourceMessageId };
+    const expected = { actual: "steered", turn: { messageId: sourceMessageId } };
+    for (let i = 1; i <= 6; i++) {
+      const id = randomUUID();
+      const receipt = await send(conversationId, `Fix ${i}`, data, id);
+      expect(receipt.delivery).toMatchObject(expected);
+      expect(await deliveries(receipt.messageId)).toEqual([]);
+      if (i === 4) {
+        const again = await send(conversationId, "Fix 4", data, id);
+        expect(again).toMatchObject({ duplicate: true, messageId: receipt.messageId, delivery: expected });
+      }
+    }
+    const overflowId = randomUUID();
+    const overflow = await send(conversationId, "Over", data, overflowId);
+    expect(overflow.delivery).toMatchObject({ actual: "fell_back_to_queue", reason: "steer_rate_limited" });
+    expect(await deliveries(overflow.messageId)).toEqual([{ status: "pending", dispatched: 0 }]);
+    expect(fake.steer).toHaveBeenCalledTimes(6);
+
+    vi.spyOn(Date, "now").mockReturnValue(Date.now() + 10 * 60_000 + 1);
+    expect(await send(conversationId, "Over", data, overflowId)).toMatchObject({
+      duplicate: true, messageId: overflow.messageId, delivery: overflow.delivery,
+    });
+    expect((await send(conversationId, "Next", data)).delivery).toMatchObject(expected);
+    expect(fake.steer).toHaveBeenCalledTimes(7);
+  });
+
+  it("still caps task-bound messages triggered by another Bot", async () => {
+    const { conversationId } = await resolve(), { sourceMessageId } = await liveTurn(conversationId);
+    const own = await a.store.createConversation("owner", ["source"], "Source", "source_context");
+    const incoming = await a.store.sendMessage("owner", {
+      conversationId: own.id, clientMsgId: "incoming", text: "Relay", attachments: [],
+      botSource: { hostId: (await b.botMessages.ownSource()).hostId, hostName: "Windows", botId: "target", botName: "Target", hops: 1, requestId: "incoming" },
+    });
+    await a.store.db.run("UPDATE deliveries SET dispatched=1 WHERE message_id=?", [incoming.message.id]);
+    for (let i = 1; i <= 4; i++) {
+      const request = input("send", { text: `Relay ${i}`, attachments: [], delivery: "steer", followUpTo: sourceMessageId }, conversationId);
+      const receipt = await source.local({ ...request, contextMessage: incoming.message.id }, "source", guard);
+      expect(receipt).toMatchObject({ delivery: i <= 3 ? { actual: "steered" } : { actual: "fell_back_to_queue", reason: "turn_steer_limit" } });
+    }
+    expect(fake.steer).toHaveBeenCalledTimes(3);
+  });
+
   it("caps Bot steers per turn and per sender edge, then queues", async () => {
     const chat = await resolve(); await liveTurn(chat.conversationId);
     const results = [];

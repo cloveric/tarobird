@@ -1552,13 +1552,14 @@ export class BotMessages {
     await c.validate();
     return this.receipt(c, result.message, result.duplicate, stored ? { requested: c.delivery, actual: "fell_back_to_queue", reason: stored } : { requested: c.delivery, actual: "queued" });
   }
-  /** Every Host-side condition for merging into a live turn; any miss queues. */
-  /** Caller holds the DB queue. Bot steer records that joined (or may have
-   * joined) one live run; records that fell back to the queue no longer count. */
-  private async turnSteersInTransaction(conversationId: string, botId: string, targetId: string): Promise<number> {
-    return (await this.store.db.get<{ count: number }>(`SELECT COUNT(*) AS count FROM messages m WHERE m.conversation_id=? AND m.author_type='user' AND m.bot_source_json IS NOT NULL
+  /** Caller holds the DB queue. Direct corrections bound to the original dispatch
+   * use the rolling edge limit. Relays and unbound steers also keep the loop guard. */
+  private async turnSteerLimitReached(c: DeliveryContext, targetId: string): Promise<boolean> {
+    if (c.followUpTo && c.p.source.hops === 1) return false;
+    const row = await this.store.db.get<{ count: number }>(`SELECT COUNT(*) AS count FROM messages m WHERE m.conversation_id=? AND m.author_type='user' AND m.bot_source_json IS NOT NULL
       AND instr(m.blocks_json,?)>0 AND EXISTS (SELECT 1 FROM json_each(m.blocks_json) b WHERE json_extract(b.value,'$.type')='steering' AND json_extract(b.value,'$.botId')=? AND json_extract(b.value,'$.targetId')=?)`,
-    [conversationId, `"targetId":${JSON.stringify(targetId)}`, botId, targetId]))!.count;
+    [c.target.conversationId, `"targetId":${JSON.stringify(targetId)}`, c.bot.id, targetId]);
+    return row!.count >= STEER_TURN_LIMIT;
   }
   /** Whether this request ID already asked to steer (its replay reports that record). */
   private async priorSteerRequest(key: string): Promise<boolean> {
@@ -1618,7 +1619,7 @@ export class BotMessages {
         let blocks: unknown; try { blocks = JSON.parse(reply.blocks_json); } catch { continue; }
         if (hasPendingCardAction(blocks)) return "pending_card";
       }
-      if (await this.turnSteersInTransaction(conversationId, c.bot.id, targetId) >= STEER_TURN_LIMIT) return "turn_steer_limit";
+      if (await this.turnSteerLimitReached(c, targetId)) return "turn_steer_limit";
     });
     return turnReason ? { reason: turnReason } : { targetId, turn, epoch };
   }
@@ -1666,7 +1667,7 @@ export class BotMessages {
         if (refused) throw new SteerLimitReached(refused);
         const edgeKey = memoKey("steer-rate", c.p.sourceKey, c.p.source.botId, c.bot.id);
         const times = (await this.memo<number[]>(edgeKey) ?? []).filter(t => t > Date.now() - STEER_EDGE_WINDOW_MS);
-        if (await this.turnSteersInTransaction(c.target.conversationId, c.bot.id, plan.targetId) >= STEER_TURN_LIMIT) throw new SteerLimitReached("turn_steer_limit");
+        if (await this.turnSteerLimitReached(c, plan.targetId)) throw new SteerLimitReached("turn_steer_limit");
         await this.put(edgeKey, [...times, Date.now()]);
         await this.put(c.key, { content: c.content, at: Date.now(), steer: { turn: plan.turn, targetId: plan.targetId, epoch: plan.epoch } } satisfies IncomingMemo);
         await this.auditSendInTransaction(c, false, {});
