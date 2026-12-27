@@ -168,7 +168,7 @@
   .project-work-number[data-repository]{width:104px}
   .project-work[data-kind=issues] li{grid-template-columns:auto auto minmax(0,1fr) minmax(0,104px) 84px}
 }
-@media (prefers-reduced-motion:reduce){.project-state-mark>.busy-mark>circle{animation:none}.project-inactive>svg,.project-fold>svg{transition:none}}
+@media (prefers-reduced-motion:reduce){.project-inactive>svg,.project-fold>svg{transition:none}}
 @media (forced-colors:active){.project-state-mark,.project-steps i,.project-work-state>i{background:CanvasText;forced-color-adjust:none}.project-state-mark[data-state=working]{background:none}}
 
 .project-gh,.project-gh-help,.project-gh>span{display:flex;align-items:center;flex-wrap:wrap;gap:6px 10px}

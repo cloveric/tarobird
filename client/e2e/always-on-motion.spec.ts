@@ -13,12 +13,13 @@ test.beforeAll(async () => {
         <div class="message-avatar bot is-working"></div>
         <div class="side-thinking"><i></i></div>
         <div class="native-run"><svg class="busy-mark"><circle></circle></svg></div>
+        <i class="project-state-mark" data-state="working"><svg class="busy-mark" width="15" height="15" viewBox="0 0 24 24"><circle cx="12" cy="12" r="6.4"/><circle cx="12" cy="12" r="6.4"/></svg></i>
         <div id="scene" style="width:200px;height:40px">页面切换</div>
         <dialog class="creation-dialog"><header>弹窗</header></dialog>
         <script type="module">
           import '/src/styles.css'; import '/src/brand-theme.css'; import '/src/palette-tokens.css';
           import '/src/mobile-im.css'; import '/src/motion.css'; import '/src/porcelain-details.css';
-          import '/src/ios-adaptive.css'; import '/src/side-conversation.css'; import '/src/run-presentation.css'; import '/src/busy-mark.css';
+          import '/src/ios-adaptive.css'; import '/src/side-conversation.css'; import '/src/run-presentation.css'; import '/src/busy-mark.css'; import '/src/projects.css';
           import { installMotion } from '/src/motion.ts'; installMotion();
           document.documentElement.dataset.ready = 'true';
         </script></body></html>`));
@@ -41,6 +42,16 @@ for (const platform of ['web', 'android', 'ios']) test(`${platform} keeps reply 
   const expected = { header: 'tc-breathe', avatar: 'tc-reply-dots', side: 'side-pulse', spinner: 'busy-pass' };
   await expect.poll(read).toEqual(expected);
   await expect(page.locator('html')).toHaveAttribute('data-motion', 'full');
+  // A static pair of circles still looks like a valid icon. Check actual movement.
+  const circles = page.locator('.project-state-mark .busy-mark > circle');
+  const positions = () => circles.evaluateAll(nodes => nodes.map(node => node.getBoundingClientRect().x));
+  const start = await positions();
+  expect(start).toHaveLength(2);
+  await expect.poll(async () => {
+    const now = await positions();
+    const dx = now.map((x, i) => x - start[i]);
+    return dx.length === 2 && dx[0] * dx[1] < 0 && dx.every(d => Math.abs(d) > 1);
+  }).toBe(true);
   const scene = await page.evaluate(async () => {
     const { animateScene } = await import('/src/motion.ts');
     const node = document.querySelector<HTMLElement>('#scene')!;
