@@ -460,9 +460,12 @@ export function NetworkManager({ page, savedHosts, entries, browserUnavailablePe
     setRename(undefined); setError("");
     if (direct) page.exit(); else setDetails(undefined);
   }
-  const leaveRoutePage = () => { if (routePage?.relayBot && !routeDirty) { page.leave(() => {}); return; } setRoutePage(undefined); setRoutesRead(value => value + 1); };
+  const leaveRoutePage = () => { setRoutePage(undefined); setRoutesRead(value => value + 1); };
   function closeRoutePage() {
     if (busyRef.current || routeBusy) return;
+    // Returning to first chat leaves the entire settings context. Its
+    // discard prompt covers both address edits and other settings drafts.
+    if (routePage?.relayBot) { page.leave(() => {}); return; }
     if (routeDirty) setDiscardRoute(true); else leaveRoutePage();
   }
   useLayoutEffect(() => { if (leaveRoute) { setLeaveRoute(false); leaveRoutePage(); } }, [leaveRoute]);

@@ -7,6 +7,7 @@ import { clickAppAction } from "./fixtures/desktop-actions.js";
 import { passCliCheck } from "./fixtures/first-run.js";
 import { waitForClientOnline } from "./fixtures/mobile.js";
 import { newBotEngine } from "./fixtures/new-bot-engine.js";
+import { openComputerPage, routeRow } from "./fixtures/settings.js";
 import { noviceNetworkFixture } from "./fixtures/novice-network.js";
 
 test.use({ serviceWorkers: "block", viewport: { width: 1240, height: 816 } });
@@ -62,6 +63,17 @@ test("first chat opens the local relay once and prepares a separate unsent draft
     await expect(setup.getByText("TaroBird Relay", { exact: true })).toBeVisible();
     await page.getByRole("button", { name: "返回对话", exact: true }).click();
     await expect(composer(page)).toHaveValue("先保留这段文字");
+    await shortcut.click();
+    await setup.getByRole("button", { name: "添加 VPS 中转", exact: true }).click();
+    const address = page.getByLabel("中转地址", { exact: true });
+    await address.fill("https://relay.example.com");
+    const back = page.getByRole("button", { name: "返回对话", exact: true });
+    await back.click();
+    await page.getByRole("button", { name: "继续编辑", exact: true }).click();
+    await expect(address).toHaveValue("https://relay.example.com");
+    await back.click();
+    await page.getByRole("button", { name: "放弃修改", exact: true }).click();
+    await expect(composer(page)).toHaveValue("先保留这段文字");
     expect(await local.store.conversations("owner")).toHaveLength(1);
     await shortcut.click();
     const [original] = await local.store.conversations("owner");
@@ -100,6 +112,33 @@ test("first chat opens the local relay once and prepares a separate unsent draft
     }
     await page.getByText("与 研究助手 的新对话", { exact: true }).first().click();
     await expect(composer(page)).toHaveValue("先保留这段文字");
+  });
+});
+
+test("a relay draft respects unsaved settings and opens once in the active ADHD board", async ({ page }) => {
+  test.setTimeout(100_000);
+  await withFirstChat(page, async local => {
+    await page.getByRole("button", { name: "打开 ADHD 模式", exact: true }).click();
+    await expect(page.locator(".adhd-shell")).toBeVisible({ timeout: 25_000 });
+    await openComputerPage(page);
+    const detail = page.locator(".network-detail");
+    await detail.getByRole("button", { name: "修改主机名称", exact: true }).click();
+    await detail.getByRole("textbox", { name: "主机名称", exact: true }).fill("未保存的名称");
+    await routeRow(page, "server").click();
+    const prepare = page.getByRole("button", { name: "生成部署草稿", exact: true });
+    const confirm = page.getByRole("dialog", { name: "放弃未保存的修改？", exact: true });
+    await prepare.click();
+    await confirm.getByRole("button", { name: "继续编辑", exact: true }).click();
+    await expect(prepare).toBeVisible();
+    const chats = await local.store.conversations("owner");
+    expect(chats).toHaveLength(2);
+    const created = chats.find(chat => chat.title === "搭建中转 · 研究助手")!;
+    await prepare.click();
+    await confirm.getByRole("button", { name: "放弃修改", exact: true }).click();
+    const pane = page.locator(`.adhd-card[data-pane-conversation="${created.id}"]`);
+    await expect(pane.locator(".composer textarea")).toHaveValue(/tarobird-relay/, { timeout: 20_000 });
+    expect(await local.store.conversations("owner")).toHaveLength(2);
+    expect((await local.store.snapshot("owner", created.id)).messages).toHaveLength(0);
   });
 });
 
