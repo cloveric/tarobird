@@ -62,9 +62,7 @@ try {
   for (const locale of locales) {
     const data = copy[locale], label = (key, ...values) => readmeText(locale, key, ...values);
     const temporary = await mkdtemp(path.join(os.tmpdir(), 'tarobird-readme-rail-'));
-    // A fixed, fictional resource reading for the Hub process instead of this machine's live load.
-    const hub = await HubServer.start({ stateDir: path.join(temporary, 'hub'), clientDir: path.join(root, 'client/dist'),
-      hostResourcesSampler: async () => [{ pid: process.pid, ppid: 1, cpuPercent: 1.8, memoryBytes: 212 * 2 ** 20, name: 'TaroBird' }] });
+    const hub = await HubServer.start({ stateDir: path.join(temporary, 'hub'), clientDir: path.join(root, 'client/dist') });
     const context = await browser.newContext({ viewport: { width: 1280, height: 800 }, deviceScaleFactor: 2, locale: readmeBrowserLocale(locale), timezoneId: 'Asia/Shanghai', serviceWorkers: 'block' });
     const page = await context.newPage(); page.setDefaultTimeout(20_000);
     const errors = []; page.on('pageerror', error => errors.push(error.message));
@@ -112,6 +110,11 @@ try {
       // 1.7.0 shows the rail's permission chip with the Host's untranslated (Chinese) label in every App language,
       // so this capture leaves that one reading unanswered; the chip is then absent, as when it cannot be read.
       await page.route('**/api/bots/*/permissions', route => route.fulfill({ status: 503, json: { error: 'documentation_capture' } }));
+      // Use fictional system telemetry in the rail, independent of the capture machine's live load.
+      await page.route('**/api/host-balance-resources?meta=1', route => route.fulfill({ json: {
+        cpuPercent: 18, cpuCores: 8, cpuSource: 'cpu_ticks', loadAvg1m: 1.4, capturedAt: Date.now(),
+        memoryUsedPercent: 50, memoryFreeBytes: 8 * 2 ** 30, memoryTotalBytes: 16 * 2 ** 30, activeTurns: 1, activeTickets: 0,
+      } }));
       await page.goto(hub.url);
       await page.getByLabel(anyReadmeLabel('主机名称')).fill(data.host);
       await prepareReadmePairing(page, hub);
@@ -135,7 +138,7 @@ try {
       const names = rail.locator('.workspace-diff-row .workspace-diff-name');
       await expect(names).toHaveText(changes.map(change => change.path.split('/').at(-1)));
       await expect(rail.locator('.workspace-diff-row .workspace-diff-summary-counts')).toHaveText(`+${additions}-${deletions}`);
-      await expect(page.locator('.resources-footer-metrics')).toContainText('1.8%');
+      await expect(page.locator('.resources-footer-metrics')).toContainText('CPU 18%');
       await expect(env.locator('.workspace-chip.is-accent')).toHaveCount(0);
       const settle = async () => {
         await page.evaluate(async () => { document.activeElement instanceof HTMLElement && document.activeElement.blur(); await document.fonts.ready;

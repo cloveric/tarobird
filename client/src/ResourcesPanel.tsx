@@ -1,4 +1,4 @@
-import { forwardRef, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type RefObject } from "react";
+import { forwardRef, useCallback, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type RefObject } from "react";
 import { Activity, ChevronDown, ChevronRight, History, Monitor, RefreshCw, Square, X } from "lucide-react";
 import {
   formatCpuPercent,
@@ -12,6 +12,9 @@ import {
   type ResourceSortKey,
   type ResourceSparklinePoint,
 } from "../../src/client-protocol/host-resources.js";
+import { HOST_BALANCE_RESOURCES_PATH, hostBalanceResourcesSchema, type HostBalanceResources } from "../../src/client-protocol/host-balance-resources.js";
+import { anySignal, timeoutSignal } from "./abort-signals.js";
+import { RuntimeHostContext } from "./RuntimeHost.js";
 import { useBackAction } from "./back-navigation.js";
 import type { ConnectionState, HubConnection } from "./connection.js";
 import { CreationDialog } from "./CreationDialog.js";
@@ -114,13 +117,47 @@ function isAbortError(cause: unknown): boolean {
     : cause instanceof Error && cause.name === "AbortError";
 }
 
-function useHostResources(connection: HubConnection | undefined, active: boolean, intervalMs: number) {
+const processResources = {
+  available: (state: ConnectionState) => state.hostResourcesAvailable,
+  read: (connection: HubConnection, signal: AbortSignal, force: boolean) => connection.hostResources({ force, signal }),
+};
+
+// The footer and dialog hand off polling. Sampling again as the dialog
+// mounts would measure just the short burst of work needed to open it.
+const recentSystemSamples = new WeakMap<HubConnection, { epoch: number; sample: HostBalanceResources }>();
+const machineResources = {
+  available: (state: ConnectionState) => state.hostBalanceResourcesAvailable,
+  async read(connection: HubConnection, signal: AbortSignal, force: boolean) {
+    const epoch = connection.sessionEpoch;
+    const recent = recentSystemSamples.get(connection);
+    if (!force && recent && recent.epoch === epoch) {
+      const { cpuCapturedAt, capturedAt } = recent.sample;
+      const age = Date.now() + (connection.state.serverTimeOffset ?? 0) - (cpuCapturedAt ?? capturedAt);
+      if (age >= 0 && age < 2_000) return recent.sample;
+    }
+    const raw = await connection.http(`${HOST_BALANCE_RESOURCES_PATH}?meta=1`, {
+      signal: anySignal([signal, timeoutSignal(5_000)]),
+    });
+    const sample = hostBalanceResourcesSchema.parse(raw);
+    if (!signal.aborted && connection.sessionEpoch === epoch) {
+      if (sample.cpuSource === "cpu_ticks") recentSystemSamples.set(connection, { epoch, sample });
+      else recentSystemSamples.delete(connection);
+    }
+    return sample;
+  },
+};
+
+function useHostResources<T>(connection: HubConnection | undefined, active: boolean, intervalMs: number, source: {
+  available(state: ConnectionState): boolean | undefined;
+  read(connection: HubConnection, signal: AbortSignal, force: boolean): Promise<T>;
+}) {
   const connState = useConnectionState(connection);
+  const epoch = connection?.sessionEpoch;
   const status = connState?.status ?? "offline";
-  const available = Boolean(connState?.hostResourcesAvailable);
+  const available = Boolean(connState && source.available(connState));
   const ready = Boolean(connection && status === "online" && available);
 
-  const [snapshot, setSnapshot] = useState<HostResourcesSnapshot>();
+  const [snapshot, setSnapshot] = useState<T>();
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
 
@@ -141,7 +178,7 @@ function useHostResources(connection: HubConnection | undefined, active: boolean
   }, []);
 
   const load = useCallback(async (force = false) => {
-    if (!connection || connection.state.status !== "online" || !connection.state.hostResourcesAvailable) return;
+    if (!connection || connection.state.status !== "online" || !source.available(connection.state)) return;
     if (!force && inflightRef.current?.connection === connection) return;
     if (inflightRef.current) {
       inflightRef.current.controller.abort();
@@ -152,7 +189,7 @@ function useHostResources(connection: HubConnection | undefined, active: boolean
     inflightRef.current = { connection, seq, controller };
     setLoading(true);
     try {
-      const data = await connection.hostResources({ force, signal: controller.signal });
+      const data = await source.read(connection, controller.signal, force);
       if (!mountedRef.current || requestSeqRef.current !== seq || activeConnectionRef.current !== connection) return;
       setSnapshot(data);
       setError("");
@@ -166,7 +203,7 @@ function useHostResources(connection: HubConnection | undefined, active: boolean
         setLoading(false);
       }
     }
-  }, [connection]);
+  }, [connection, source]);
 
   // Clear the previous Host's figures before paint, including on reconnect.
   useLayoutEffect(() => {
@@ -176,7 +213,7 @@ function useHostResources(connection: HubConnection | undefined, active: boolean
     setSnapshot(undefined);
     setError("");
     setLoading(false);
-  }, [connection, ready]);
+  }, [connection, epoch, ready, source]);
 
   useEffect(() => {
     if (!active || !connection || !ready) {
@@ -196,7 +233,7 @@ function useHostResources(connection: HubConnection | undefined, active: boolean
       inflightRef.current?.controller.abort();
       inflightRef.current = null;
     };
-  }, [active, connection, ready, intervalMs, load]);
+  }, [active, connection, epoch, ready, intervalMs, load]);
 
   return {
     snapshot,
@@ -209,7 +246,7 @@ function useHostResources(connection: HubConnection | undefined, active: boolean
   };
 }
 
-// The rail and overview share the Host's denominator. Detail rows and history retain the single-core scale.
+// TaroBird's share of Host capacity is specific to the process panel. Rows and history retain the single-core scale.
 function resourceCpu({ summary, cpuCores, sampleMethod }: HostResourcesSnapshot) {
   if (sampleMethod === "fallback_self") {
     const note = t("进程表暂不可用，仅显示主机自身内存估算");
@@ -543,6 +580,7 @@ function ResourceTreeBody({
 
 /** Centered desktop Resource Manager modal dialog. */
 function ResourcesDialog({
+  visible,
   id,
   hosts,
   targetHost,
@@ -566,6 +604,7 @@ function ResourcesDialog({
   onClose,
   returnFocus,
 }: {
+  visible: boolean;
   id: string;
   hosts: readonly ResourceHostEntry[];
   targetHost: ResourceHostEntry;
@@ -597,6 +636,7 @@ function ResourcesDialog({
   const intentionalClose = useRef(false);
   const titleId = useId();
   const busy = !!pendingStop || !!stoppingKey;
+  const machine = useMachineResources(targetHost.connection, visible);
 
   const requestClose = useCallback(() => {
     if (busy) return;
@@ -676,10 +716,10 @@ function ResourcesDialog({
               className="icon-button"
               aria-label={t("刷新资源")}
               title={t("刷新资源")}
-              disabled={loading || !ready}
-              onClick={onRefresh}
+              disabled={loading || machine.loading || (!ready && !machine.ready)}
+              onClick={() => { onRefresh(); machine.refresh(); }}
             >
-              <RefreshCw size={15} className={loading ? "spin" : undefined} />
+              <RefreshCw size={15} className={loading || machine.loading ? "spin" : undefined} />
             </button>
             <button
               ref={closeButtonRef}
@@ -720,6 +760,16 @@ function ResourcesDialog({
             </select>
           </label>
         </div>
+
+        {machine.ready && (
+          <section className="resources-machine" aria-label={t("整机概况")} title={machine.description}>
+            <strong>{t("整机概况")}</strong>
+            <span>CPU <b>{machine.cpu}</b></span>
+            <span>{t("内存")} <b>{machine.memory}</b></span>
+            {machine.stale && <span className="resources-meta-badge is-warn">{t("旧读数")}</span>}
+            <span className="resources-machine-hint">{machine.capacity || (machine.error && t("暂时无法读取资源使用情况。"))}</span>
+          </section>
+        )}
 
         {stopNotice && <p className="resources-notice" role="status">{stopNotice}</p>}
 
@@ -815,6 +865,7 @@ export function ResourcesManagerDialog({
     targetHost?.connection,
     visible,
     POLL_OPEN_MS,
+    processResources,
   );
 
   if (!targetHost) return null;
@@ -870,6 +921,7 @@ export function ResourcesManagerDialog({
 
   return (
     <ResourcesDialog
+      visible={visible}
       id={dialogId}
       hosts={hosts}
       targetHost={targetHost}
@@ -932,6 +984,7 @@ export function MobileResourcesDialog({
     targetHost?.connection,
     visible,
     POLL_OPEN_MS,
+    processResources,
   );
 
   if (!targetHost) return null;
@@ -1001,9 +1054,10 @@ export function MobileResourcesDialog({
   );
 }
 
-/** How often the Workspace Rail footer refreshes its two numbers while it is shown. */
-const FOOTER_POLL_MS = 15_000;
-const FOOTER_STALE_MS = 2 * FOOTER_POLL_MS;
+// Stay inside the Host sampler's 5 s delta window while visible. Longer gaps
+// start a fresh short sample instead of averaging across a hidden window.
+const SYSTEM_POLL_MS = 3_000;
+const SYSTEM_STALE_MS = 2 * SYSTEM_POLL_MS;
 
 function resourceSampleAge(ageMs: number, locale: string): string {
   const units = [["day", 86_400_000], ["hour", 3_600_000], ["minute", 60_000], ["second", 1_000]] as const;
@@ -1011,21 +1065,13 @@ function resourceSampleAge(ageMs: number, locale: string): string {
   return new Intl.RelativeTimeFormat(locale).format(-Math.floor(ageMs / unitMs), unit);
 }
 
-/** Workspace Rail footer button that opens the shared Resource Manager dialog.
- * With a `connection`, it also shows TaroBird's share of Host CPU and total memory usage,
- * refreshed every 15 s while the rail is mounted. It pauses while the dialog is open, which polls on its own.
- * Without one (the WelcomeHome status bar) it stays an icon and never polls. */
-export const ResourcesTriggerButton = forwardRef<HTMLButtonElement, {
-  open: boolean;
-  controlsId?: string;
-  onOpen: () => void;
-  connection?: HubConnection;
-}>(function ResourcesTriggerButton({ open, controlsId, onOpen, connection }, ref) {
+function useMachineResources(connection: HubConnection | undefined, active: boolean) {
   const locale = localeIntlTag(useLocale());
-  const descriptionId = useId();
-  const { snapshot, ready, error } = useHostResources(connection, !!connection && !open, FOOTER_POLL_MS);
+  const { snapshot, ready, loading, error, refresh } = useHostResources(connection, active, SYSTEM_POLL_MS, machineResources);
   const reading = ready ? snapshot : undefined;
-  const sampledAt = reading?.sampledAt;
+  // Older Hosts may report a load average or a sentinel zero. Neither is a CPU reading.
+  const measured = reading?.cpuSource === "cpu_ticks";
+  const sampledAt = measured ? reading.cpuCapturedAt ?? reading.capturedAt : reading?.capturedAt;
   const serverOffset = connection?.state.serverTimeOffset ?? 0;
   const [now, setNow] = useState(Date.now);
 
@@ -1039,7 +1085,7 @@ export const ResourcesTriggerButton = forwardRef<HTMLButtonElement, {
       if (document.hidden) return;
       const ageMs = Math.max(0, clock + serverOffset - sampledAt);
       const ageTickMs = ageMs < 60_000 ? 1_000 : 60_000;
-      const nextTick = !error && ageMs < FOOTER_STALE_MS ? FOOTER_STALE_MS - ageMs : ageTickMs;
+      const nextTick = !error && ageMs < SYSTEM_STALE_MS ? SYSTEM_STALE_MS - ageMs : ageTickMs;
       timer = setTimeout(tick, nextTick);
     };
     tick();
@@ -1050,16 +1096,38 @@ export const ResourcesTriggerButton = forwardRef<HTMLButtonElement, {
     };
   }, [sampledAt, serverOffset, error]);
 
-  const cpu = reading && resourceCpu(reading);
-  const memory = reading ? formatMemoryBytes(reading.summary.totalMemoryBytes) : "";
+  const cpu = measured ? `${Math.round(reading.cpuPercent)}%` : "—";
   const ageMs = sampledAt === undefined ? 0 : Math.max(0, now + serverOffset - sampledAt);
-  const stale = sampledAt !== undefined && (!!error || ageMs >= FOOTER_STALE_MS);
-  const description = cpu && t("资源管理 · {0}，内存 {1}", cpu.title, memory);
-  const label = stale
+  const stale = sampledAt !== undefined && (!!error || ageMs >= SYSTEM_STALE_MS);
+  const memory = reading ? `${Math.round(reading.memoryUsedPercent)}%` : "—";
+  const capacity = reading && t("可用内存 {0} / {1}", formatMemoryBytes(reading.memoryFreeBytes), formatMemoryBytes(reading.memoryTotalBytes));
+  const description = reading && [
+    measured ? t("整机 CPU {0}", cpu) : reading.cpuSource ? t("整机 CPU 暂不可用") : t("请更新主机以查看整机 CPU"),
+    `${t("内存")} ${memory}`,
+    capacity,
+  ].join(" · ");
+  const details = stale
     ? `${description} · ${t("上次采样于 {0}（{1}）",
       new Intl.DateTimeFormat(locale, { dateStyle: "short", timeStyle: "medium" }).format(sampledAt),
       resourceSampleAge(ageMs, locale))}`
     : description;
+  return { ready, reading, loading, error, refresh, stale, cpu, memory, capacity, description: details };
+}
+
+/** Workspace Rail footer button that opens the shared Resource Manager dialog.
+ * The rail reads only the selected Host's system telemetry. Opening the dialog
+ * pauses these reads and starts the more expensive process breakdown.
+ * Without one (the WelcomeHome status bar) it stays an icon and never polls. */
+export const ResourcesTriggerButton = forwardRef<HTMLButtonElement, {
+  open: boolean;
+  controlsId?: string;
+  onOpen: () => void;
+  connection?: HubConnection;
+}>(function ResourcesTriggerButton({ open, controlsId, onOpen, connection }, ref) {
+  const descriptionId = useId();
+  const hostName = useContext(RuntimeHostContext) || connection?.state.hostProfile?.name || connection?.state.network?.host.name;
+  const { reading, cpu, memory, stale, description } = useMachineResources(connection, !!connection && !open);
+  const label = description && [hostName, description, t("资源管理")].filter(Boolean).join(" · ");
 
   return (
     <button
@@ -1076,10 +1144,10 @@ export const ResourcesTriggerButton = forwardRef<HTMLButtonElement, {
       onClick={onOpen}
     >
       {label && <span id={descriptionId} hidden>{label}</span>}
-      {cpu && (
+      {reading && (
         <span className="resources-footer-metrics" aria-hidden="true">
           {stale && <span className="resources-footer-stale">{t("旧读数")}</span>}
-          <span>{cpu.name} <b>{cpu.value}</b></span>
+          <span>CPU <b>{cpu}</b></span>
           <i />
           <span>{t("内存")} <b>{memory}</b></span>
         </span>

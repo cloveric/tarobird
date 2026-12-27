@@ -59,9 +59,9 @@ test("an empty Windows update check reserves no footer space and later updates s
 
 test("shows old-Host guidance and keeps an empty result visible only until the panel closes", async ({ page }) => {
   await page.goto(base);
-  await expect(metrics(page)).toContainText("单核 CPU 7.5%");
-  await expect(page.locator(".resources-footer-button")).toHaveAttribute("title", /未提供逻辑核数/);
-  await expect(metrics(page)).toContainText("内存 256 MB");
+  await expect(metrics(page)).toContainText("CPU 31%");
+  await expect(page.locator(".resources-footer-button")).toHaveAttribute("title", /Alpha.*整机 CPU 31%.*可用内存 4.00 GB \/ 16.00 GB/);
+  await expect(metrics(page)).toContainText("内存 75%");
   await expect.poll(() => requests(page)).toEqual([{ host: "Alpha", route: checkRoute, aborted: false }]);
   await expect(badge(page)).toHaveCount(0);
   await respond(page, 0, [codex]);
@@ -103,30 +103,45 @@ test("shows old-Host guidance and keeps an empty result visible only until the p
   await expect(metrics(page)).toBeVisible();
 });
 
-test("uses the selected Host's CPU capacity in both overviews, preserving the raw scale and sample state", async ({ page }) => {
+test("distinguishes system activity from TaroBird and follows the selected Host", async ({ page }) => {
   await page.clock.install();
   await page.goto(base);
   const button = page.locator(".resources-footer-button");
-  await expect(metrics(page)).toContainText("单核 CPU 7.5%");
+  await expect(metrics(page)).toContainText("CPU 31%");
   await page.evaluate(() => {
+    window.cliUpdatesFooterFixture.systems.Alpha = { cpuPercent: 46, cpuCores: 18 };
+    window.cliUpdatesFooterFixture.systems.Beta = { cpuPercent: 81, cpuCores: 32, memoryUsedPercent: 50, memoryFreeBytes: 8 * 2 ** 30 };
     window.cliUpdatesFooterFixture.readings.Alpha = { cpu: 332.4, cores: 18 };
     window.cliUpdatesFooterFixture.readings.Beta = { cpu: 112, cores: 32 };
   });
-  await page.clock.fastForward(15_100);
-  await expect(metrics(page)).toContainText("TaroBird CPU 占比 18.5%");
-  await expect(button).toHaveAccessibleDescription(/TaroBird 占整机 CPU 18.5%.*332.4%.*18 个逻辑核/);
+  await page.clock.fastForward(3_100);
+  await expect(metrics(page)).toContainText("CPU 46%");
+  await expect(button).toHaveAccessibleDescription(/Alpha.*整机 CPU 46%.*内存 75%/);
+  // A second immediate request would pick up the spike from opening the dialog.
+  await page.evaluate(() => { window.cliUpdatesFooterFixture.systems.Alpha = { cpuPercent: 62 }; });
   await button.click();
+  const system = page.getByRole("region", { name: "整机概况" });
+  await expect(system).toContainText("CPU 46%");
+  await expect(system).toContainText("内存 75%");
+  await expect(system).toContainText("可用内存 4.00 GB / 16.00 GB");
+  await page.getByRole("button", { name: "刷新资源" }).click();
+  await expect(system).toContainText("CPU 62%");
   await expect(page.locator(".resources-card-totals")).toContainText("TaroBird CPU 占比 18.5%");
   await expect(page.locator(".resources-meta-row")).toContainText("单核合计 332.4%");
   await page.keyboard.press("Escape");
   await page.getByRole("button", { name: "Switch host" }).click();
-  await expect(metrics(page)).toContainText("TaroBird CPU 占比 3.5%");
-  await expect(button).toHaveAttribute("title", /TaroBird 占整机 CPU 3.5%.*112%.*32 个逻辑核/);
+  await expect(metrics(page)).toContainText("CPU 81%");
+  await expect(button).toHaveAttribute("title", /Beta.*整机 CPU 81%.*内存 50%/);
+  await button.click();
+  await expect(system).toContainText("CPU 81%");
+  await expect(page.locator(".resources-card-totals")).toContainText("TaroBird CPU 占比 3.5%");
+  await expect(page.locator(".resources-meta-row")).toContainText("单核合计 112%");
+  await page.keyboard.press("Escape");
   await page.evaluate(() => window.cliUpdatesFooterFixture.hide(true));
   await page.clock.fastForward(31_000);
   await page.evaluate(() => window.cliUpdatesFooterFixture.hide(false));
   await expect(button).toHaveAttribute("data-stale", "true");
-  await expect(button).toHaveAttribute("title", /3.5%.*上次采样于/);
+  await expect(button).toHaveAttribute("title", /81%.*上次采样于/);
   await page.evaluate(() => window.cliUpdatesFooterFixture.setOnline("Beta", false));
   await expect(metrics(page)).toHaveCount(0);
   await expect(button).toHaveAttribute("title", "资源管理");
@@ -135,17 +150,60 @@ test("uses the selected Host's CPU capacity in both overviews, preserving the ra
 test("distinguishes small, zero, single-core, over-capacity and missing CPU samples", async ({ page }) => {
   await page.clock.install();
   await page.goto(base + "?locale=en&platform=win32");
-  await expect(metrics(page)).toContainText("Per-core CPU 7.5%");
+  await page.locator(".resources-footer-button").click();
+  const totals = page.locator(".resources-card-totals");
+  await expect(totals).toContainText("Per-core CPU 7.5%");
   for (const [cpu, cores, expected] of [[65, 32, "2.0%"], [0.2, 32, "<0.1%"], [0, 32, "0%"], [42.5, 1, "42.5%"], [115, 1, "100%"]] as const) {
     await page.evaluate(reading => { window.cliUpdatesFooterFixture.readings.Alpha = reading; }, { cpu, cores });
     await page.clock.fastForward(15_100);
-    await expect(metrics(page)).toContainText("TaroBird CPU share " + expected);
+    await expect(totals).toContainText("TaroBird CPU share " + expected);
   }
-  await expect(page.locator(".resources-footer-button")).toHaveAttribute("title", /115%/);
+  await expect(totals.locator("[title]")).toHaveAttribute("title", /115%/);
   await page.evaluate(() => { window.cliUpdatesFooterFixture.readings.Alpha = { cpu: 0, cores: 32, method: "fallback_self" }; });
   await page.clock.fastForward(15_100);
-  await expect(metrics(page)).toContainText("CPU —");
+  await expect(totals).toContainText("CPU —");
 });
+
+test("only shows measured whole-system CPU, including a genuine idle reading", async ({ page }) => {
+  await page.clock.install();
+  await page.goto(base + "?locale=en");
+  const button = page.locator(".resources-footer-button");
+  await expect(metrics(page)).toContainText("CPU 31%");
+  for (const cpuSource of ["cpu_ticks", "loadavg_estimate", "unavailable", undefined] as const) {
+    await page.evaluate(source => {
+      window.cliUpdatesFooterFixture.systems.Alpha = { cpuSource: source, cpuPercent: source === "loadavg_estimate" ? 96 : 0 };
+    }, cpuSource);
+    await page.clock.fastForward(3_100);
+    await expect(metrics(page)).toContainText(cpuSource === "cpu_ticks" ? "CPU 0%" : "CPU —");
+    await expect(button).toHaveAccessibleDescription(!cpuSource ? /Update the Host/ : cpuSource === "cpu_ticks" ? /System CPU 0%/ : /System CPU unavailable/);
+    await expect(metrics(page)).toContainText("Memory 75%");
+  }
+});
+
+for (const locale of ["zh", "en", "ja"]) {
+  test(`keeps both system readings on one line with an update badge in ${locale}`, async ({ page }) => {
+    await page.clock.install();
+    await page.goto(`${base}?locale=${locale}&width=208`);
+    await expect.poll(() => requests(page)).toHaveLength(1);
+    await respond(page, 0, [installableCodex, claude, { engine: "kimi", installed: "1.0.0", latest: "2.0.0" }]);
+    await expect(badge(page)).toHaveText("3");
+    await page.evaluate(() => { window.cliUpdatesFooterFixture.systems.Alpha = { cpuPercent: 100, memoryUsedPercent: 100, memoryFreeBytes: 0 }; });
+    await page.clock.fastForward(3_100);
+    await expect(metrics(page).locator("b")).toHaveText(["100%", "100%"]);
+    for (const width of [208, 240, 280, 300, 380]) {
+      const fit = await page.locator(".workspace-rail-footer").evaluate((el, width) => {
+        el.parentElement!.style.width = width + "px";
+        const [first, second] = [...el.querySelectorAll("b")].map(node => node.getBoundingClientRect());
+        const badge = el.querySelector(".cli-updates-trigger")!.getBoundingClientRect();
+        const button = el.querySelector(".resources-footer-button")!.getBoundingClientRect();
+        const footer = el.getBoundingClientRect();
+        return first!.top === second!.top && badge.left >= footer.left && badge.right <= button.left
+          && button.right <= footer.right && el.scrollWidth <= el.clientWidth && el.scrollHeight <= el.clientHeight;
+      }, width);
+      expect(fit, `${locale} at ${width}px`).toBe(true);
+    }
+  });
+}
 
 test("keeps the update badge left of both readings and outside Resource Manager on narrow Windows rails", async ({ page }) => {
   await page.goto(`${base}?platform=win32&locale=ja&width=208`);
@@ -155,8 +213,8 @@ test("keeps the update badge left of both readings and outside Resource Manager 
   await expect(badge(page)).toHaveText("2");
   await expect(badge(page)).toHaveAttribute("title", "CLI の更新 2 件");
   await expect(badge(page).locator("svg")).toBeVisible();
-  await expect(metrics(page)).toContainText("1コア換算 CPU 7.5%");
-  await expect(metrics(page)).toContainText("メモリ 256 MB");
+  await expect(metrics(page)).toContainText("CPU 31%");
+  await expect(metrics(page)).toContainText("メモリ 75%");
   const [footer, values, button] = await Promise.all([
     page.locator(".workspace-rail-footer").boundingBox(), metrics(page).boundingBox(), badge(page).boundingBox(),
   ]);

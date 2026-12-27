@@ -5,13 +5,15 @@
   gap: 2px;
 }
 
-.workspace-rail-footer:has(.cli-updates-trigger) .resources-footer-button.has-metrics {
-  padding-inline: 2px;
-  gap: 3px;
-}
+@container resources-footer (max-width: 224px) {
+  .workspace-rail-footer:has(.cli-updates-trigger) .resources-footer-button.has-metrics {
+    padding-inline: 2px;
+    gap: 3px;
+  }
 
-.workspace-rail-footer:has(.cli-updates-trigger) .resources-footer-metrics {
-  gap: 3px;
+  .workspace-rail-footer:has(.cli-updates-trigger) .resources-footer-metrics {
+    gap: 3px;
+  }
 }
 
 .cli-updates-trigger {

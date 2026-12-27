@@ -35,7 +35,7 @@
   color: var(--text);
 }
 
-/* TaroBird's CPU and memory beside the icon; the whole row is the button. */
+/* Keep the selected Host's metrics and activity icon on one line. */
 .workspace-rail-footer .resources-footer-button.has-metrics {
   width: auto;
   gap: 8px;
@@ -44,7 +44,7 @@
 
 .resources-footer-metrics {
   display: inline-flex;
-  align-items: center;
+  align-items: baseline;
   gap: 6px;
   font-size: 11px;
   font-variant-numeric: tabular-nums;
@@ -62,23 +62,10 @@
 }
 
 .resources-footer-metrics i {
+  align-self: center;
   width: 1px;
   height: 10px;
   background: var(--border);
-}
-
-/* Leave space for the CLI update badge without losing either reading or the CPU scale. */
-@container resources-footer (max-width: 300px) {
-  .resources-footer-metrics {
-    display: inline-grid;
-    justify-items: end;
-    line-height: 12px;
-    row-gap: 0;
-  }
-
-  .resources-footer-metrics i {
-    display: none;
-  }
 }
 
 @container resources-footer (max-width: 380px) {
@@ -200,6 +187,30 @@
   gap: 7px;
   font-weight: 550;
   color: var(--text);
+}
+
+.resources-machine {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px 20px;
+  padding: 12px 20px;
+  border-bottom: 1px solid var(--border);
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+  color: var(--grey);
+}
+
+.resources-machine strong,
+.resources-machine b {
+  font-weight: 600;
+  color: var(--text);
+}
+
+.resources-machine-hint {
+  margin-inline-start: auto;
+  font-size: 12px;
+  color: var(--muted);
 }
 
 .resources-notice {

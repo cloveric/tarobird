@@ -72,7 +72,11 @@ test("desktop Resource Manager is reachable from WelcomeHome and rail, separates
     );
 
     const resourceGetUrls: string[] = [];
+    const systemGetUrls: string[] = [];
     page.on("request", (req) => {
+      if (req.method() === "GET" && new URL(req.url()).pathname === "/api/host-balance-resources") {
+        systemGetUrls.push(req.url());
+      }
       if (req.method() === "GET" && new URL(req.url()).pathname === "/api/host-resources") {
         resourceGetUrls.push(req.url());
       }
@@ -90,28 +94,31 @@ test("desktop Resource Manager is reachable from WelcomeHome and rail, separates
 
     await pair(page, hub, "主机甲");
 
-    // 0. No /api/host-resources requests before the Workspace Rail opens. Once it opens, its footer reads
-    //    TaroBird's total CPU and memory once (then every 15 s), and the reads stop when the rail closes.
+    // 0. The rail only needs system telemetry. Scanning processes waits until the dialog opens.
     await workspace(page).locator(".conversation-row").filter({ hasText: "Alpha Refactor" }).click();
     await page.waitForTimeout(500);
     expect(resourceGetUrls).toEqual([]);
+    expect(systemGetUrls).toEqual([]);
     await workspace(page).getByRole("button", { name: "会话工作区", exact: true }).click();
     const railFooterBtn = workspace(page).locator("aside.conversation-workspace-rail").getByRole("button", { name: "资源", exact: true });
     await expect(railFooterBtn).toBeVisible();
     await expect(railFooterBtn.locator(".resources-footer-metrics")).toContainText("CPU");
     await expect(railFooterBtn.locator(".resources-footer-metrics")).toContainText("内存");
-    expect(resourceGetUrls.length).toBe(1);
+    expect(resourceGetUrls).toEqual([]);
+    expect(systemGetUrls).toEqual([expect.stringContaining("/api/host-balance-resources?meta=1")]);
 
     // Close Workspace Rail so we also prove persistent sidebar WorkspaceFooter works when rail is closed
     await workspace(page).getByRole("button", { name: "会话工作区", exact: true }).click();
     await expect(page.locator("aside.conversation-workspace-rail")).toHaveCount(0);
     await page.waitForTimeout(500);
-    expect(resourceGetUrls.length).toBe(1);
+    expect(resourceGetUrls).toEqual([]);
+    expect(systemGetUrls).toEqual([expect.stringContaining("/api/host-balance-resources?meta=1")]);
 
     // 1. Reachable directly from persistent sidebar WorkspaceFooter even while Workspace Rail is closed!
     await openResourcesFromSidebar(page);
     const dialog = page.getByRole("dialog", { name: "资源管理", exact: true });
     await expect(dialog).toBeVisible();
+    await expect(dialog.getByRole("region", { name: "整机概况" })).toContainText(/CPU \d+%.*内存 \d+%/);
     await expect(dialog).toContainText("桌面应用");
     await expect(dialog).toContainText("Alpha Bot");
     await expect(dialog).toContainText("Alpha Refactor");

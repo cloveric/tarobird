@@ -83,14 +83,62 @@ const attachment = (name: string, mime: string) => ({
   authorType: "user", authorName: "Example User", createdAt: baseline,
 });
 
+function systemReading() {
+  return {
+    cpuSource: "cpu_ticks", cpuCores: 8, cpuPercent: 7, loadAvg1m: 3.1,
+    memoryUsedPercent: 75, memoryFreeBytes: 2 * 1024 ** 3, memoryTotalBytes: 8 * 1024 ** 3,
+    capturedAt: Date.now(), cpuCapturedAt: Date.now(), activeTurns: 1, activeTickets: 0,
+  };
+}
+
+it("discards delayed CPU readings from another Host and skips unsupported Hosts", async () => {
+  let finish!: (sample: unknown) => void;
+  const pending = new Promise(resolve => { finish = resolve; });
+  const old = connection({ http: vi.fn(() => pending) }, { hostBalanceResourcesAvailable: true });
+  const current = connection({ http: vi.fn(async () => systemReading()) }, { hostBalanceResourcesAvailable: true });
+  const legacy = connection({ hostResources: vi.fn() }, { hostResourcesAvailable: true, hostBalanceResourcesAvailable: false });
+  const render = (conn: HubConnection) => act(async () => root.render(createElement(ResourcesTriggerButton, { connection: conn, onOpen: noop, open: false })));
+  await render(old);
+  expect(old.http).toHaveBeenCalledWith("/api/host-balance-resources?meta=1", expect.objectContaining({ signal: expect.anything() }));
+  await render(current);
+  await act(async () => finish({ ...systemReading(), cpuPercent: 95 }));
+  expect(container.querySelector(".resources-footer-metrics")?.textContent).toContain("CPU 7%");
+  await render(legacy);
+  expect(container.querySelector(".resources-footer-metrics")).toBeNull();
+  expect(container.querySelector("button")?.getAttribute("title")).toBe("资源管理");
+  expect(legacy.http).not.toHaveBeenCalled();
+  expect(legacy.hostResources).not.toHaveBeenCalled();
+});
+
+it("only reuses a fresh measurement during handoff within the same authenticated session", async () => {
+  let epoch = 1;
+  const request = vi.fn(async () => ({ ...systemReading(), cpuPercent: epoch * 10 }));
+  const conn = connection({ http: request }, { hostBalanceResourcesAvailable: true });
+  Object.defineProperty(conn, "sessionEpoch", { get: () => epoch });
+  const render = (open: boolean) => act(async () => root.render(createElement(ResourcesTriggerButton, { connection: conn, onOpen: noop, open })));
+  await render(false);
+  await render(true);
+  await act(async () => vi.advanceTimersByTimeAsync(1_999));
+  await render(false);
+  expect(request).toHaveBeenCalledTimes(1);
+  await render(true);
+  await act(async () => vi.advanceTimersByTimeAsync(1));
+  await render(false);
+  expect(request).toHaveBeenCalledTimes(2);
+  epoch++;
+  await render(false);
+  expect(request).toHaveBeenCalledTimes(3);
+  expect(container.querySelector(".resources-footer-metrics")?.textContent).toContain("CPU 20%");
+});
+
 it.each(["owner", "member"] as const)("retains and dates a failed resource sample for the %s role", async role => {
-  const sample = { sampledAt: baseline, summary: { totalCpuPercent: 7, totalMemoryBytes: 128 * 1024 ** 2 } };
+  const sample = systemReading();
   const request = vi.fn()
     .mockResolvedValueOnce(sample)
     .mockRejectedValueOnce(new HubHttpError(503, "host_resources_timeout"))
-    .mockImplementation(async () => ({ ...sample, sampledAt: Date.now(), summary: { ...sample.summary, totalCpuPercent: 23 } }));
-  const conn = connection({ hostResources: request }, {
-    hostResourcesAvailable: true, user: { id: "example_user", role },
+    .mockImplementation(async () => ({ ...systemReading(), cpuPercent: 23 }));
+  const conn = connection({ http: request }, {
+    hostBalanceResourcesAvailable: true, user: { id: "example_user", role },
   });
   const trigger = (open: boolean) => createElement(ResourcesTriggerButton, { connection: conn, onOpen: noop, open });
   await act(async () => root.render(trigger(false)));
@@ -98,11 +146,11 @@ it.each(["owner", "member"] as const)("retains and dates a failed resource sampl
   const button = container.querySelector("button")!;
   const tooltip = () => button.getAttribute("title");
   const description = () => document.getElementById(button.getAttribute("aria-describedby")!)?.textContent;
-  expect(tooltip()).toContain("资源管理 · TaroBird 按单核计占用 CPU 7%，主机未提供逻辑核数，内存 128 MB");
-  await act(async () => vi.advanceTimersByTimeAsync(15_000));
+  expect(tooltip()).toContain("整机 CPU 7% · 内存 75% · 可用内存 2.00 GB / 8.00 GB · 资源管理");
+  await act(async () => vi.advanceTimersByTimeAsync(3_000));
   expect(request).toHaveBeenCalledTimes(2);
-  expect(tooltip()).toContain("CPU 7%，主机未提供逻辑核数，内存 128 MB");
-  expect(tooltip()).toMatch(/上次采样于 .*15秒(?:钟)?前/);
+  expect(tooltip()).toContain("整机 CPU 7% · 内存 75% · 可用内存 2.00 GB / 8.00 GB");
+  expect(tooltip()).toMatch(/上次采样于 .*3秒(?:钟)?前/);
   expect(tooltip()).toContain(new Intl.DateTimeFormat("zh-CN", { dateStyle: "short", timeStyle: "medium" }).format(baseline));
   expect(description()).toBe(tooltip());
   expect(button.getAttribute("data-stale")).toBe("true");
@@ -113,7 +161,7 @@ it.each(["owner", "member"] as const)("retains and dates a failed resource sampl
   expect(request).toHaveBeenCalledTimes(2);
   await act(async () => root.render(trigger(false)));
   expect(request).toHaveBeenCalledTimes(3);
-  expect(tooltip()).toContain("按单核计占用 CPU 23%，主机未提供逻辑核数");
+  expect(tooltip()).toContain("整机 CPU 23%");
   expect(tooltip()).not.toContain("上次采样");
   expect(button.hasAttribute("data-stale")).toBe(false);
   expect(button.querySelector(".resources-footer-metrics")?.textContent).not.toContain("旧读数");
@@ -122,7 +170,7 @@ it.each(["owner", "member"] as const)("retains and dates a failed resource sampl
   await act(async () => vi.advanceTimersByTimeAsync(30_000));
   expect(request).toHaveBeenCalledTimes(3);
   visibility.hidden = false;
-  await act(async () => vi.advanceTimersByTimeAsync(15_000));
+  await act(async () => vi.advanceTimersByTimeAsync(3_000));
   expect(request).toHaveBeenCalledTimes(4);
   await act(async () => root.render(null));
   await act(async () => vi.advanceTimersByTimeAsync(30_000));
@@ -131,24 +179,24 @@ it.each(["owner", "member"] as const)("retains and dates a failed resource sampl
 
 it("marks an aged resource sample during polling suspension using the Host clock", async () => {
   const offset = 5 * 60_000;
-  const sample = { sampledAt: baseline + offset, summary: { totalCpuPercent: 7, totalMemoryBytes: 128 * 1024 ** 2 } };
+  const sample = { ...systemReading(), cpuCapturedAt: baseline + offset, capturedAt: baseline + offset + 1_500, cpuReused: true };
   const request = vi.fn().mockResolvedValueOnce(sample).mockResolvedValueOnce(sample)
-    .mockImplementation(async () => ({ ...sample, sampledAt: Date.now() + offset }));
-  const conn = connection({ hostResources: request }, { hostResourcesAvailable: true, serverTimeOffset: offset });
+    .mockImplementation(async () => ({ ...systemReading(), cpuCapturedAt: Date.now() + offset, capturedAt: Date.now() + offset }));
+  const conn = connection({ http: request }, { hostBalanceResourcesAvailable: true, serverTimeOffset: offset });
   const trigger = (open: boolean) => createElement(ResourcesTriggerButton, { connection: conn, onOpen: noop, open });
   await act(async () => root.render(trigger(false)));
   await act(async () => root.render(trigger(true)));
   const button = container.querySelector("button")!;
-  await act(async () => vi.advanceTimersByTimeAsync(29_999));
+  await act(async () => vi.advanceTimersByTimeAsync(5_999));
   expect(button.getAttribute("title")).not.toContain("上次采样");
   await act(async () => vi.advanceTimersByTimeAsync(1));
   expect(request).toHaveBeenCalledTimes(1);
-  expect(button.getAttribute("title")).toMatch(/上次采样于 .*30秒(?:钟)?前/);
-  expect(button.getAttribute("title")).toContain("按单核计占用 CPU 7%，主机未提供逻辑核数");
+  expect(button.getAttribute("title")).toMatch(/上次采样于 .*6秒(?:钟)?前/);
+  expect(button.getAttribute("title")).toContain("整机 CPU 7%");
   await act(async () => root.render(trigger(false)));
   expect(request).toHaveBeenCalledTimes(2);
   expect(button.getAttribute("title")).toContain("上次采样");
-  await act(async () => vi.advanceTimersByTimeAsync(15_000));
+  await act(async () => vi.advanceTimersByTimeAsync(3_000));
   expect(request).toHaveBeenCalledTimes(3);
   expect(button.getAttribute("title")).not.toContain("上次采样");
 });

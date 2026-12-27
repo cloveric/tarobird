@@ -1,6 +1,7 @@
 import { Capacitor } from "@capacitor/core";
 import { StrictMode, useCallback, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
+import { HOST_BALANCE_RESOURCES_PATH, type HostBalanceResources } from "../../../src/client-protocol/host-balance-resources.js";
 import type { HostResourcesSnapshot } from "../../../src/client-protocol/host-resources.js";
 import type { HubConnection } from "../../src/connection.js";
 import { HubHttpError } from "../../src/http-error.js";
@@ -46,6 +47,7 @@ let hidden = false;
 Object.defineProperty(document, "hidden", { configurable: true, get: () => hidden });
 
 const fixture = {
+  systems: {} as Partial<Record<Host, Partial<HostBalanceResources>>>,
   readings: {} as Partial<Record<Host, { cpu: number; cores?: number; method?: HostResourcesSnapshot["sampleMethod"] }>>,
   setOnline(host: Host, online: boolean) {
     const connection = hosts[host];
@@ -91,6 +93,8 @@ function fixtureConnection(host: Host): HubConnection {
       user: { id: "fixture", name: "Fixture owner", role: options.has("member") ? "member" : "owner" },
       cliUpdatesAvailable: options.has("legacy") ? undefined : true,
       hostResourcesAvailable: true,
+      hostBalanceResourcesAvailable: true,
+      hostProfile: { name: host, revision: 1 },
     },
     isReadOnly: options.has("readOnly"),
     subscribe: (notify: () => void) => {
@@ -98,6 +102,15 @@ function fixtureConnection(host: Host): HubConnection {
       return () => { listeners[host].delete(notify); };
     },
     http: (route: string, init?: RequestInit) => new Promise((resolve, reject) => {
+      if (route === `${HOST_BALANCE_RESOURCES_PATH}?meta=1`) {
+        resolve({
+          cpuPercent: 31, cpuSource: "cpu_ticks", cpuCores: 8, loadAvg1m: 1,
+          memoryFreeBytes: 4 * 2 ** 30, memoryTotalBytes: 16 * 2 ** 30, memoryUsedPercent: 75,
+          activeTurns: 0, activeTickets: 0, capturedAt: Date.now(),
+          ...fixture.systems[host],
+        } satisfies HostBalanceResources);
+        return;
+      }
       // Deliberately let the old Host resolve after abort to exercise the UI's ownership check.
       requests.push({ host, route, init, resolve, reject });
     }),
