@@ -1,3 +1,4 @@
+import { readReplayPage } from "./event-replay.js";
 import { isTeamworkConfirmationCard } from "../client-protocol/teamwork-confirmation.js";
 import { mayDeliverRoomHandoff, pendingProjectReviewResume, quotedProjectReview } from "./group-room-context.js";
 import { requireTeamworkWorkOpen, teamworkInputBinding } from "./teamwork-stop.js";
@@ -2948,25 +2949,7 @@ export class HubStore {
       const boundary = (await this.db.get<{ firstSeq: number }>(clientReplayHeadSql, [conversationId]))!;
       if (after + 1 < boundary.firstSeq) throw new HubError("sync_snapshot_required", 409);
       const count = Math.max(1, Math.min(1000, Math.floor(limit)));
-      const rows = await this.db.all<{ seq: number }>("SELECT seq FROM events WHERE conversation_id=? AND seq>? ORDER BY seq LIMIT ?", [conversationId, after, count + 1]);
-      // Only inspect IDs encountered in this byte-bounded replay. Repeated
-      // versions share one lookup; old hidden history is never scanned.
-      const checked = new Set<string>(), hidden = new Set<string>();
-      const events: HubEvent[] = []; let bytes = 1024;
-      for (const { seq } of rows.slice(0, count)) {
-        const r = (await this.db.get<StoredEvent>("SELECT * FROM events WHERE conversation_id=? AND seq=?", [conversationId, seq]))!;
-        const original = eventSchema.parse({ v: 1, type: "event", conversationId: r.conversation_id, seq: r.seq, kind: r.kind, payload: JSON.parse(r.payload_json), at: r.at });
-        const messageId = messageEventId(original);
-        if (messageId && !checked.has(messageId)) {
-          checked.add(messageId);
-          if (await this.db.get("SELECT 1 FROM message_deletions WHERE user_id=? AND message_id=?", [userId, messageId])) hidden.add(messageId);
-        }
-        const event = personalMessageEvent(original, userId, hidden);
-        const size = Buffer.byteLength(JSON.stringify(event)) + 1;
-        if (events.length && bytes + size > 4 * 1024 * 1024) break;
-        events.push(event); bytes += size;
-      }
-      return { events, more: rows.length > events.length };
+      return readReplayPage(this.db, userId, conversationId, after, count);
     });
   }
   snapshot(userId: string, conversationId: string): Promise<{ conversation: Conversation; messages: Message[]; seq: number }> {

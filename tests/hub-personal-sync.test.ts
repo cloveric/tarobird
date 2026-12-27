@@ -108,3 +108,31 @@ it("replay keeps its projected-byte limit and does not prefetch the remaining la
   expect(hidden.events.map(e => e.payload)).toEqual(messages.map(deletedMessage));
   expect(hidden.more).toBe(true); // Personal hide receipts follow the four created events.
 });
+
+it("limits replay handoffs and marker queries across windows, including non-message events", async () => {
+  const messages = [];
+  for (let i = 0; i < 130; i++) messages.push(await publish("内容".repeat(50) + i));
+  await store.deleteMessages("owner", chat, { messageIds: [messages[63]!.id, messages[64]!.id] });
+  const get = vi.spyOn(store.db, "get"), all = vi.spyOn(store.db, "all");
+  const first = await store.sync("owner", chat, 0, 128);
+  expect(first.more).toBe(true);
+  expect(first.events.map(e => e.seq)).toEqual(Array.from({ length: 128 }, (_, i) => i + 1));
+  expect(first.events.slice(63, 65).map(e => e.payload)).toEqual(messages.slice(63, 65).map(deletedMessage));
+  expect(get.mock.calls.filter(([sql]) => sql.includes("FROM message_deletions") || sql.startsWith("SELECT * FROM events"))).toHaveLength(0);
+  expect(all.mock.calls.filter(([sql]) => sql.includes("FROM message_deletions"))).toHaveLength(2);
+  const rest = await store.sync("member", chat, 128);
+  expect(rest.more).toBe(false);
+  expect(rest.events.map(e => e.payload)).toEqual([...messages.slice(128), {}, {}]);
+  await expect(store.sync("not_a_member", chat, 0)).rejects.toThrow("conversation_forbidden");
+});
+
+it("does not expose malformed future events until the replay reaches their page", async () => {
+  await publish("x".repeat(3 * 1024 * 1024));
+  await publish("y".repeat(2 * 1024 * 1024));
+  await publish("legacy");
+  await store.db.run("UPDATE events SET payload_json=? WHERE conversation_id=? AND seq=3", ["{", chat]);
+  const first = await store.sync("owner", chat, 0);
+  expect(first.events.map(e => e.seq)).toEqual([1]);
+  expect(first.more).toBe(true);
+  await expect(store.sync("owner", chat, 1)).rejects.toThrow();
+});
