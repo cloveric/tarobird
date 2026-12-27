@@ -518,7 +518,7 @@ const MobileHomeContent = memo(function MobileHome(props: MobileHomeProps & { in
         reduce={props.expanded || !props.changeRailReduced ? undefined : { on: !!props.railReduced, kept: normalizeRailKept(props.railKept), change: props.changeRailReduced }}
         screen={props.openScreen && (() => props.openScreen?.(scoped ? botScope.hostId : tab === 'me' ? undefined : activeHostFilter || undefined))}
         pins={railPins.length > 0 && <MobileRailPins pins={railPins} list={railPinList} showHostName={totalHosts > 1} disabled={!!bulk?.active} openActions={openActions}/>}/>}
-      {!props.expanded && props.changeRailCollapsed && !bulk?.active && <MobileRailToggle collapsed={!railOpen} change={props.changeRailCollapsed}/>}
+      {!props.expanded && props.changeRailCollapsed && !bulk?.active && <MobileRailToggle collapsed={!railOpen} aside={!props.railReduced} change={props.changeRailCollapsed}/>}
       {tab !== 'me' && header}
       <div className="mh-body" key={scrollKey} ref={body} onScroll={(event) => { if (visible && !restoringScroll.current) positions.current[scrollKey] = event.currentTarget.scrollTop; }}>
         {tab === 'messages' && (projectView
