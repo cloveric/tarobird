@@ -7,6 +7,7 @@ import { placeRunSteers } from "./run-steers.js";
 import { createPortal, flushSync } from "react-dom";
 import { ArrowLeftFromLine, ArrowRightToLine, Check, ChevronRight, ChevronsLeft, ChevronsRight, Copy, Download, GitBranch, ListTree, RefreshCw, Search } from "lucide-react";
 import { BusyMark } from "./BusyMark.js";
+import { RunStepMark } from "./RunStepMark.js";
 import type { Block, Message } from "../../src/client-protocol/index.js";
 import { RUN_ENTRY_LIMIT, runPageSchema, scopedJournal, isGoalTurnEnded, runOutcomeHint, type RunOutcomeHint, type ScopedJournal, type RunEntry, type RunPage, type RunSummary } from "../../src/client-protocol/run.js";
 import type { HubConnection } from "./connection.js";
@@ -179,7 +180,7 @@ export function RunPresentation({ run, block, message, connection, backgroundSou
     <div className="native-run-heading">
     {scoped && <span className="run-scope-heading"><GitBranch size={14}/>{t(notice ? "后台任务" : "子代理")}</span>}
     <div className={`native-run-status${active && run.current && phase === "working" && !disconnected && !scopeUnsupported ? " has-current" : ""}${disconnected || interrupted ? " is-interrupted" : ""}`}>
-      {active && !disconnected && !interrupted && !scopeUnsupported && !["waiting_approval", "waiting_answer"].includes(phase) ? <BusyMark size={14}/> : phase === "done" && !goalTurnEnded ? <Check size={14}/> : <span className="run-state-dot"/>}
+      {active && !disconnected && !interrupted && !scopeUnsupported && !["waiting_approval", "waiting_answer"].includes(phase) ? <RunStepMark run={run}/> : phase === "done" && !goalTurnEnded ? <Check size={14}/> : <span className="run-state-dot"/>}
       <span>{phaseLabel}</span>
       <time title={t(ticking ? "本次运行总耗时" : "截至最近一次事件")}>{formatRunDuration(elapsed)}</time>
     </div>
