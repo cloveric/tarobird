@@ -105,6 +105,7 @@ test('createDesktopWindow never passes acceptFirstMouse to BrowserWindow on darw
       module: mod,
       exports: mod.exports,
       process: fakeProcess,
+      Blob,
       Buffer,
       URL,
       Response,
