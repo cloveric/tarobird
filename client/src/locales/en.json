@@ -5046,6 +5046,7 @@
   "图片过大，无法复制，请另存为。": "The image is too large to copy. Save it instead.",
   "无法复制图片，请重试或另存为。": "Could not copy the image. Try again or save it instead.",
   "图片操作": "Image actions",
+  "保存原图": "Save original image",
   "复制图片": "Copy image",
   "子代理与后台任务": "Subagents & background tasks",
   "{0} 个任务执行中": "{0} tasks running",

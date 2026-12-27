@@ -4,6 +4,7 @@ import { messageAnswerExcerpt } from "../../src/client-protocol/notification-con
 import type { CardElement } from "../../src/client-protocol/index.js";
 import type { TemporaryReceipt } from "../../src/client-protocol/temporary-tasks.js";
 import { AttachmentFile } from "./Content.js";
+import { attachmentSaveLabel } from "./attachment-export.js";
 import { AttachmentImage } from "./AttachmentImage.js";
 import { PromptQueue } from "./PromptQueue.js";
 import { anySignal, timeoutSignal } from "./abort-signals.js";
@@ -124,7 +125,7 @@ function ConfirmedTemporaryTask({ target, receipt, open, phone, remove }: {
       {summary && <p>{summary.length > 400 ? summary.slice(0, 400) + "…" : summary}</p>}
       {reply.blocks.flatMap((block, index) => {
         if (block.type === "file") return [<AttachmentFile key={`${block.attachmentId}:${index}`} block={block} connection={connection}/>];
-        if (block.type === "image") return [<AttachmentImage key={`${block.attachmentId}:${index}`} id={block.attachmentId} title={block.title} connection={connection}/>];
+        if (block.type === "image") return [<AttachmentImage saveLabel={attachmentSaveLabel()} key={`${block.attachmentId}:${index}`} id={block.attachmentId} title={block.title} connection={connection}/>];
         return [];
       })}
     </div>}

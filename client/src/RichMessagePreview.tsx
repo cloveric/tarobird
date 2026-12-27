@@ -1,5 +1,4 @@
 import { isElectron } from "./desktop-bridge.js";
-import { ChatThumbnail } from "./ChatThumbnail.js";
 import { WorkbenchFileEntryContext } from "./workbench-file.js";
 import { imageExportFilename } from "./image-export.js";
 import { useContext, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
@@ -19,13 +18,14 @@ function PreviewImage({ item, connection }: { item: PreviewAttachment; connectio
   const { url, blob } = useAttachment(connection, item.id);
   const entry = useContext(WorkbenchFileEntryContext);
   const name = item.name ?? t("附件图片");
-  if (!url || !blob) return <ImageIcon size={18} aria-hidden="true"/>;
-  if (!entry || !isElectron()) return <img src={url} alt={name} loading="lazy"/>;
-  return <span className="rich-preview-image" draggable onDragStart={event => entry.startDrag({
-    source: "attachment", attachmentId: item.id, name: imageExportFilename(name, blob.type),
-  }, event.dataTransfer)} onDragEnd={entry.endDrag}>
-    <ChatThumbnail url={url} blob={blob} edge={160} alt={name} draggable={false}/>
-  </span>;
+  if (!url) return <ImageIcon size={18} aria-hidden="true"/>;
+  // Keep Chromium's native image drag formats alongside the scoped workbench token.
+  const target = isElectron() ? entry : undefined;
+  return <img src={url} alt={name} loading="lazy" onDragStart={event => {
+    if (target && blob) target.startDrag({
+      source: "attachment", attachmentId: item.id, name: imageExportFilename(name, blob.type),
+    }, event.dataTransfer);
+  }} onDragEnd={target?.endDrag}/>;
 }
 
 export function RichMessagePreview({ message, connection }: { message: Message; connection: HubConnection }) {

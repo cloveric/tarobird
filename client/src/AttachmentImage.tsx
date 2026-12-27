@@ -5,7 +5,7 @@ import { ImageQuoteContext, WorkbenchContext } from "./workbench-context.js";
 import { ImageGalleryContext, type GalleryImage } from "./image-gallery.js";
 import { ImagePreview } from "./ImagePreview.js";
 import { useCallback, useContext, useId, useLayoutEffect, useRef, useState, useSyncExternalStore, type CSSProperties } from "react";
-import { exportAttachment, shareAttachment, attachmentSaveLabel, type ExportDelivery, type ExportStage } from "./attachment-export.js";
+import { exportAttachment, shareAttachment, attachmentSaveLabel, chatImageSaveLabel, type ExportDelivery, type ExportStage } from "./attachment-export.js";
 import { imageExportFilename } from "./image-export.js";
 import { RuntimeHostActiveContext } from "./RuntimeHost.js";
 import { useAttachment } from "./use-attachment.js";
@@ -19,7 +19,7 @@ import { DesktopMenu } from "./DesktopMenu.js";
 import { nativePlatform } from "./native.js";
 import { workbenchErrorText } from "./workbench-error.js";
 
-export function AttachmentImage({ connection, id, title }: { connection: HubConnection; id: string; title?: string }) {
+export function AttachmentImage({ connection, id, title, saveLabel = chatImageSaveLabel() }: { connection: HubConnection; id: string; title?: string; saveLabel?: string }) {
   const locale = useLocale();
   const active = useContext(RuntimeHostActiveContext);
   const workbench = useContext(WorkbenchContext);
@@ -140,7 +140,7 @@ export function AttachmentImage({ connection, id, title }: { connection: HubConn
     {title && <figcaption title={title}>{title}</figcaption>}
     {menu && active && desktopAction() && <DesktopMenu id={menuId} label={t("图片操作")} open close={() => setMenu(undefined)} trigger={opener} placement="down-start" point={menu} className="image-preview-menu">
       <button type="button" role="menuitem" disabled={!blob || saving || copyBusy || !canCopyImage()} onClick={copy}><Copy size={16}/>{t("复制图片")}</button>
-      <button type="button" role="menuitem" disabled={!blob || saving} onClick={() => { setMenu(undefined); if (blob) void save("save", { id, title }, blob); }}><Download size={16}/>{attachmentSaveLabel()}</button>
+      <button type="button" role="menuitem" disabled={!blob || saving} onClick={() => { setMenu(undefined); if (blob) void save("save", { id, title }, blob); }}><Download size={16}/>{saveLabel}</button>
       {fileEntry && <button type="button" role="menuitem" onClick={() => fileEntry.open(previewFile)}><PanelRight size={16}/>{t("在侧边栏预览")}</button>}
       {(quoteImage || workbench) && <><hr/>
         {quoteImage && <button type="button" role="menuitem" disabled={saving || !blob} onClick={() => { if (blob) quote({ id, title }, blob); }}><MessageSquareQuote size={16}/>{t("引用图片")}</button>}
@@ -148,6 +148,6 @@ export function AttachmentImage({ connection, id, title }: { connection: HubConn
       </>}
     </DesktopMenu>}
     {!large && feedback?.id === id && <small role={feedback.error ? "alert" : "status"}>{feedback.text}</small>}
-    {large && active && <ImagePreview connection={connection} original={{ id, url, blob, error, deleted, retry }} images={images} selected={selected} select={setSelected} close={close} saving={saving} feedback={feedback} save={(action, image, blob) => { void save(action, image, blob); }} quote={quoteImage ? (image, imageBlob) => { quote(image, imageBlob, true); } : undefined} editInWhiteboard={workbench ? (image, imageBlob) => { void addToWhiteboard(image, imageBlob, true); } : undefined}/>}
+    {large && active && <ImagePreview saveLabel={saveLabel} connection={connection} original={{ id, url, blob, error, deleted, retry }} images={images} selected={selected} select={setSelected} close={close} saving={saving} feedback={feedback} save={(action, image, blob) => { void save(action, image, blob); }} quote={quoteImage ? (image, imageBlob) => { quote(image, imageBlob, true); } : undefined} editInWhiteboard={workbench ? (image, imageBlob) => { void addToWhiteboard(image, imageBlob, true); } : undefined}/>}
   </figure>;
 }
