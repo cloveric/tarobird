@@ -53,7 +53,8 @@ fn retains_the_cost_of_an_exited_process_without_reopening_prior_spend() {
     pending.cost_before.set(Some(1.0));
     adapter.0.active_turns.borrow_mut().insert("native".to_owned(), pending.clone());
     for amount in [1.5, 1.25] {
-        adapter.handle_update(&json!({ "sessionId": "native", "update": { "sessionUpdate": "usage_update", "cost": { "amount": amount, "currency": "USD" } } }));
+        adapter
+            .handle_update(&json!({ "sessionId": "native", "update": { "sessionUpdate": "usage_update", "cost": { "amount": amount, "currency": "USD" } } }));
     }
     adapter.reset_process();
     assert_eq!(CustomAcpAdapter::turn_usage(&pending, None).unwrap().cost_usd, Some(0.5));

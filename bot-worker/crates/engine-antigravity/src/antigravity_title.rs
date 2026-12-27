@@ -122,10 +122,15 @@ fn read_usage(value: Option<&Value>, model: &str) -> Option<AdapterUsage> {
     };
     let (input, output, read, writes) = (count("inputTokens"), count("outputTokens"), count("cacheReadTokens"), count("cacheWriteTokens"));
     let counts = AdapterUsage {
-        input_tokens: input.unwrap_or(0), output_tokens: output.unwrap_or(0), cached_tokens: Some(read.unwrap_or(0) + writes.unwrap_or(0)), ..Default::default()
+        input_tokens: input.unwrap_or(0),
+        output_tokens: output.unwrap_or(0),
+        cached_tokens: Some(read.unwrap_or(0) + writes.unwrap_or(0)),
+        ..Default::default()
     };
-    let exact = input.is_some() && output.is_some()
-        && (usage.prop("cacheReadTokens").is_none() || read.is_some()) && (usage.prop("cacheWriteTokens").is_none() || writes.is_some());
+    let exact = input.is_some()
+        && output.is_some()
+        && (usage.prop("cacheReadTokens").is_none() || read.is_some())
+        && (usage.prop("cacheWriteTokens").is_none() || writes.is_some());
     Some(if exact { tb_engine_kit::usage_pricing::antigravity_usage(counts, Some(model), writes) } else { counts })
 }
 

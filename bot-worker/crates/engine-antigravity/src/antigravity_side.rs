@@ -273,8 +273,7 @@ impl AgySide {
                     if result.str_prop("stopReason") != Some("end_turn") || trim(&text).is_empty() {
                         return Err(with_usage(JsError::new("Antigravity side answer incomplete")));
                     }
-                    *reply.borrow_mut() =
-                        Some(AdapterResponse { text, session_id: Some(id), usage, ..AdapterResponse::default() });
+                    *reply.borrow_mut() = Some(AdapterResponse { text, session_id: Some(id), usage, ..AdapterResponse::default() });
                     Ok(())
                 })
             })

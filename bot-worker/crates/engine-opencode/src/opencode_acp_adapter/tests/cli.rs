@@ -483,9 +483,7 @@ fn delivers_the_last_cost_on_exit_while_a_progress_observer_is_blocked() {
         let id = adapter.create_session(1).await.unwrap();
         let release = tb_js::Deferred::new();
         let gate = release.promise();
-        let sink: EventSink = Rc::new(move |event| {
-            if matches!(event, EngineStreamEvent::AssistantText(_)) { gate.clone() } else { Promise::resolved(()) }
-        });
+        let sink: EventSink = Rc::new(move |event| if matches!(event, EngineStreamEvent::AssistantText(_)) { gate.clone() } else { Promise::resolved(()) });
         let input = UserMessageInput { on_engine_event: Some(sink), ..message("[COST 0.5][EXIT]") };
         let error = refusal(&adapter, &id, input).await;
         release.resolve(());

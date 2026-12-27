@@ -185,7 +185,6 @@ pub fn failed_turn_usage(error: &JsError) -> Option<AdapterUsage> {
     None
 }
 
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -194,9 +193,8 @@ mod tests {
     fn usage_on_shared_process_errors_belongs_to_each_turn() {
         let cause = JsError::new("closed");
         let original = JsError::type_error("fixture exit").with_code("EPIPE").with_cause(cause.clone()).with("detail", "fixture");
-        let errors = [Some(12), Some(33), None].map(|count| {
-            with_failed_turn_usage(original.clone(), count.map(|input_tokens| AdapterUsage { input_tokens, ..Default::default() }).as_ref())
-        });
+        let errors = [Some(12), Some(33), None]
+            .map(|count| with_failed_turn_usage(original.clone(), count.map(|input_tokens| AdapterUsage { input_tokens, ..Default::default() }).as_ref()));
         for error in &errors {
             assert!(error.is("TypeError") && error.has_code("EPIPE") && error.cause().unwrap().same(&cause));
             assert_eq!(error.get_str("detail").as_deref(), Some("fixture"));

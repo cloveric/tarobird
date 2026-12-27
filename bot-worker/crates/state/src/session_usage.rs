@@ -221,7 +221,6 @@ impl Inner {
     }
 }
 
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -230,9 +229,10 @@ mod tests {
 
     async fn cost(usage: &ClaudeSessionUsage, amount: u32) -> Option<f64> {
         let total = Value::from(amount);
-        usage.record_result(RecordResult {
-            session_id: "fixture", workspace: None, total_cost_usd: Some(&total), result_id: None, fresh_ledger: amount == 1,
-        }).await.cost_usd
+        usage
+            .record_result(RecordResult { session_id: "fixture", workspace: None, total_cost_usd: Some(&total), result_id: None, fresh_ledger: amount == 1 })
+            .await
+            .cost_usd
     }
 
     #[test]
