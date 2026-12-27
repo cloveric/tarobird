@@ -1,3 +1,7 @@
+import { isElectron } from "./desktop-bridge.js";
+import { ChatThumbnail } from "./ChatThumbnail.js";
+import { WorkbenchFileEntryContext } from "./workbench-file.js";
+import { imageExportFilename } from "./image-export.js";
 import { useContext, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { ChevronDown, ChevronUp, Image as ImageIcon, Mic } from "lucide-react";
 import type { Message } from "../../src/client-protocol/index.js";
@@ -12,8 +16,16 @@ import { t, useLocale } from "./i18n.js";
 import "./message-preview.css";
 
 function PreviewImage({ item, connection }: { item: PreviewAttachment; connection: HubConnection }) {
-  const { url } = useAttachment(connection, item.id);
-  return url ? <img src={url} alt={item.name ?? t("附件图片")} loading="lazy"/> : <ImageIcon size={18} aria-hidden="true"/>;
+  const { url, blob } = useAttachment(connection, item.id);
+  const entry = useContext(WorkbenchFileEntryContext);
+  const name = item.name ?? t("附件图片");
+  if (!url || !blob) return <ImageIcon size={18} aria-hidden="true"/>;
+  if (!entry || !isElectron()) return <img src={url} alt={name} loading="lazy"/>;
+  return <span className="rich-preview-image" draggable onDragStart={event => entry.startDrag({
+    source: "attachment", attachmentId: item.id, name: imageExportFilename(name, blob.type),
+  }, event.dataTransfer)} onDragEnd={entry.endDrag}>
+    <ChatThumbnail url={url} blob={blob} edge={160} alt={name} draggable={false}/>
+  </span>;
 }
 
 export function RichMessagePreview({ message, connection }: { message: Message; connection: HubConnection }) {

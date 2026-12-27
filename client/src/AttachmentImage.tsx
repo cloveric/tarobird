@@ -1,3 +1,4 @@
+import { ChatThumbnail } from "./ChatThumbnail.js";
 import { useMessageReader } from "./message-overlay.js";
 import { WorkbenchFileEntryContext, type WorkbenchFile } from "./workbench-file.js";
 import { ImageQuoteContext, WorkbenchContext } from "./workbench-context.js";
@@ -12,7 +13,7 @@ import { t, useLocale } from "./i18n.js";
 import { Copy, Download, ImageOff, MessageSquareQuote, PanelRight, SquarePen } from "lucide-react";
 import { canCopyImage, copyImage } from "./image-clipboard.js";
 import type { HubConnection } from "./connection.js";
-import { imageDimensions, imageReservation, rememberImageDimensions, subscribeImageDimensions } from "./image-dimensions.js";
+import { imageDimensions, rememberImageDimensions, subscribeImageDimensions } from "./image-dimensions.js";
 
 import { DesktopMenu } from "./DesktopMenu.js";
 import { nativePlatform } from "./native.js";
@@ -118,12 +119,13 @@ export function AttachmentImage({ connection, id, title }: { connection: HubConn
         event.preventDefault(); event.stopPropagation(); const rect = event.currentTarget.getBoundingClientRect(); setMenu({x:rect.left,y:rect.bottom});
       }
     }} aria-label={title ?? t("查看图片")} title={title ?? t("查看图片")} onClick={() => { if (!url) return; setSelected(id); setLarge(true); }}>
-      <img draggable={fileEntry ? false : undefined} src={url ?? imageReservation(known!)} width={known?.width} height={known?.height} alt={url ? title ?? t("附件图片") : ""} loading="lazy" onLoad={event => {
-        if (!url) return;
-        const image = event.currentTarget;
-        rememberImageDimensions(connection, id, { width: image.naturalWidth, height: image.naturalHeight });
-        setDimensions({ url, width: image.naturalWidth, height: image.naturalHeight });
-      }} onError={() => { if (url) setFailedUrl(url); }}/>
+      <ChatThumbnail blob={blob} url={url} edge={gallery.length > 1 ? 480 : 960}
+        alt={title ?? t("附件图片")} known={known} draggable={fileEntry ? false : undefined}
+        loaded={size => {
+          if (!url) return;
+          rememberImageDimensions(connection, id, size);
+          setDimensions({ url, ...size });
+        }} failed={() => { if (url) setFailedUrl(url); }}/>
       {!url && <span className="image-thumbnail-loading" role="status">{t("加载图片…")}</span>}
       {long && <span className="long-image-label">{t("长图 · 点击查看")}</span>}
     </button> : deleted ? <div className="image-load-state is-deleted" role="status"><ImageOff size={20} aria-hidden="true"/><span>{t("附件已删除")}</span></div> : <div className="image-load-state" role={error ? "alert" : "status"}>

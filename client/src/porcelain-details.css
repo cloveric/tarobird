@@ -154,7 +154,7 @@
 :root:is(:not([data-palette]),[data-palette^=white-],[data-palette=mono]) .message.bot .image-grid>.attachment-image>.image-thumbnail{display:flex;align-items:center;justify-content:center;width:100%;max-height:320px;aspect-ratio:1;border-radius:10px;background:var(--hover)}
 /* Absolute containment resolves percentage bounds against the aspect-ratio tile
    in WebKit as well; intrinsic image size must not enlarge or escape its tile. */
-:root:is(:not([data-palette]),[data-palette^=white-],[data-palette=mono]) .message.bot .image-grid>.attachment-image>.image-thumbnail img{position:absolute;inset:0;margin:auto;width:auto;height:auto;max-width:100%;max-height:100%;object-fit:contain}
+:root:is(:not([data-palette]),[data-palette^=white-],[data-palette=mono]) .message.bot .image-grid>.attachment-image>.image-thumbnail :is(img,canvas){position:absolute;inset:0;margin:auto;width:auto;height:auto;max-width:100%;max-height:100%;object-fit:contain}
 :root:is(:not([data-palette]),[data-palette^=white-],[data-palette=mono]) .message.bot .image-grid:has(>.attachment-image:nth-child(3):last-child)>.attachment-image:first-child{grid-column:1/-1}
 :root:is(:not([data-palette]),[data-palette^=white-],[data-palette=mono]) .message.bot .image-grid:has(>.attachment-image:nth-child(3):last-child)>.attachment-image:first-child>.image-thumbnail{aspect-ratio:2/1}
 /* Your own attachments leave the bubble: the words keep it, pictures, files and audio stand on their own, joined by a 3px seam. */
@@ -170,11 +170,11 @@
 /* One picture is the object itself: its own proportions within the compact 180×200 frame, rounded, no grey tile. */
 :root:is(:not([data-palette]),[data-palette^=white-],[data-palette=mono]) .message.user .message-blocks>.attachment-image:not([data-long]){width:min(180px,calc(200px * var(--image-ratio,1)));max-width:100%}
 :root:is(:not([data-palette]),[data-palette^=white-],[data-palette=mono]) .message.user .message-blocks>.attachment-image:not([data-long])>.image-thumbnail{display:block;width:100%;border-radius:14px;background:transparent;box-shadow:0 0 0 .5px rgba(31,30,38,.08)}
-:root:is(:not([data-palette]),[data-palette^=white-],[data-palette=mono]) .message.user .message-blocks>.attachment-image:not([data-long])>.image-thumbnail img{display:block;width:100%;height:auto;max-height:200px;object-fit:cover}
+:root:is(:not([data-palette]),[data-palette^=white-],[data-palette=mono]) .message.user .message-blocks>.attachment-image:not([data-long])>.image-thumbnail :is(img,canvas){display:block;width:100%;height:auto;max-height:200px;object-fit:cover}
 /* Several pictures: one rounded two-column mosaic at a fixed width; a percentage would follow a short caption and squeeze the pictures. */
 :root:is(:not([data-palette]),[data-palette^=white-],[data-palette=mono]) .message.user .message-blocks>.image-grid{width:264px;max-width:100%;min-width:0;gap:3px;border-radius:14px;overflow:hidden}
 :root:is(:not([data-palette]),[data-palette^=white-],[data-palette=mono]) .message.user .message-blocks>.image-grid .image-thumbnail{border-radius:0;background:var(--surface)}
-:root:is(:not([data-palette]),[data-palette^=white-],[data-palette=mono]) .message.user .message-blocks>.image-grid .attachment-image>.image-thumbnail img{height:130px}
+:root:is(:not([data-palette]),[data-palette^=white-],[data-palette=mono]) .message.user .message-blocks>.image-grid .attachment-image>.image-thumbnail :is(img,canvas){height:130px}
 /* "长图 · 点击查看": a quiet caption strip along the thumbnail's bottom edge, never a wrapped black disc. */
 :root:is(:not([data-palette]),[data-palette^=white-],[data-palette=mono]) .attachment-image .long-image-label{left:0;right:0;bottom:0;max-width:none;padding:18px 8px 6px;border-radius:0;background:linear-gradient(to bottom,rgba(17,16,22,0),rgba(17,16,22,.58));color:#fff;font-size:10.5px;font-weight:500;line-height:1.3;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;text-align:left}
 :root:is(:not([data-palette]),[data-palette^=white-],[data-palette=mono]) .image-grid .attachment-image .long-image-label{padding:16px 6px 5px;font-size:10px}
