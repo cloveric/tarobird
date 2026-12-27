@@ -298,3 +298,47 @@ test('the phone rail can be reduced to the pages this device keeps', async ({ pa
     await expect(arrow.locator('i')).toHaveCount(0);
   });
 });
+
+test('the rail handle sits on the edge while the icons are reduced and steps aside for all of them', async ({ page }) => {
+  await twoHosts(async ({ a }) => {
+    await page.setViewportSize({ width: 360, height: 792 });
+    await pairHost(page, a, 'macmini');
+    await openMobilePage(page, 'chats');
+    const home = mobileHome(page), rail = home.locator('.mh-rail'), arrow = rail.locator('.mh-rail-reduce'), handle = home.locator('.mh-rail-toggle');
+    /** How far the middle of the handle is from the line between rail and list. */
+    const off = async () => {
+      const box = (await handle.boundingBox())!, edge = (await rail.boundingBox())!;
+      return { x: Math.round((box.x + box.width / 2 - (edge.x + edge.width - .5)) * 10) / 10, y: Math.round(box.y + box.height / 2) };
+    };
+    const reduced = async (on: boolean) => {
+      if ((await arrow.getAttribute('aria-expanded') === 'false') !== on) await arrow.tap();
+      await expect(arrow).toHaveAttribute('aria-expanded', String(!on));
+    };
+    for (const [width, aside] of [[320, 6], [360, 4], [390, 2]] as const) {
+      await page.setViewportSize({ width, height: 792 });
+      await reduced(true);
+      await expect.poll(off).toEqual({ x: 0, y: 396 });
+      await reduced(false);
+      await expect.poll(off).toEqual({ x: aside, y: 396 });
+    }
+    // It glides there, sideways only.
+    const path = () => handle.evaluate(async node => {
+      const seen: Array<{ x: number; y: number }> = [];
+      (node.closest('.mobile-home')!.querySelector('.mh-rail-reduce') as HTMLElement).click();
+      await new Promise(requestAnimationFrame);
+      const move = node.getAnimations().find(item => (item as CSSTransition).transitionProperty === 'transform');
+      if (!move) return seen;
+      move.pause();
+      for (const time of [0, 90, 180, 280]) { move.currentTime = time; const box = node.getBoundingClientRect(); seen.push({ x: box.x, y: box.y }); }
+      move.finish();
+      return seen;
+    });
+    await page.setViewportSize({ width: 360, height: 792 });
+    const steps = await path();
+    expect(steps).toHaveLength(4);
+    expect(new Set(steps.map(step => step.y)).size).toBe(1);
+    expect(steps[0]!.x).toBeGreaterThan(steps[1]!.x);
+    expect(steps[1]!.x).toBeGreaterThan(steps[3]!.x);
+    await expect.poll(off).toEqual({ x: 0, y: 396 });
+  });
+});

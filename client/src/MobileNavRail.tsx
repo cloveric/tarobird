@@ -102,11 +102,12 @@ export function MobileNavRail({ place, go, projects, disabled, unread, teamwork,
   </nav>;
 }
 
-/** The small handle halfway down the rail's edge, the same one the desktop has. */
-export function MobileRailToggle({ collapsed, change }: { collapsed: boolean; change: (collapsed: boolean) => void }) {
+/** The small handle halfway down the rail's edge, the same one the desktop has.
+ * `aside` moves it off the edge, out of the way of the icons beside it. */
+export function MobileRailToggle({ collapsed, aside, change }: { collapsed: boolean; aside?: boolean; change: (collapsed: boolean) => void }) {
   useLocale();
   const label = collapsed ? t("展开左侧导航栏") : t("收起左侧导航栏");
-  return <button type="button" className="mh-rail-toggle" aria-label={label} title={label} aria-expanded={!collapsed} onClick={() => change(!collapsed)}>
+  return <button type="button" className="mh-rail-toggle" data-aside={!collapsed && aside || undefined} aria-label={label} title={label} aria-expanded={!collapsed} onClick={() => change(!collapsed)}>
     {collapsed ? <ChevronRight size={10} strokeWidth={2.3} aria-hidden="true"/> : <ChevronLeft size={10} strokeWidth={2.3} aria-hidden="true"/>}
   </button>;
 }

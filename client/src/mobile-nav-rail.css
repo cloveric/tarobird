@@ -154,7 +154,7 @@
     color: var(--muted);
     touch-action: manipulation;
   }
-  .mobile-home[data-rail=open] .mh-rail-toggle { left: calc(var(--mh-rail-width) + var(--app-safe-left) - 7px); }
+  .mobile-home[data-rail=open] .mh-rail-toggle { left: calc(var(--mh-rail-width) + var(--app-safe-left) - 7px); transition: transform var(--t-sheet) var(--ease-sheet); }
   .mobile-home[data-rail=collapsed] .mh-rail-toggle { left: var(--app-safe-left); border-left: 0; border-radius: 0 999px 999px 0; }
   /* The handle stays slim; the finger gets the gutter around it. */
   .mobile-home .mh-rail-toggle::before { content: ""; position: absolute; inset: -14px -7px -14px -5px; }
@@ -211,8 +211,9 @@
   /* Keep the full button height and the space for pinned avatars. */
   .mobile-home .mh-rail-group { gap: 0; --divider-space: 3px; }
   .mobile-home .mh-rail-pages[data-reduced] .mh-rail-group { --divider-space: 0px; }
-  /* Leave room for touch hit testing between the handle and the page buttons. */
-  .mobile-home[data-rail=open] .mh-rail-toggle { left: calc(var(--app-safe-left) + (var(--mh-rail-width) + var(--mh-rail-item)) / 2 + 3px); }
+  /* With every page shown the icons reach the handle: it moves 3px clear of them, so
+   * each keeps its own touch area. Reduced, it returns to the middle of the edge. */
+  .mobile-home .mh-rail-toggle[data-aside] { transform: translate(calc((var(--mh-rail-item) - var(--mh-rail-width)) / 2 + 10px), -50%); }
   .mobile-home[data-rail=open] .mh-rail-toggle::before { left: 0; right: -4px; }
 }
 
@@ -235,4 +236,4 @@
   from { opacity: 0; transform: translateX(-12px); }
   to { opacity: 1; transform: none; }
 }
-@media (prefers-reduced-motion: reduce) { .mobile-home .mh-rail { animation: none; } .mobile-home .mh-rail-item { transition: none; } }
+@media (prefers-reduced-motion: reduce) { .mobile-home .mh-rail { animation: none; } .mobile-home .mh-rail-item, .mobile-home[data-rail=open] .mh-rail-toggle { transition: none; } }
