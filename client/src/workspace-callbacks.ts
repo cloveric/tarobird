@@ -1,3 +1,4 @@
+import type { InstalledPluginRecord, PluginRegistry } from "./plugin-registry.js";
 import type { Dispatch, RefObject, SetStateAction } from "react";
 import type { Virtualizer } from "@tanstack/react-virtual";
 import type { HubConnection } from "./connection.js";
@@ -78,6 +79,17 @@ export const createPanelAvailable = (canRetainPanel: boolean, panelScope: (conve
   (scope: string, panel: { pluginId: string; conversationId: string }) =>
     canRetainPanel && scope === panelScope(panel.conversationId) && (!panel.conversationId || conversationIds.has(panel.conversationId))
     && !!installed[panel.pluginId]?.enabled;
+
+export function createWorkspacePanelAvailable(
+  canRetainPanel: boolean, panelScope: (conversationId: string) => string, conversationIds: ReadonlySet<string>,
+  installed: Readonly<Record<string, InstalledPluginRecord>>, registry: Pick<PluginRegistry, "isCommunityActive">,
+  visible: boolean,
+) {
+  const available = createPanelAvailable(canRetainPanel, panelScope, conversationIds, installed);
+  return (scope: string, panel: { pluginId: string; conversationId: string; community?: InstalledPluginRecord }) =>
+    available(scope, panel) && (panel.community ? visible && registry.isCommunityActive(panel.community)
+      : !!installed[panel.pluginId]?.manifest.official);
+}
 
 export const createOpenWorkbench = ({ expandPane, setSidebar, setDetails, closeSearch, setRightMode, ensure }: {
   expandPane?: () => void; setSidebar: Setter<boolean>; setDetails: Setter<boolean>; closeSearch: () => void;

@@ -3,7 +3,7 @@ import { describe, expect, it, vi } from "vitest";
 import type { HubConnection } from "../src/connection.js";
 import { retainedScopes } from "./retained-scopes.js";
 import { createFocusWaitingNode, createNodeStatus, createUnsavedGuard, createWaitingNodeOpener } from "../src/teamwork/canvas-callbacks.js";
-import { createCloseWorkspace, createDraftStatusReader, createFilePreviewOpener, createNativeContext, createOpenWorkbench, createPanelAvailable, createPanelScope,
+import { createCloseWorkspace, createDraftStatusReader, createFilePreviewOpener, createNativeContext, createOpenWorkbench, createPanelAvailable, createPanelScope, createWorkspacePanelAvailable,
   createPiCommandReceiver, createRailJump, createRightModeSetter, createRowAnchor, createToggleWorkspace, createWorkbenchErrorReporter, createWorkspaceToolOpener,
   type CoveredMode, type RightMode } from "../src/workspace-callbacks.js";
 
@@ -172,6 +172,22 @@ describe("workspace functions", () => {
     expect(createPanelAvailable(true, scope, new Set(), on)(scope("chat"), panel)).toBe(false);
     expect(createPanelAvailable(true, scope, chats, { notes: { enabled: false } })(scope("chat"), panel)).toBe(false);
     expect(createPanelAvailable(true, scope, new Set(), on)(scope(""), { ...panel, conversationId: "" })).toBe(true);
+  });
+  it("retains official panels but checks visibility and active approval for community panels", () => {
+    const scope = createPanelScope("hub", "device", "user"), chat = scope("chat");
+    const panel = { pluginId: "notes", conversationId: "chat" };
+    type Entry = Parameters<typeof createWorkspacePanelAvailable>[3][string];
+    const official = { enabled: true, manifest: { official: true } } as Entry;
+    const community = { enabled: true, manifest: { official: false } } as Entry;
+    const registry = { isCommunityActive: (entry: Entry) => entry === community };
+    const available = (entry: Entry, visible: boolean) =>
+      createWorkspacePanelAvailable(true, scope, new Set(["chat"]), { notes: entry }, registry, visible);
+    expect(available(official, false)(chat, panel)).toBe(true);
+    expect(available(community, true)(chat, panel)).toBe(false);
+    expect(available(community, false)(chat, { ...panel, community })).toBe(false);
+    expect(available(community, true)(chat, { ...panel, community })).toBe(true);
+    expect(available(community, true)(chat, { ...panel, community: { ...community } })).toBe(false);
+    expect(available(community, true)(scope("other"), { ...panel, community })).toBe(false);
   });
   it("keeps session commands with their own Host, chat and Bot", () => {
     type Commands = Parameters<Parameters<typeof createPiCommandReceiver>[1]>[0];
