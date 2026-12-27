@@ -18,7 +18,7 @@ Hub 会得到另一台独立主机，不会自动出现电脑上的 Bot 或历�
 
 ## 方式一：让有终端和 SSH 能力的 Agent 配置
 
-新建普通 TCP 中继，推荐 [TaroBird Relay](https://github.com/cloveric/tarobird-relay)。
+新建自用中继，推荐 [TaroBird Relay](https://github.com/cloveric/tarobird-relay)。
 可以直接[复制简短提示词](../../README.zh-CN.md#relay-prompt)，也可按 [Rust 部署指南](https://github.com/cloveric/tarobird-relay/blob/main/docs/setup.md)手动搭建。
 已有中继、多人共用 VPS 或需要实验性屏幕 UDP 时，复制下面的完整说明并填入已知信息。
 助手需要本机终端和你授权的 SSH 访问权限。不要粘贴密码、私钥或配对链接。
@@ -27,7 +27,7 @@ Hub 会得到另一台独立主机，不会自动出现电脑上的 Bot 或历�
 请为 TaroBird 配置手机通过 VPS 连接现有电脑主机的线路，并实际验证连通。
 
 仓库：https://github.com/cloveric/tarobird
-Rust TCP 中继指南：https://github.com/cloveric/tarobird-relay/blob/main/docs/agent.md
+Rust 中继指南：https://github.com/cloveric/tarobird-relay/blob/main/docs/agent.md
 运行 Bot 的电脑系统：<macOS / Linux / Windows>
 TaroBird 安装位置或源码目录：<路径>
 现有 Hub 状态目录：<路径；不确定时请先从正在运行的主机确认>
@@ -54,10 +54,11 @@ VPS 上是否已有本项目的中转：<有 / 没有；不确定时先检查>
    专用服务器防火墙安装器，不覆盖现有网站、证书或服务，不把本地管理接口暴露到公网。
    新建中转前，请明确让我选择「仅 TCP（默认，连接和传屏照常）」或
    「TCP + 实验性屏幕 UDP」，等我确认再部署。已有中转沿用现有设置。
-   新建仅 TCP 时按上述 Rust 指南和中继仓库 docs/setup.md 部署，不安装 Node 中继。
-   新建时如需 localTls 或实验性屏幕 UDP，请改用本仓库的 Node 手动教程和 docs/client/relay-deployment.md。
+   新建时使用 Rust 中继仓库的 docs/setup.md。启用屏幕 UDP 时还要按 docs/screen-udp.md
+   配置可达的 VPS IPv4、主机指纹名单和 UDP 端口映射。
+   新建时如需 localTls，请改用本仓库的 Node 手动教程和 docs/client/relay-deployment.md。
    已有中继缺少所需功能时先说明差异，不要擅自迁移。
-   选择 UDP 时，按手动教程仅在共享隧道端口额外放行 IPv4 UDP（含云安全组）。
+   选择 UDP 时，仅在共享隧道端口额外放行 IPv4 UDP（含云安全组）。
    各主机的 HTTPS 入口和原 mTLS 隧道继续用 TCP。画质共用默认关闭的 UDP 加速
    复选框。兼容的两端可在 720p/1080p 协商 UDP。2K 和最高 3K 还要求主机、查看器
    均支持高清 UDP，否则继续使用 H.264/TCP。共享中继由现有运维协调试点。
@@ -91,8 +92,9 @@ VPS 上是否已有本项目的中转：<有 / 没有；不确定时先检查>
 
 ## 方式二：自己手动配置
 
-新建普通 TCP 中继请按 [Rust 部署指南](https://github.com/cloveric/tarobird-relay/blob/main/docs/setup.md)操作。
-使用 Node 中转或实验性屏幕 UDP 时，请按 [Node 手动教程](vps-relay-manual.zh-CN.md)操作。
+新建中继请按 [Rust 部署指南](https://github.com/cloveric/tarobird-relay/blob/main/docs/setup.md)操作。
+需要屏幕加速时，另看 [Rust 屏幕 UDP 指南](https://github.com/cloveric/tarobird-relay/blob/main/docs/screen-udp.md)。
+使用 Node 中转或需要同端口网站分流时，请按 [Node 手动教程](vps-relay-manual.zh-CN.md)操作。
 
 两种方式都要完成以下步骤。
 
