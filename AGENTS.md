@@ -199,6 +199,13 @@ state, permission checks and private-network semantics across entry points;
 hosts retain their Bots, and phones retain independent membership. Cover Codex,
 Claude, Antigravity, Kimi and DeepSeek according to each adapter's capabilities.
 
+**Potential risk if the desktop UI goes native.** Replacing Electron with a
+native Rust desktop client is still under evaluation. If desktop stops sharing
+the React UI with web and mobile, a feature or fix in one UI could miss the
+other. Keep business rules in the shared host and use the same API contracts.
+When evaluating a shared feature, compare the same workflow on desktop, web
+and mobile and flag any gaps, such as different queue states after reconnecting.
+
 For every Bot or Host behavior change, check the standalone CLI, frozen service
 and Docker paths alongside the desktop. Implement worker behavior once in the
 shared Rust worker. Exercise the actual packaged CLI with an isolated Bot and
