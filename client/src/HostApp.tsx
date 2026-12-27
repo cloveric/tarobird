@@ -1568,6 +1568,10 @@ function HostAppSession({ Workspace, Pairing }: HostAppProps) {
   };
   // Computers and networks of this device, wherever settings show them.
   const networkPage = (page: NetworkPage) => <PageLoadBoundary beside={page.devices}><Suspense fallback={null}><NetworkManager page={page} entries={state.hosts} browserUnavailablePeers={state.browserUnavailablePeers} localHostKey={localHostKey} localHostStart={localStopped ? localStartControl : undefined} localHostStop={isElectron() && localHostKey && !localStopped ? localStopControl : undefined} initialJoin={managing ? initialJoin : undefined}
+    openRelayDraft={isDesktop() ? (hostId, conversationId) => {
+      page.exit();
+      command(hostId, { kind: "select", conversationId, focusComposer: true });
+    } : undefined}
     directPair={managing ? directPair : undefined} showDisconnectedBots={preferences.showDisconnectedBots}
     addHost={() => page.leave(() => {
       if (isDesktop()) { setPairingFocus(undefined); setPairingOrigin((networkSettingsHost ?? currentHost)?.host.registrationId); }

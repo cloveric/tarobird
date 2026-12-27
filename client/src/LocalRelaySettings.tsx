@@ -3,6 +3,7 @@ import type { HubConnection } from "./connection.js";
 import type { Route } from "./storage.js";
 import type { NetworkView } from "../../src/client-protocol/private-network.js";
 import { VpsRouteFields, routeTitle } from "./RouteFields.js";
+import { RelayProject } from "./RelayProject.js";
 import { SettingsGroupHeading } from "./SettingsParts.js";
 import { ConnectionInviteCode } from "./ConnectionInviteCode.js";
 import { hubFetch } from "./transport.js";
@@ -12,7 +13,7 @@ import { t, useLocale } from "./i18n.js";
 
 /** The owner manages advertised access on the host itself. No listener,
  * tunnel, pairing identity, or desktop loopback route is changed here. */
-export function LocalRelaySettings({ connection, dirtyChange, busyChange }: { connection: HubConnection; dirtyChange: (dirty: boolean) => void; busyChange: (busy: boolean) => void }) {
+export function LocalRelaySettings({ connection, dirtyChange, busyChange, initialBot, openDraft }: { connection: HubConnection; initialBot?: string; openDraft?: (id: string) => void; dirtyChange: (dirty: boolean) => void; busyChange: (busy: boolean) => void }) {
   useLocale();
   const state = useSyncExternalStore(notify => connection.subscribe(notify), () => connection.state);
   const [snapshot, setSnapshot] = useState<NetworkView>();
@@ -20,6 +21,7 @@ export function LocalRelaySettings({ connection, dirtyChange, busyChange }: { co
   const [loading, setLoading] = useState(true), [attempt, setAttempt] = useState(0);
   const [editing, setEditing] = useState(false), [relays, setRelays] = useState<Route[]>([]), [baseline, setBaseline] = useState("[]");
   const [busy, setBusy] = useState(false), [error, setError] = useState(""), [notice, setNotice] = useState("");
+  const [draftBusy, setDraftBusy] = useState(false);
   const [share, setShare] = useState<string>();
   const operation = useRef<AbortController | undefined>(undefined);
   const mounted = useRef(true);
@@ -39,7 +41,7 @@ export function LocalRelaySettings({ connection, dirtyChange, busyChange }: { co
   useEffect(() => { if (!editing && state.network?.host.publicKey === connection.identity.hubPublicKey) setSnapshot(state.network); }, [editing, state.network, connection]);
   const dirty = editing && JSON.stringify(relays) !== baseline;
   useLayoutEffect(() => { dirtyChange(dirty); }, [dirty, dirtyChange]);
-  useLayoutEffect(() => { busyChange(busy); }, [busy, busyChange]);
+  useLayoutEffect(() => { busyChange(busy || draftBusy); }, [busy, draftBusy, busyChange]);
   useLayoutEffect(() => () => { dirtyChange(false); busyChange(false); }, [dirtyChange, busyChange]);
   const saved = snapshot?.host.routes.filter(route => route.name === "VPS") ?? [];
   const begin = () => {
@@ -84,18 +86,19 @@ export function LocalRelaySettings({ connection, dirtyChange, busyChange }: { co
   }
   return <section className="local-relay-settings" aria-label={t("本机 VPS 中转")}>
     <SettingsGroupHeading>{t("本机 VPS 中转")}</SettingsGroupHeading>
-    <p className="settings-note">{t("在这台电脑填写自己的 VPS 入口，供手机和其他电脑访问本机。")}</p>
-    <p className="settings-note">{t("如果运行 Bot 的 VPS 已有可直连的公网 HTTPS 地址，就不需要额外中转。")}</p>
+    <p className="settings-note">{t("外出时，手机可以通过云服务器（VPS）连回这台电脑。")}</p>
     {!available ? <p role="status">{state.status !== "online" ? t("请等待本机连接恢复后设置中转。") : !state.user ? t("正在读取网络管理权限…") : state.user.role !== "owner" ? t("需要主机所有者权限才能设置本机中转。") : state.networkAvailable === false ? t("此主机需要更新后才能设置本机中转。") : t("正在读取网络管理能力…")}</p> : loading ? <p role="status">{t("正在读取本机中转配置…")}</p> : editing ? <form className="routes-editor" noValidate onSubmit={event => { event.preventDefault(); void save(); }}>
       <VpsRouteFields routes={relays} change={value => { setRelays(value); setError(""); }} disabled={busy} allowCloudflare={false}/>
       <div className="route-save-bar"><button type="button" disabled={busy} onClick={() => { setEditing(false); setError(""); setAttempt(value => value + 1); }}>{t("取消")}</button><button type="submit" className="primary" disabled={busy || !dirty}>{busy ? t("正在验证并保存…") : t("验证并保存中转")}</button></div>
     </form> : <>
-      {!!saved.length && <ol className="saved-routes">{saved.map((route, index) => <li key={route.url}><span className="saved-route-index" aria-hidden="true">{index + 1}</span><div><strong>{routeTitle(route, saved)}</strong><span>{route.url}</span></div><button type="button" onClick={() => setShare(share === route.url ? undefined : route.url)}>{share === route.url ? t("收起连接码") : t("连接码")}</button></li>)}</ol>}
+      {!!saved.length && <ol className="saved-routes">{saved.map((route, index) => <li key={route.url}><span className="saved-route-index" aria-hidden="true">{index + 1}</span><div><strong>{routeTitle(route, saved)}</strong><span>{route.url}</span></div><button type="button" disabled={draftBusy} onClick={() => setShare(share === route.url ? undefined : route.url)}>{share === route.url ? t("收起连接码") : t("连接码")}</button></li>)}</ol>}
       {share && saved.some(route => route.url === share) && <div className="local-relay-share"><ConnectionInviteCode connection={connection} payload={{ v: 1, kind: "connect", hubPublicKey: connection.identity.hubPublicKey!, routes: saved.filter(route => route.url === share), deployment: "computer" }}/></div>}
-      {snapshot && <button type="button" className="secondary" onClick={begin}>{saved.length ? t("管理 VPS 中转") : t("添加 VPS 中转")}</button>}
+      {snapshot && !!saved.length && <button type="button" className="secondary" disabled={draftBusy} onClick={begin}>{t("管理 VPS 中转")}</button>}
+      {snapshot && <RelayProject key={connection.identity.hubPublicKey} connection={connection} initialBot={initialBot}
+        existing={!!saved.length} enterAddress={begin} openDraft={openDraft} busyChange={setDraftBusy}/>}
     </>}
     {error && <p role="alert" className="error-text">{error}{!editing && <button type="button" onClick={() => setAttempt(value => value + 1)}>{t("重试")}</button>}</p>}
     {notice && <p role="status" className="settings-feedback">{notice}</p>}
-    <p className="route-entry-help">{t("这里保存已部署的 HTTPS 入口，不安装云端隧道。单独配对或手动改过线路的设备，仍需在各自的「连接线路」中添加此地址。")}</p>
+    {(editing || !!saved.length) && <p className="route-entry-help">{t("这里保存已部署的 HTTPS 入口，不安装云端隧道。单独配对或手动改过线路的设备，仍需在各自的「连接线路」中添加此地址。")}</p>}
   </section>;
 }

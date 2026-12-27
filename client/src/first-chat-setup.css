@@ -39,3 +39,14 @@
    takes its own line and the button keeps to the bottom right, whole. */
 .first-chat-trio footer{flex-wrap:wrap;gap:6px 10px}
 .first-chat-trio footer>.primary{margin-left:auto;max-width:100%}
+
+.first-chat-setup .first-chat-relay {
+  display: flex; align-items: center; gap: 9px; width: 100%; margin-top: 10px; padding: 11px 14px;
+  border: 1px solid var(--border); border-radius: 10px; background: var(--raised);
+  color: var(--muted); font-size: 12.5px; font-weight: 400; line-height: 1.55; text-align: left;
+}
+.first-chat-relay span { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.first-chat-relay strong { color: var(--text); font-weight: 600; }
+.first-chat-relay svg { flex: none; }
+.first-chat-relay svg:first-child { color: color-mix(in srgb, #dc923d 65%, var(--text)); }
+.first-chat-setup .first-chat-relay:hover { border-color: var(--muted); color: var(--text); }

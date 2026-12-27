@@ -24,7 +24,7 @@ import "./connection-panel.css";
 /** One settings page inside a computer. The first four are ways to reach it. */
 export type ComputerRouteKind = "lan" | "tailscale" | "server" | "cloudflare" | "wake";
 /** `localHost` was confirmed by the desktop App, not guessed from an address. */
-export type ComputerRouteTarget = { kind: ComputerRouteKind; localHost: boolean };
+export type ComputerRouteTarget = { kind: ComputerRouteKind; localHost: boolean; relayBot?: string };
 
 const KINDS = ["lan", "tailscale", "server", "cloudflare"] as const;
 const ROUTE_NAME = { lan: "Direct", tailscale: "Tailscale", server: "VPS", cloudflare: "Cloudflare" } as const;
@@ -76,7 +76,7 @@ function LocalRows({ connection, refresh, disabled, open }: { connection: HubCon
   };
   const servers = state.network?.host.publicKey === connection.identity.hubPublicKey ? state.network!.host.routes.filter(route => route.name === "VPS").length : undefined;
   const value = { lan: listener("lan"), tailscale: listener("tailscale"), server: servers === undefined ? undefined : { text: servers ? t("已设置") : t("去设置") }, cloudflare };
-  const detail = { lan: t("同一个 Wi-Fi 下可用"), tailscale: t("外出也能用"), server: t("外出也能用 · 需要一台云服务器"), cloudflare: t("外出也能用 · 国内延迟较高") };
+  const detail = { lan: t("同一个 Wi-Fi 下可用"), tailscale: t("外出也能用"), server: servers ? t("外出也能用 · 需要一台云服务器") : t("用自己的云服务器搭建 TaroBird Relay"), cloudflare: t("外出也能用 · 国内延迟较高") };
   return <>{KINDS.map(kind => <RouteRow key={kind} kind={kind} title={computerRouteTitle(kind)} detail={detail[kind]} value={value[kind]} disabled={disabled} open={() => open(kind)}/>)}</>;
 }
 
@@ -110,10 +110,13 @@ function RemoteAccessHelp({ disabled, open }: { disabled: boolean; open: (kind: 
 /** The connection part of a computer's details. `refresh` changes when a page
  * opened from here closes, so the rows show what was just saved there. `known`
  * is the reason the page already gives, which is not repeated here. */
-export function ComputerRoutes({ connection, known, refresh, disabled, open, busyChange }: { connection: HubConnection; known?: string; refresh: number; disabled: boolean; open: (target: ComputerRouteTarget) => void; busyChange: (busy: boolean) => void }) {
+export function ComputerRoutes({ connection, known, refresh, disabled, open, busyChange, relayShortcut }: { connection: HubConnection; relayShortcut?: string; known?: string; refresh: number; disabled: boolean; open: (target: ComputerRouteTarget) => void; busyChange: (busy: boolean) => void }) {
   useLocale();
   const state = useConnectionState(connection), online = state.status === "online";
   const local = useDesktopLocalHost(connection.identity.hubPublicKey), hostView = useHostRoutesView(connection, refresh);
+  useEffect(() => {
+    if (relayShortcut && local.localHost && !disabled) open({ kind: "server", localHost: local.localHost, relayBot: relayShortcut });
+  }, [relayShortcut, local.localHost, disabled, open]);
   const openKind = (kind: ComputerRouteKind) => open({ kind, localHost: local.localHost });
   const problem = online ? "" : state.routeDiagnosis ? routeDiagnosisMessage(state.routeDiagnosis) : state.error ?? "";
   const switched = online && !local.localHost && state.routeSelection
@@ -198,13 +201,13 @@ function SavedRoutePage({ connection, kind, dirtyChange, busyChange }: { connect
 
 /** The page behind one row. It reports unsaved changes and running work, so
  * neither going back nor closing settings drops them silently. */
-export function ComputerRoutePage({ connection, target, dirtyChange, busyChange }: { connection: HubConnection; target: ComputerRouteTarget; dirtyChange: (dirty: boolean) => void; busyChange: (busy: boolean) => void }): ReactNode {
+export function ComputerRoutePage({ connection, target, dirtyChange, busyChange, openRelayDraft }: { connection: HubConnection; openRelayDraft?: (id: string) => void; target: ComputerRouteTarget; dirtyChange: (dirty: boolean) => void; busyChange: (busy: boolean) => void }): ReactNode {
   useLocale();
   useLayoutEffect(() => () => { dirtyChange(false); busyChange(false); }, [dirtyChange, busyChange]);
   const { kind, localHost } = target;
   if (kind === "wake") return connection.identity.hubPublicKey ? <HostWakeSettings hubPublicKey={connection.identity.hubPublicKey} dirtyChange={dirtyChange} busyChange={busyChange}/> : null;
   if (!localHost) return <SavedRoutePage connection={connection} kind={kind} dirtyChange={dirtyChange} busyChange={busyChange}/>;
-  if (kind === "server") return <LocalRelaySettings connection={connection} dirtyChange={dirtyChange} busyChange={busyChange}/>;
+  if (kind === "server") return <LocalRelaySettings connection={connection} initialBot={target.relayBot} openDraft={openRelayDraft} dirtyChange={dirtyChange} busyChange={busyChange}/>;
   if (kind === "cloudflare") return <LocalCloudflareSettings connection={connection} dirtyChange={dirtyChange} busyChange={busyChange}/>;
   return <LocalConnectionSettings connection={connection} busyChange={busyChange} method={kind === "tailscale" ? "tailscale" : "network"}/>;
 }

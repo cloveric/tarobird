@@ -52,6 +52,42 @@ async function withFirstChat(page: Page, run: (local: Awaited<ReturnType<typeof 
   } finally { await page.close(); await fixture.close(); }
 }
 
+test("first chat opens the local relay once and prepares a separate unsent draft", async ({ page }) => {
+  test.setTimeout(100_000);
+  await withFirstChat(page, async local => {
+    const shortcut = cards(page).getByRole("button", { name: /已有云服务器/ });
+    await composer(page).fill("先保留这段文字");
+    await shortcut.click();
+    const setup = page.locator(".relay-project");
+    await expect(setup.getByText("TaroBird Relay", { exact: true })).toBeVisible();
+    await page.getByRole("button", { name: "返回对话", exact: true }).click();
+    await expect(composer(page)).toHaveValue("先保留这段文字");
+    expect(await local.store.conversations("owner")).toHaveLength(1);
+    await shortcut.click();
+    const [original] = await local.store.conversations("owner");
+    await expect(setup.getByRole("combobox")).toHaveValue(original!.botIds[0]!);
+    // A write failure must not create another conversation on retry.
+    await page.evaluate(() => {
+      const connection = [...(window as any).hostSystemFixture.connections].find((item: any) => item.state.bots.length) as any;
+      const seed = connection.cache.seedDraft.bind(connection.cache);
+      connection.cache.seedDraft = async () => { connection.cache.seedDraft = seed; throw Error("fixture_draft_write"); };
+    });
+    const generate = setup.getByRole("button", { name: "生成部署草稿" });
+    await generate.click();
+    await expect(setup.getByRole("alert")).toContainText("草稿未能保存");
+    await generate.click();
+    await expect(composer(page)).toHaveValue(/https:\/\/github.com\/cloveric\/tarobird-relay\/blob\/main\/docs\/agent.md/);
+    await expect(composer(page)).not.toHaveValue(/先保留|研究助手/);
+    const chats = await local.store.conversations("owner"); expect(chats).toHaveLength(2);
+    for (const chat of chats) {
+      expect(chat.botIds).toEqual(original!.botIds);
+      expect((await local.store.snapshot("owner", chat.id)).messages).toHaveLength(0);
+    }
+    await page.getByText("与 研究助手 的新对话", { exact: true }).first().click();
+    await expect(composer(page)).toHaveValue("先保留这段文字");
+  });
+});
+
 test("the three first-chat options are peers and only the phone option is deferred", async ({ page }, info) => {
   test.setTimeout(100_000);
   await withFirstChat(page, async local => {

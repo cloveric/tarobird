@@ -23,8 +23,9 @@ for (const [name, width, height] of layouts) {
     await expect(row(page, "lan")).toContainText("已就绪"); await expect(row(page, "tailscale")).toContainText("去设置");
     await expect(row(page, "server")).toContainText("去设置"); await expect(row(page, "cloudflare")).toContainText("去设置");
     // Each row opens its own settings in the same pane, and comes back to the row.
-    for (const [kind, text] of [["lan", "本机入口已就绪"], ["tailscale", "开启 Tailscale 访问"], ["server", "添加 VPS 中转"], ["cloudflare", "隧道模式"]] as const) {
+    for (const [kind, text] of [["lan", "本机入口已就绪"], ["tailscale", "开启 Tailscale 访问"], ["server", "已有中转地址？"], ["cloudflare", "隧道模式"]] as const) {
       await row(page, kind).click();
+      if (kind === "server") await expect(page.getByRole("button", { name: "添加 VPS 中转", exact: true })).toBeEnabled();
       await expect(page.locator(".computer-route")).toContainText(text); await expect(page.locator(".network-detail")).toBeHidden();
       await expect(page.getByRole("dialog")).toHaveCount(1);
       await expect(page.getByRole("group", { name: "本机连接方式" })).toHaveCount(0);

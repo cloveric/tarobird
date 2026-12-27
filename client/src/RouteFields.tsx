@@ -1,5 +1,8 @@
 import { ArrowDown, ArrowUp, Cloud, Plus, Trash2 } from "lucide-react";
 import { isRelayRoute, MAX_DIRECT_ROUTES, MAX_VPS_ROUTES, type Route, type RouteHealth, type Deployment } from "../../src/client-protocol/routes.js";
+import { useState } from "react";
+import { isDesktop, openDesktopUrl } from "./desktop-bridge.js";
+import { relayLinks, relaySetupPrompt } from "./relay-setup.js";
 import { CodeBlock } from "./CodeBlock.js";
 import { t, useLocale } from "./i18n.js";
 import { isPrivateLanHost, routeHealthStatusLabel } from "./route-diagnostics.js";
@@ -26,9 +29,10 @@ export function connectedRouteTitle(route: Route, routes: readonly Route[], depl
   return routeTitle(route, routes, deployment);
 }
 export function RelaySetupNote() {
-  useLocale();
+  const locale = useLocale();
+  const [linkFailed, setLinkFailed] = useState(false);
   const prompt = [
-    t("请按 TaroBird 仓库中的 docs/client/remote-access.md、docs/client/vps-relay-manual.md 和 docs/client/relay-deployment.md，为我用 VPS 中转连接现有主机。先核对现有服务，只在已授权范围内操作，保留原主机、配对和已有线路。请勿把密钥、主机或 VPS 的真实信息写入仓库。"),
+    relaySetupPrompt(),
     t("新建中转前，请让我明确选择「仅 TCP（默认）」或「TCP + 实验性屏幕 UDP」，等我确认再部署。仅 TCP 也可照常连接和传屏。已有中转沿用现有设置。选择 UDP 时，只在共享隧道端口额外放行 IPv4 UDP（含云安全组）。各主机的 HTTPS 入口和原隧道继续用 TCP。"),
     t("升级时保留此主机原有的 HTTPS 地址、端口、证书和配对。查看设备只使用同一 HTTPS 地址，无需填写 UDP 端口。仅由服务器管理员处理防火墙或云安全组。"),
     t("续签时，以现有 Hub 身份和为它选定的公网 HTTPS 入口为准，核对新证书的 SAN 与入口 IP 或域名一致，并与本机公网 TLS 私钥匹配。保留当前已签名线路和直连 CA。DHCP 或切换网络导致直连地址变化时，照常续签，不要拿初装的局域网地址卡住更新，也不要写回旧地址。"),
@@ -41,6 +45,11 @@ export function RelaySetupNote() {
     <p>{t("可以共用一台云服务器和同一个隧道端口，但每台主机仍需自己的中转入口（各用一个端口）。")}</p>
     <p>{t("请先完成部署，再填写当前主机的入口地址。这里只保存线路，不会自动部署中转。")}</p>
     <details><summary>{t("给部署 Bot 的 VPS 中转说明")}</summary>
+      {isDesktop() && <button type="button" className="text-button" onClick={() => {
+        setLinkFailed(false);
+        void openDesktopUrl(relayLinks(locale).project).catch(() => setLinkFailed(true));
+      }}>cloveric/tarobird-relay ↗</button>}
+      {linkFailed && <p role="alert">{t("无法打开项目页面，请重试。")}</p>}
       <CodeBlock language="text" text={prompt} copyLabel={t("复制 VPS 中转部署说明")}/>
     </details>
   </aside>;

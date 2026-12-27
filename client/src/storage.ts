@@ -1530,6 +1530,20 @@ export class ClientCache {
     }
     await tx.done; if (cleared) this.draftsChanged(); return cleared;
   }
+  /** Seed only an untouched composer. A delayed create receipt may be a replay
+   * while another window has already started typing or attached a file. */
+  async seedDraft(id: string, text: string, identity: Identity): Promise<boolean> {
+    const tx = await this.write(["conversationDrafts"]);
+    const settings = tx.objectStore("settings");
+    const current = await settings.get("identity") as Identity | undefined;
+    if (!current || draftOwner(current) !== draftOwner(identity)) { tx.abort(); throw new Error("draft_identity_changed"); }
+    const key = `draft:${id}`;
+    const empty = !await settings.get(key) && !await tx.objectStore("conversationDrafts").get(id);
+    if (empty) await settings.put(text, key);
+    await tx.done;
+    if (empty) this.draftsChanged();
+    return empty;
+  }
   async saveDraft(id: string, text: string): Promise<void> { const tx = await this.write(["settings"]); await tx.objectStore("settings").put(text, `draft:${id}`); await tx.done; this.draftsChanged(); }
   /** Native share files stay in their native inbox. Only this pairing's
    * editable review state lives here, separate from immutable delivery pins. */

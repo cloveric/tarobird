@@ -15,7 +15,7 @@ export type NetworkPage = {
   /** A child page of settings itself (one device) covers the list. */
   covered: boolean;
   /** Opens one computer's details: from the start, or asked for later. */
-  request?: { hostKey: string; serial: number };
+  request?: { hostKey: string; serial: number; relayBot?: string };
   addButton: RefObject<HTMLButtonElement | null>;
   /** True when settings itself runs the pairing flow for this host. */
   addDevice: (hostKey: string, mode: "invite" | "computer" | "approve") => boolean;
@@ -34,13 +34,13 @@ export const NetworkPageContext = createContext<((page: NetworkPage) => ReactNod
 
 /** One or two levels below 「设备与网络」, in the same pane: a back link and a title on
  * desktop, only the content on phones, whose header already shows both. */
-export function NetworkSubpage({ title, parent, named, badge, edit, aside, phone, hidden, busy, back, className = "", children }: { title: string; /** The computer this page belongs to; without it the page belongs to the list. */ parent?: string; /** Phones repeat the title above the content when their header only names the kind of page. */ named?: boolean; badge?: ReactNode; edit?: ReactNode; aside?: ReactNode; phone: boolean; hidden?: boolean; busy?: boolean; back: () => void; className?: string; children: ReactNode }) {
+export function NetworkSubpage({ title, parent, backLabel, named, badge, edit, aside, phone, hidden, busy, back, className = "", children }: { title: string; /** The computer this page belongs to; without it the page belongs to the list. */ parent?: string; backLabel?: string; /** Phones repeat the title above the content when their header only names the kind of page. */ named?: boolean; badge?: ReactNode; edit?: ReactNode; aside?: ReactNode; phone: boolean; hidden?: boolean; busy?: boolean; back: () => void; className?: string; children: ReactNode }) {
   const root = useRef<HTMLElement>(null);
   // Opening replaces the focused row, so focus moves to the page's own title;
   // the list takes it back to that row when this page closes.
   useLayoutEffect(() => { if (!hidden) root.current?.focus({ preventScroll: true }); }, [hidden]);
   return <section ref={root} tabIndex={-1} hidden={hidden} className={`network-page-view ${className}`} aria-label={title}>
-    {!phone && <button type="button" className="network-page-back" aria-label={parent ? t("返回主机详情") : t("返回设备与网络")} disabled={busy} onClick={back}><ChevronLeft size={16} aria-hidden="true"/>{parent ?? t("设备与网络")}</button>}
+    {!phone && <button type="button" className="network-page-back" aria-label={backLabel ?? (parent ? t("返回主机详情") : t("返回设备与网络"))} disabled={busy} onClick={back}><ChevronLeft size={16} aria-hidden="true"/>{parent ?? t("设备与网络")}</button>}
     {(!phone || named) && <div className="network-page-title"><h3>{title}</h3>{badge}{edit}{aside}</div>}
     {children}
   </section>;
