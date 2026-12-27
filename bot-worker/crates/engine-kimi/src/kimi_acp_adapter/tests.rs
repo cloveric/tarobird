@@ -1250,6 +1250,30 @@ fn a_title_uses_the_model_of_the_live_conversation_and_leaves_its_process_alone(
 }
 
 #[test]
+fn reconfiguration_cannot_replace_a_worker_reviewing_a_stopped_task() {
+    run_paused(async {
+        let (harness, root) = (Harness::new(), Directory::new());
+        let adapter = harness.adapter(|_| {});
+        let id = "durable-session";
+        let first = send(&adapter, id, message("prepare"));
+        until(|| harness.prompts(0) == 1).await;
+        harness.server(0).respond_prompt();
+        first.await.unwrap();
+
+        // The task itself has stopped. Its late review still owns the session
+        // until a terminal hook arrives, even after ownership was resolved.
+        let worker = adapter.worker();
+        adapter.0.mark_ignored_kimi_hook_turn(&worker, "late-review", tb_js::time::now_ms(), false);
+        let result = adapter.0.get_or_create_worker(id.to_owned(), &root.text(), &RuntimeOptions::default(), "changed", None, &[]).await;
+        let Err(error) = result else { panic!("reconfigured a live review") };
+        assert!(error.is("KimiPromptBusyError"));
+        assert!(!harness.killed(701));
+        assert_eq!(harness.servers.borrow().len(), 1);
+        adapter.destroy().await.unwrap();
+    });
+}
+
+#[test]
 fn reconfiguration_waits_for_exit_before_starting_a_replacement() {
     run_paused(async {
         for workspace in [true, false] {

@@ -728,6 +728,19 @@ async fn run(entries: Vec<Value>) -> Result<(), String> {
         if !never_started && !replay.same(&with_delta(&recorded, true), &with_delta(&actual, false)) {
             return failed(format!("was\n    actual: {}", stringify(&actual)));
         }
+        // The TS harness normally records a successful kill without emitting
+        // close. Let that fake process exit, unless the scenario itself drives
+        // its lifetime (including delayed and unconfirmed exits).
+        if channel.ends_with("killProcessTreeFn")
+            && let Some(pid) = actual.i64_prop("pid")
+            && let Some(child) = entries[..index]
+                .iter()
+                .rev()
+                .find(|prior| prior.str_prop("out") == Some("spawn") && prior.prop("on") == entry.prop("on") && prior.i64_prop("pid") == Some(pid))
+            && !entries.iter().any(|event| matches!(event.str_prop("in"), Some("exit" | "error")) && event.prop("process") == child.prop("process"))
+        {
+            replay.fake(child).exit(None, None);
+        }
     }
     time::sleep(30).await;
     let more: Vec<_> = replay.done.borrow().iter().filter(|(_, left)| !left.is_empty()).map(|(name, left)| format!("{name}: {left:?}")).collect();

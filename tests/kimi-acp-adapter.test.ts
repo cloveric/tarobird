@@ -5475,6 +5475,11 @@ describe("KimiAcpAdapter", () => {
       expect(harness.killedPids).toEqual([]);
       expect(server.prompts).toHaveLength(1);
 
+      // The review is still live until its terminal hook. Replacement must
+      // also wait for the accepted ownership lookup even when Stop arrives first.
+      await postKimiHook(harness, { hook_event_name: "Stop", turn_id: "turn-late-reconfigure", stop_hook_active: false });
+      expect(harness.children).toHaveLength(1);
+      expect(harness.killedPids).toEqual([]);
       resolveTaskOrigin("task-late-reconfigure");
       await waitFor(() => harness.children[1]?.server.prompts.length === 1);
       harness.children[1].server.sendUpdate({
