@@ -455,6 +455,21 @@ impl EngineTurn {
         if claude {
             let this = self.clone();
             input.on_native_goal = Some(Rc::new(move |update| this.on_native_goal(number, &update)));
+        } else if turn.cfg.engine == Engine::Opencode && (normalized.goal_objective.is_some() || normalized.text == "/goal resume") {
+            let this = self.clone();
+            input.on_live_goal = Some(Rc::new(move |objective, control| {
+                if this.turn.signal.is_aborted() || !this.is_current_turn() {
+                    return;
+                }
+                this.turn.run.live_goal.replace(Some(control));
+                // Set already carries the user-facing objective. A resume
+                // learns it from OpenCode, never from the command text.
+                if this.turn.normalized.goal_objective.is_none()
+                    && let Some(card) = &this.run_card
+                {
+                    card.set_goal_objective(objective);
+                }
+            }));
         }
         let bridge = turn.input.bridge.clone();
         let response: TurnResponse = if waits_for_background {

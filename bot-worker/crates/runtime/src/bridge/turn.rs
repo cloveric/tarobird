@@ -278,6 +278,7 @@ impl Turn {
             on_approval_request: input.on_approval_request.clone(),
             on_engine_event: Some(self.attempt_sink(anchor_attempt)),
             on_native_goal: input.on_native_goal.clone(),
+            on_live_goal: input.on_live_goal.clone(),
             request_output_dir: input.request_output_dir.clone(),
             workspace_override: input.workspace_override.clone(),
             extra_workspaces: input.extra_workspaces.clone(),

@@ -194,6 +194,22 @@ async fn until(done: impl Fn() -> bool) {
 }
 
 #[test]
+fn custom_acp_declines_goals_before_opening_a_card_or_contacting_the_agent() {
+    local(async {
+        let f = Fixture::new();
+        std::fs::write(f._state.join("config.json"), r#"{"engine":"custom-acp","customAgentId":"demo","locale":"en"}"#).unwrap();
+        f.cards.borrow_mut().push(Rc::new(SlowCard::default()));
+        for command in ["/goal synthetic", "/goal status", "/goal clear", "/goal resume"] {
+            assert!(f.command(command).await.unwrap());
+        }
+        assert_eq!(f.sent().matches("Custom ACP does not support /goal").count(), 4);
+        assert_eq!(f.cards.borrow().len(), 1);
+        assert!(f.active().is_none());
+        assert!(f.native.calls.borrow().is_empty());
+    });
+}
+
+#[test]
 fn a_goal_resumes_while_the_card_of_the_last_one_is_still_being_written() {
     local(async {
         let f = Fixture::new();

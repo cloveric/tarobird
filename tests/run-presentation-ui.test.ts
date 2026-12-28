@@ -1,10 +1,35 @@
 import { createRunRecord, recordRunEvent, summarizeRun } from "../src/core/run-record.js";
-import { expect, it } from "vitest";
-import { entryStatus, formatRunDuration, runEntryTitle, runExitCode, runDiff, runSources, runKind, runProse, runReportExcerpt, runReportNeedsFormatting, runWaitEngine, scopedTaskDescription } from "../client/src/run-presentation.js";
+import { afterEach, expect, it } from "vitest";
+import { setLocale } from "../client/src/i18n.js";
+import { entryStatus, formatRunDuration, runEntryTitle, runExitCode, runDiff, runSources, runKind, runOutcomeLabel, runProgressBanner, runProse, runReportExcerpt, runReportNeedsFormatting, runStopNoticeText, runWaitEngine, scopedTaskDescription } from "../client/src/run-presentation.js";
 import type { Block } from "../src/client-protocol/index.js";
-import type { RunEntry } from "../src/client-protocol/run.js";
+import { runOutcomeHint, type RunEntry } from "../src/client-protocol/run.js";
 
+afterEach(() => setLocale("zh"));
 const command: RunEntry = { seq: 1, revision: 1, at: 1, kind: "tool", name: "Bash", status: "error" };
+
+it.each([
+  ["zh", "已停止", "已完成", "本轮已停止。已完成的工作已保留，可在本对话发消息继续。", "本轮已停止，原会话已保留。"],
+  ["en", "Stopped", "Completed", "This run stopped. Completed work is saved. Send a message here to continue.", "This run stopped. The conversation is saved."],
+  ["ja", "停止済み", "完了", "実行は停止しました。完了した作業は保持されています。この会話でメッセージを送ると続けられます。", "実行は停止しました。会話は保持されています。"],
+] as const)("shows an unattributed cancellation without presenting it as completion in %s", (locale, stoppedLabel, completedLabel, withProgress, withoutProgress) => {
+  setLocale(locale);
+  const stoppedRun = summarizeRun(createRunRecord(), "interrupted");
+  const block = { extra: { runOutcome: { runId: stoppedRun.id, revision: stoppedRun.revision, reason: "cancelled" } } };
+  const stoppedOutcome = runOutcomeHint(block, stoppedRun);
+  expect(runOutcomeLabel(stoppedRun.phase, stoppedOutcome)).toBe(stoppedLabel);
+  expect(runProgressBanner(stoppedOutcome, true)).toBeDefined();
+  expect(runProgressBanner(stoppedOutcome, false)).toBeUndefined();
+  expect(runStopNoticeText(stoppedOutcome, true)).toBe(withProgress);
+  expect(runStopNoticeText(stoppedOutcome, false)).toBe(withoutProgress);
+
+  const completedRun = { ...stoppedRun, phase: "done" } as const;
+  const completedOutcome = runOutcomeHint(block, completedRun);
+  expect(runOutcomeLabel(completedRun.phase, completedOutcome)).toBe(completedLabel);
+  expect(runProgressBanner(completedOutcome, true)).toBeUndefined();
+  expect(runStopNoticeText(completedOutcome, true)).toBeUndefined();
+});
+
 it("does not split an emoji at the latest excerpt boundary", () => {
   const excerpt = runReportExcerpt("好😀".repeat(150) + "ab", true);
   expect(excerpt).toMatch(/^…/);

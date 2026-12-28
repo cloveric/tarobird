@@ -428,3 +428,34 @@ fn a_worker_that_retires_during_the_access_check_defers_too() {
         }
     });
 }
+
+#[test]
+fn live_opencode_goal_controls_run_beside_a_busy_queue_only_for_the_authorized_conversation() {
+    use tb_engine_api::LiveGoalAction;
+    local(async {
+        let bot = Fixture::new();
+        bot.state.write("config.json", r#"{ "engine": "opencode" }"#);
+        let _busy = bot.occupy(KEY).await;
+        let run = Rc::new(ActiveRun::default());
+        run.live_goal.replace(Some(Rc::new(|control| {
+            let text = match control {
+                LiveGoalAction::Status => "observe",
+                LiveGoalAction::Pause => "pause",
+                LiveGoalAction::Clear => "clear",
+            };
+            Some(Promise::resolved(text.to_owned()))
+        })));
+        bot.runtime.active_runs.set(KEY, run);
+        for (id, text, response) in
+            [("om_1", "/goal status", "observe"), ("om_2", "/goal pause", "pause"), ("om_3", "/goal clear", "clear"), ("om_4", "/goal cancel", "clear")]
+        {
+            assert!(bot.send(message(id, text)).await.unwrap());
+            assert_eq!(bot.channel.cards().last().unwrap()["body"]["elements"][0]["content"], response);
+        }
+        bot.deny(Some("denied"));
+        assert!(bot.send(message("om_5", "/goal pause")).await.unwrap());
+        assert_eq!(bot.channel.texts().last().unwrap(), "denied");
+        assert_eq!(bot.runtime.chat_queue.pending_count(KEY), 0);
+        assert!(bot.turns.borrow().is_empty());
+    });
+}

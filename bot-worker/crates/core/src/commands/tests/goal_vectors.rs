@@ -410,7 +410,27 @@ async fn replay(scenario: &Value) -> Option<(String, String, String)> {
             Err(error.unwrap_or_else(|| JsError::new("closed")))
         })
     })));
+    let initial = stage.end();
     stage.answer(text(&scenario["command"])).await;
+    // The legacy vectors assume custom ACP implements a thread-goal API.
+    // Replay every case against the native contract instead: one localized
+    // reply, no engine calls and no mutation of the existing run or goal.
+    if scenario["config"]["engine"] == "custom-acp" {
+        let prefix = match text(&scenario["config"]["locale"]) {
+            "ja" => "カスタム ACP はまだ /goal",
+            "en" => "Custom ACP does not support /goal",
+            _ => "自定义 ACP 暂不支持 /goal",
+        };
+        let log = stage.log.borrow();
+        assert_eq!(log.len(), 2, "{log:?}");
+        assert_eq!(log[0][0], "send");
+        assert!(text(&log[0][1]["card"]["body"]["elements"][0]["content"]).starts_with(prefix));
+        assert_eq!(log[0][2], "msg-1");
+        assert_eq!(log[1], json!(["answered", scenario["command"], true]));
+        assert_eq!(stage.events()[0]["outcome"], "success");
+        assert_eq!(stage.end(), initial);
+        return None;
+    }
     let wanted = json!([scenario["log"], scenario["events"], scenario["end"]]);
     let got = || json!([*stage.log.borrow(), stage.events(), stage.end()]);
     // As soon as all has happened that should; a little later nothing more has.

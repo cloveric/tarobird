@@ -479,6 +479,18 @@ pub struct EngineOverride {
 /// Receives stream events in order. The returned promise settles when the
 /// receiver has handled the event; the synchronous part has already run.
 pub type EventSink = Rc<dyn Fn(EngineStreamEvent) -> Promise<()>>;
+
+/// A native slash command can keep running after its initial reply. Only
+/// controls bound to that exact turn may bypass its conversation queue.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum LiveGoalAction {
+    Status,
+    Pause,
+    Clear,
+}
+pub type LiveGoalControl = Rc<dyn Fn(LiveGoalAction) -> Option<Promise<String>>>;
+pub type LiveGoalObserver = Rc<dyn Fn(&str, LiveGoalControl)>;
+
 pub type ApprovalHandler = Rc<dyn Fn(ApprovalRequest) -> LocalFuture<'static, Res<ApprovalDecision>>>;
 
 /// One user message. Every field keeps the meaning documented in
@@ -503,6 +515,7 @@ pub struct UserMessageInput {
     pub on_engine_event: Option<EventSink>,
     /// Receives a `ClaudeNativeGoalUpdate`.
     pub on_native_goal: Option<Rc<dyn Fn(Value)>>,
+    pub on_live_goal: Option<LiveGoalObserver>,
     pub request_output_dir: Option<String>,
     pub workspace_override: Option<String>,
     pub extra_workspaces: Vec<String>,

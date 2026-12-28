@@ -34,6 +34,7 @@ use crate::opencode_title::OpenCodeTitleServer;
 
 mod control;
 mod goal_text;
+mod live_goal;
 pub(crate) mod parse;
 mod permission;
 mod shells;

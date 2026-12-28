@@ -191,9 +191,10 @@ export function runStopNoticeText(outcome: RunOutcomeHint | undefined, hasProgre
       ? t("本轮连续超过空闲时限没有可验证的引擎进展，已自动停止（非崩溃）。上方仅是停止前的最后进展，并非最终结果。原会话和已完成工作已保留；请先核对已完成步骤，再在本对话发送消息继续剩余工作，无需盲目重跑已完成操作。")
       : t("本轮连续超过空闲时限没有可验证的引擎进展，已自动停止（非崩溃）。原会话已保留；请在本对话发送消息继续处理剩余工作。");
   }
+  // The cancelled outcome also covers engine-initiated pauses.
   return hasProgress
-    ? t("本轮已由你手动停止。上方仅是停止前的最后进展，并非最终结果；原会话和已完成工作已保留，可在本对话继续发送消息处理剩余工作。")
-    : t("本轮已由你手动停止。原会话已保留。");
+    ? t("本轮已停止。已完成的工作已保留，可在本对话发消息继续。")
+    : t("本轮已停止，原会话已保留。");
 }
 export function entryStatus(entry: RunEntry): string {
   if (entry.kind === "text" && entry.name === "engine_retry" && entry.status === "waiting") return t("等待重试");

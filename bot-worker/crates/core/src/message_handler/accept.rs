@@ -23,7 +23,7 @@ use crate::card_actions::{
 };
 use crate::commands::{
     CommandInput, extract_core_message_body, handle_core_bg_command_text, handle_core_group_command_before_access, handle_core_restart, is_core_bg_command,
-    is_core_goal_control_command, is_restart_command, is_stop_command, try_handle_core_goal_control_before_queue,
+    is_native_goal_control, is_restart_command, is_stop_command, try_handle_core_goal_control_before_queue,
 };
 use crate::run_card::{CreateRunCard, create_run_card_controller};
 use crate::shared_turn::{append_turn_event, defer_core_queued_turn, denied_core_access_reply};
@@ -106,11 +106,11 @@ impl Accepted {
             return Ok(Some(true));
         }
 
-        // Codex goal controls must remain reachable while an ordinary turn runs.
+        // Native goal controls must remain reachable while an ordinary turn runs.
         // Native Claude commands still execute through its serialized input stream.
         // Never switch the App's selected session underneath a live turn here.
-        if is_core_goal_control_command(command_text)
-            && matches!(load_instance_config(&input.state_dir).await.engine, Engine::Codex | Engine::Omp)
+        if is_native_goal_control(command_text)
+            && matches!(load_instance_config(&input.state_dir).await.engine, Engine::Codex | Engine::Omp | Engine::Opencode)
             && input.channel.can_steer_conversation(&message.chat_id).await?
         {
             if !self.access_allowed("/goal").await? {

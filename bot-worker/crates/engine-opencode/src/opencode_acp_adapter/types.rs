@@ -129,6 +129,7 @@ pub enum GoalAction {
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct GoalState {
+    pub id: Option<String>,
     pub objective: String,
     pub status: String,
     pub reason: Option<String>,
@@ -299,6 +300,7 @@ pub struct Turn {
     pub stop_reason: RefCell<Option<JsError>>,
     pub goal_action: Option<GoalAction>,
     pub goal_objective: Option<String>,
+    pub(super) live_goal: super::live_goal::LiveGoal,
     /// OpenCode has answered the request, but the command it asked for is still
     /// running.
     pub command_runs: Cell<bool>,
@@ -333,6 +335,9 @@ impl Turn {
             stop_reason: RefCell::default(),
             goal_action,
             goal_objective: goal_objective.flatten(),
+            live_goal: super::live_goal::LiveGoal::new(
+                input.on_live_goal.clone().filter(|_| matches!(goal_action, Some(GoalAction::Set | GoalAction::Resume))),
+            ),
             command_runs: Cell::new(false),
             stop_timer: RefCell::default(),
             total_timer: RefCell::default(),

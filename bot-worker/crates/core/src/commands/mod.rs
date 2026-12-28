@@ -40,6 +40,7 @@ use crate::shared::cron_commands::is_cron_command;
 
 pub use self::bg::handle_core_bg_command_text;
 pub use self::goal::{try_handle_core_goal_control_before_queue, with_core_goal_command_lock};
+pub(crate) use self::parse::is_native_goal_control;
 pub use self::parse::{
     extract_core_message_body, format_core_access_reply, is_core_bg_command, is_core_goal_control_command, is_core_local_engine_command, is_restart_command,
     is_stop_command,

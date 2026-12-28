@@ -113,6 +113,23 @@ pub async fn try_handle_core_goal_control_before_queue(input: &CommandInput, nor
     with_core_goal_command_lock(&runtime, &key, async move {
         let config = load_instance_config(&input.state_dir).await;
         let action = parse_core_goal_command(&text, config.engine);
+        if config.engine == Engine::Opencode {
+            use tb_engine_api::LiveGoalAction;
+            let control = match action {
+                Some(GoalCommand::Status | GoalCommand::Resume) => LiveGoalAction::Status,
+                Some(GoalCommand::Pause) => LiveGoalAction::Pause,
+                Some(GoalCommand::Clear) => LiveGoalAction::Clear,
+                _ => return Ok(false),
+            };
+            if !input.channel.can_steer_conversation(&normalized.chat_id).await? {
+                return Ok(false);
+            }
+            let Some(run) = input.runtime.active_runs.get(&normalized.conversation_key) else { return Ok(false) };
+            let handler = run.live_goal.borrow().clone();
+            let Some(answer) = handler.and_then(|handle| handle(control)) else { return Ok(false) };
+            send_command_markdown(&input, &normalized, "/goal", &answer.await?).await?;
+            return Ok(true);
+        }
         let Some(action) = action.filter(|action| retains_native_goal(config.engine) && !matches!(action, GoalCommand::Set { .. })) else {
             return Ok(false);
         };
@@ -227,7 +244,10 @@ impl GoalCall {
                 let text = "Pi 没有 /goal 目标模式，本次没有启动任何任务，也没有改动目标。请直接发送任务；需要目标模式时请切换到 Codex、Claude 或 DeepSeek。";
                 return self.answer(&host_t!(locale, text)).await;
             }
-            Engine::Codex | Engine::Omp | Engine::Deepseek | Engine::CustomAcp => {}
+            Engine::CustomAcp => {
+                return self.answer(&host_t!(locale, "自定义 ACP 暂不支持 /goal。请直接发送普通任务。")).await;
+            }
+            Engine::Codex | Engine::Omp | Engine::Deepseek => {}
         }
         // This engine starts goal turns by itself, outside the message turn that carries the group's folders.
         if matches!(action, GoalCommand::Set { .. } | GoalCommand::Resume) && !self.input.channel.group_workspaces(&self.normalized.chat_id).await?.is_empty() {

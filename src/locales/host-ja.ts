@@ -1286,6 +1286,7 @@ export const HOST_JA: Record<keyof typeof HOST_EN, string> = {
   "{0}\n\n使用 /goal edit <新目标>、/goal edit --budget 50000 或 /goal edit --unbounded。修改会保留已用量，暂停的目标不会自动恢复；继续执行请用 /goal resume。": "{0}\n\n/goal edit <新しい目標>、/goal edit --budget 50000、または /goal edit --unbounded を使用してください。編集しても使用量は保持され、一時停止中の目標は自動再開しません（続行するには /goal resume を使用）。",
   "Claude 原生 /goal 不支持强制 token 预算，本次未启动目标。请去掉 --budget，使用 /goal <完成条件>；需要原生 token 限额时请使用 Codex。": "Claude のネイティブ /goal には強制可能なトークン予算がないため、目標は開始されませんでした。--budget を外して /goal <完了条件> を送信するか、ネイティブトークン上限を使うには Codex を使用してください。",
   "Kimi ACP 当前未提供 /goal 命令（真机返回 Unknown ACP command），bridge 不会把普通聊天伪装成 goal。请直接发送任务，或切换到 Codex、Claude 或 DeepSeek。": "Kimi ACP は現在 /goal を提供していないため（CLI が Unknown ACP command を返します）、通常のプロンプトを目標として偽装しません。そのままタスクを送信するか、Codex、Claude、または DeepSeek に切り替えてください。",
+  "自定义 ACP 暂不支持 /goal。请直接发送普通任务。": "カスタム ACP はまだ /goal に対応していません。通常のメッセージとしてタスクを送信してください。",
   "Pi 没有 /goal 目标模式，本次没有启动任何任务，也没有改动目标。请直接发送任务；需要目标模式时请切换到 Codex、Claude 或 DeepSeek。": "Pi には /goal モードがないため、何も開始せず目標も変更しませんでした。通常のメッセージとしてタスクを送信するか、目標モードには Codex、Claude、または DeepSeek を使用してください。",
   "当前 runtime 不支持结构化 /goal status。": "現在のランタイムは構造化 /goal status に対応していません。",
   "当前聊天没有活跃 goal。": "このチャットにアクティブな目標はありません。",

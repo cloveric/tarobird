@@ -354,3 +354,76 @@ fn streams_a_long_answer() {
         wire.adapter.destroy().await.unwrap();
     });
 }
+
+fn goal_event(id: &str, status: &str) -> Value {
+    json!({"sessionUpdate":"session_info_update","_meta":{"opencode/goal":{"id":id,"objective":"ship it","status":status}}})
+}
+
+#[test]
+fn live_goal_waits_beyond_ack_and_ignores_stale_or_child_completion() {
+    use tb_engine_api::LiveGoalAction;
+    run(async {
+        let wire = Wire::new(|child, request| {
+            if !is(request, "session/prompt") {
+                return false;
+            }
+            child.reply(request, json!({"stopReason":"end_turn"}));
+            true
+        });
+        let session = wire.adapter.create_session(1).await.unwrap();
+        let slot = Rc::new(RefCell::new(None));
+        let save = slot.clone();
+        let input = UserMessageInput {
+            on_live_goal: Some(Rc::new(move |objective, control| {
+                assert_eq!(objective, "ship it");
+                save.replace(Some(control));
+            })),
+            ..message("/goal \"ship  \nit\"")
+        };
+        let pending = begin(&wire.adapter, &session, input);
+        until("goal prompt", || wire.asked("session/prompt")).await;
+        let child = wire.child(0);
+        crate::testing::sleep(25).await;
+        assert!(!pending.is_settled());
+        child.update(goal_event("current", "active"));
+        until("goal start", || slot.borrow().is_some()).await;
+        let control = slot.take().unwrap();
+        child.update(goal_event("older", "complete"));
+        child.send(json!({"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"ses_child","update":goal_event("current","complete")}}));
+        child.say("After the command.");
+        crate::testing::sleep(20).await;
+        assert!(!pending.is_settled());
+        assert!(control(LiveGoalAction::Status).unwrap().await.unwrap().contains("active"));
+        child.update(goal_event("current", "complete"));
+        assert_eq!(pending.await.unwrap().text, "After the command.");
+        assert!(control(LiveGoalAction::Clear).is_none());
+        wire.adapter.destroy().await.unwrap();
+    });
+}
+
+#[test]
+fn live_goal_stop_pauses_then_closes_the_autonomous_session() {
+    run(async {
+        let wire = Wire::new(|child, request| {
+            if !is(request, "session/prompt") {
+                return false;
+            }
+            let pause = request.pointer("/params/prompt/0/text").unwrap() == "/goal pause";
+            child.update(goal_event("current", if pause { "paused" } else { "active" }));
+            child.reply(request, json!({"stopReason":"end_turn"}));
+            true
+        });
+        let session = wire.adapter.create_session(1).await.unwrap();
+        let (stop, started) = (AbortController::new(), Rc::new(Cell::new(false)));
+        let seen = started.clone();
+        let input = UserMessageInput { on_live_goal: Some(Rc::new(move |_, _| seen.set(true))), abort_signal: Some(stop.signal()), ..message("/goal resume") };
+        let pending = begin(&wire.adapter, &session, input);
+        until("resume", || started.get()).await;
+        stop.abort();
+        assert!(pending.await.unwrap_err().is(TURN_CANCELLED));
+        until("close after pause", || wire.asked("session/close")).await;
+        let methods = wire.child(0).methods();
+        assert!(methods.ends_with(&["session/prompt".into(), "session/prompt".into(), "session/close".into()]), "{methods:?}");
+        wire.adapter.destroy().await.unwrap();
+    });
+}

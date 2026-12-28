@@ -150,6 +150,7 @@ pub struct ActiveRun {
     pub has_run_card: Cell<bool>,
     /// An autonomous Codex goal watcher, the only run `/goal clear` aborts.
     pub goal_watch: Cell<bool>,
+    pub live_goal: RefCell<Option<tb_engine_api::LiveGoalControl>>,
     pub update_goal_objective: RefCell<Option<Rc<dyn Fn(&str)>>>,
     /// Epoch milliseconds; without it the run may always be steered.
     pub started_at: Cell<Option<i64>>,

@@ -91,6 +91,7 @@ impl Worker {
         if turn.done.replace(true) {
             return;
         }
+        turn.live_goal.dispose();
         turn.stop_timer.borrow_mut().take();
         turn.total_timer.borrow_mut().take();
         turn.inactivity.clear();
@@ -497,6 +498,18 @@ impl OpenCodeAcpAdapter {
         spawn(async move {
             let answer = answer.await;
             turn.events.drained().await;
+            if turn.live_goal.enabled() && !turn.done.get() && answer.as_ref().is_ok_and(|answer| answer.str_prop("stopReason") == Some("end_turn")) {
+                turn.live_goal.follow().await;
+                if !turn.done.get() && !turn.stop_requested.get() && turn.live_goal.observed() && !worker.goal_complete() {
+                    // Pause and clear prevent new rounds but may leave the current one running.
+                    adapter.follow_command(&worker, &turn).await;
+                }
+                turn.events.drained().await;
+            }
+            if turn.live_goal.enabled() && turn.stop_requested.get() {
+                // stop_goal owns teardown and settlement, including a late prompt reply.
+                return;
+            }
             if let Ok(answer) = &answer
                 && prompt.command
                 && answer.str_prop("stopReason") == Some("end_turn")
@@ -588,6 +601,10 @@ impl OpenCodeAcpAdapter {
         }
         *turn.stop_reason.borrow_mut() = Some(reason.clone());
         turn.approvals.abort_with(reason.clone());
+        if turn.live_goal.enabled() {
+            self.stop_goal(worker, turn, reason, grace_ms);
+            return;
+        }
         if turn.command_runs.get() {
             // Nothing waits for an answer that `session/cancel` could end; closing the session ends its work.
             drop(worker.seal_all_open_subagents(SubagentStatus::Stopped));
@@ -704,7 +721,24 @@ async fn finish_turn(worker: &Rc<Worker>, turn: &Rc<Turn>, answer: &Value, nativ
         return;
     }
     let mut text = turn.text.borrow().clone();
-    if let Some(action) = turn.goal_action {
+    if turn.live_goal.observed() {
+        if !worker.goal_complete() {
+            let status = match worker.goal.borrow().as_ref() {
+                None => format_goal_ack(GoalAction::Clear, None, None, turn.locale),
+                goal => format_goal_status(goal, turn.locale),
+            };
+            // The streamed response is already on the card. Send only the new line.
+            let added = if trim(&text).is_empty() { status } else { format!("\n\n{status}") };
+            turn.emit(EngineStreamEvent::AssistantText(TextEvent { text: added, delta: true, session_id: Some(native_id) }));
+            turn.events.drained().await;
+            worker.fail_turn(turn, turn_cancelled("OpenCode goal ended before completion"), usage.as_ref());
+            return;
+        }
+        if trim(&text).is_empty() {
+            text = format_goal_status(worker.goal.borrow().as_ref(), turn.locale);
+            turn.emit(EngineStreamEvent::AssistantText(TextEvent { text: text.clone(), delta: false, session_id: Some(native_id.clone()) }));
+        }
+    } else if let Some(action) = turn.goal_action {
         let known = worker.goal.borrow().clone();
         match (action, known, &turn.goal_objective) {
             (GoalAction::Clear, ..) => worker.set_goal(None),

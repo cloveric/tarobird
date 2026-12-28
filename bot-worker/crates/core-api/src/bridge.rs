@@ -91,6 +91,7 @@ pub struct TurnInput {
     pub on_engine_event: Option<EventSink>,
     /// Receives a `ClaudeNativeGoalUpdate`.
     pub on_native_goal: Option<Rc<dyn Fn(Value)>>,
+    pub on_live_goal: Option<tb_engine_api::LiveGoalObserver>,
     pub teamwork_background_artifact_signal: Option<AbortSignal>,
     pub request_output_dir: Option<String>,
     pub workspace_override: Option<String>,

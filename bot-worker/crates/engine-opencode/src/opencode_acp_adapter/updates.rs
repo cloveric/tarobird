@@ -52,6 +52,7 @@ impl Worker {
         } else if let Some(objective) = raw.str_prop("objective") {
             let finite = |key: &str| raw.f64_prop(key).filter(|value| value.is_finite());
             self.set_goal(Some(GoalState {
+                id: raw.str_prop("id").map(str::to_owned),
                 objective: objective.to_owned(),
                 status: raw.str_prop("status").unwrap_or("active").to_owned(),
                 reason: raw.str_prop("reason").filter(|reason| !reason.is_empty()).map(str::to_owned),
@@ -160,8 +161,11 @@ impl OpenCodeAcpAdapter {
             }
             "current_mode_update" => return,
             "session_info_update" => {
-                if let Some(goal) = meta.and_then(|meta| meta.prop("opencode/goal")) {
+                if let Some(goal) = meta.and_then(|meta| meta.prop("opencode/goal"))
+                    && worker.accept_goal(goal)
+                {
                     worker.update_goal(goal);
+                    worker.observe_goal();
                 }
                 // Compaction summarizes away the prompt that carried <system_instructions>; send them again next prompt.
                 if compaction_status(meta) == Some("completed") {

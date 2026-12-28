@@ -298,6 +298,10 @@ pub(super) fn parse_core_goal_command(text: &str, engine: Engine) -> Option<Goal
 
 /// Only existing-goal controls may bypass the ordinary chat queue. A new
 /// objective (including --budget) keeps normal admission and preparation.
+pub(crate) fn is_native_goal_control(text: &str) -> bool {
+    is_core_goal_control_command(text) || matches!(parse_core_goal_command(text, Engine::Opencode), Some(GoalCommand::Clear))
+}
+
 pub fn is_core_goal_control_command(text: &str) -> bool {
     !matches!(parse_core_goal_command(text, Engine::Codex), None | Some(GoalCommand::Set { .. }))
 }
