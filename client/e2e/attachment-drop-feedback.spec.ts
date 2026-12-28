@@ -559,3 +559,88 @@ test("WebViews without :modal still separate inline cards from real modals and k
     expect(await messages(env.hub, env.first.id)).toHaveLength(1);
   } finally { await page.close(); await env.close(); }
 });
+
+test("drop images at the indicated sentence, keep file order and repair image indices on removal", async ({ page }) => {
+  const env = await setup();
+  try {
+    await pair(page, env.hub); await selectConversation(page, env.first.title);
+    const main = workspace(page).locator(".conversation-main"), composer = main.getByRole("textbox", { name: "消息", exact: true });
+    const drag = await osDrag(page), image = { files: [env.file("pixel.png")] };
+    const text = "设置背景\n白天用日出。\n夜晚用月亮。";
+    await composer.fill(text);
+    // The currently selected text must not be replaced by the file gesture.
+    await composer.selectText();
+    const lineEnd = async (line: number) => composer.evaluate((input: HTMLTextAreaElement, n) => {
+      const box = input.getBoundingClientRect(), style = getComputedStyle(input);
+      return { x: Math.floor(box.right - 36), y: Math.floor(box.top + input.clientTop + parseFloat(style.paddingTop) + (n - .5) * parseFloat(style.lineHeight)) };
+    }, line);
+    const first = await lineEnd(2);
+    await drag.hover(first, image);
+    await expect(page.locator(".image-drop-caret")).toBeVisible();
+    await expect(composer).toHaveValue(text);
+    await drag.drop(first, image);
+    await expect(composer).toHaveValue("设置背景\n白天用日出。【图片 #1 pixel.png】\n夜晚用月亮。");
+    await expect(page.locator(".image-drop-caret")).toHaveCount(0);
+    const second = await lineEnd(3), mixed = { files: [env.file("notes.txt"), env.file("pixel.png")] };
+    await drag.hover(second, mixed); await drag.drop(second, mixed);
+    await expect(composer).toHaveValue("设置背景\n白天用日出。【图片 #1 pixel.png】\n夜晚用月亮。【图片 #2 pixel.png】");
+    await expect(tray(main).locator(".draft-image-index")).toHaveText(["#1", "#2"]);
+    expect(await messages(env.hub, env.first.id)).toHaveLength(0);
+    await tray(main).getByRole("button", { name: "移除 pixel.png" }).first().click();
+    const result = text + "【图片 #1 pixel.png】";
+    await expect(composer).toHaveValue(result);
+    await expect(tray(main).locator(".draft-image-index")).toHaveText(["#1"]);
+    await main.getByRole("button", { name: "发送消息", exact: true }).click();
+    await expect.poll(async () => (await messages(env.hub, env.first.id)).length).toBe(1);
+    const [sent] = await messages(env.hub, env.first.id);
+    expect(sent.blocks.some(b => b.type === "text" && b.text === result)).toBe(true);
+    expect(sent.blocks.filter(b => "attachmentId" in b).map(b => b.type)).toEqual(["file", "image"]);
+  } finally { await page.close(); await env.close(); }
+});
+
+test("an empty drop only attaches; undoing a later reference keeps both files and an unrelated label", async ({page}) => {
+  const env = await setup();
+  try {
+    await pair(page, env.hub); await selectConversation(page, env.first.title);
+    const main = workspace(page).locator(".conversation-main"), input = main.getByRole("textbox", {name:"消息",exact:true});
+    const drag = await osDrag(page), image = { files: [env.file("pixel.png")] };
+    await drag.hover(input, image); await drag.drop(input, image);
+    await expect(input).toHaveValue("");
+    await expect(tray(main).locator(".attachment-draft-file")).toHaveCount(1);
+    const sample = "保留示例【图片 #1 demo.png】";
+    await input.fill(sample);
+    await input.click({ trial:true });
+    const end = await input.evaluate(node => {
+      const box = node.getBoundingClientRect();
+      return {x:Math.floor(box.right - 20), y:Math.floor(box.top + box.height / 2)};
+    });
+    await drag.hover(end, image);
+    await expect(page.locator(".image-drop-caret")).toBeVisible();
+    await drag.drop(end, image);
+    await expect(input).toHaveValue(sample + "【图片 #2 pixel.png】");
+    await input.press("ControlOrMeta+z");
+    await expect(input).toHaveValue(sample);
+    await expect(tray(main).locator(".attachment-draft-file")).toHaveCount(2);
+    await tray(main).getByRole("button", { name: "移除 pixel.png" }).first().click();
+    await expect(input).toHaveValue(sample);
+    await expect(tray(main).locator(".draft-image-index")).toHaveCount(0);
+  } finally { await page.close(); await env.close(); }
+});
+
+test("an image can land on a blank line between two paragraphs", async ({page}) => {
+  const env = await setup();
+  try {
+    await pair(page, env.hub); await selectConversation(page, env.first.title);
+    const main = workspace(page).locator(".conversation-main"), input = main.getByRole("textbox", { name:"消息", exact:true });
+    await input.fill("ab\n\nend");
+    const point = await input.evaluate(node => {
+      const box = node.getBoundingClientRect(), style = getComputedStyle(node);
+      return { x: Math.floor(box.left + 36), y: Math.floor(box.top + node.clientTop + parseFloat(style.paddingTop) + 1.5 * parseFloat(style.lineHeight)) };
+    });
+    const drag = await osDrag(page), image = { files: [env.file("pixel.png")] };
+    await drag.hover(point, image);
+    await expect(page.locator(".image-drop-caret")).toBeVisible();
+    await drag.drop(point, image);
+    await expect(input).toHaveValue("ab\n【图片 #1 pixel.png】\nend");
+  } finally { await page.close(); await env.close(); }
+});

@@ -228,6 +228,18 @@ test("side mixed paste and drop stay separate from the main draft and reach the 
       node.dispatchEvent(new ClipboardEvent("paste", { bubbles: true, cancelable: true, clipboardData: transfer }));
     }, png);
     await expect(input).toHaveValue("看一下图片和文件");
+    // An image dropped into the side text is numbered after the pasted image.
+    // Removing the file repairs only this panel's text.
+    await input.evaluate((node, data) => {
+      const transfer = new DataTransfer(), box = node.getBoundingClientRect();
+      transfer.items.add(new File([Uint8Array.from(atob(data), char => char.charCodeAt(0))], "extra.png", { type: "image/png" }));
+      node.dispatchEvent(new DragEvent("drop", { bubbles: true, cancelable: true, dataTransfer: transfer,
+        clientX: box.right - 15, clientY: box.top + box.height / 2 }));
+    }, png);
+    await expect(input).toHaveValue("看一下图片和文件【图片 #2 extra.png】");
+    await expect(main).toHaveValue("主对话草稿保留");
+    await panel.getByRole("button", { name: "移除 extra.png" }).click();
+    await expect(input).toHaveValue("看一下图片和文件");
     await panel.evaluate(node => {
       const transfer = new DataTransfer(); transfer.items.add(new File(["Dropped side data"], "side-drop.txt", { type: "text/plain" }));
       node.dispatchEvent(new DragEvent("drop", { bubbles: true, cancelable: true, dataTransfer: transfer }));

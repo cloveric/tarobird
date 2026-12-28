@@ -1,13 +1,14 @@
 import { useLayoutEffect, useRef, useState, type RefObject } from "react";
+import { imageDropPoint, insertImageReferences, type ImageDropPoint, type ImageDropTarget } from "./composer-image-drop.js";
 import { t } from "./i18n.js";
 
 type Rejection = "directory" | "disabled";
 type Target = {
   node: RefObject<HTMLElement | null>; scope: string; enabled: boolean;
-  windowFallback: boolean; label: string; disabledMessage?: string; add(files: File[]): void;
+  windowFallback: boolean; label: string; disabledMessage?: string; add(files: File[]): boolean; imageTarget?: ImageDropTarget;
   reject?: (reason: Rejection) => void; hover(value: boolean): void;
 };
-export type DropFeedback = { message: string; detail?: string; error?: boolean; bounds?: { left: number; top: number; width: number; height: number } };
+export type DropFeedback = { message: string; point?: ImageDropPoint; detail?: string; error?: boolean; bounds?: { left: number; top: number; width: number; height: number } };
 const targets = new Set<Target>(), listeners = new Set<() => void>();
 let feedback: DropFeedback | undefined, feedbackTimer: ReturnType<typeof setTimeout> | undefined;
 let hoverTimer: ReturnType<typeof setTimeout> | undefined;
@@ -81,12 +82,14 @@ function drag(event: globalThis.DragEvent) {
   const result = destination(event);
   if ("owned" in result) { if (event.type === "drop") clearGesture(); else { highlight(); show(); } return; }
   const target = "target" in result ? result.target : undefined;
+  const imageTarget = target?.enabled && !result.message ? target.imageTarget : undefined;
+  const point = imageTarget ? imageDropPoint(event, imageTarget) : undefined;
   if (event.type !== "drop") {
     event.dataTransfer!.dropEffect = target?.enabled && !result.message ? "copy" : "none";
     highlight(target?.enabled && !result.message ? target : undefined);
     const rect = target?.enabled && !result.message ? target.node.current!.getBoundingClientRect() : undefined;
     show(result.message ? { message: result.message } : {
-      message: t("松开以添加附件"), detail: target?.label ? t("添加到「{0}」", target.label) : t("添加到当前对话"),
+      point, message: point ? t("松开以在此处引用图片") : t("松开以添加附件"), detail: target?.label ? t("添加到「{0}」", target.label) : t("添加到当前对话"),
       ...(rect ? { bounds: { left: rect.left, top: rect.top, width: rect.width, height: rect.height } } : {}),
     });
     // A removed DOM node or an OS-side cancel can omit dragleave/dragend.
@@ -109,7 +112,7 @@ function drag(event: globalThis.DragEvent) {
     if (item.webkitGetAsEntry?.()?.isDirectory) { directory = true; return []; }
     const file = item.getAsFile(); return file ? [file] : [];
   }) : Array.from(transfer.files);
-  if (files.length) target.add(files);
+  if (files.length && target.add(files) && point && imageTarget) insertImageReferences(imageTarget, point, files);
   if (directory) target.reject?.("directory");
   else if (!files.length) show({ message: t("未能读取拖入的文件，请使用「添加附件」重新选择。"), error: true }, true);
 }
@@ -140,14 +143,14 @@ export function installAttachmentDropGuard() {
 
 /** One HTML File intake per window. No native pathname or filesystem grant is
  * introduced. Native windows keep dragDropEnabled:false so WebView owns Files. */
-export function useAttachmentDrop(scope: string, enabled: boolean, add: (files: File[]) => void, reject?: (reason: Rejection) => void,
-  options: { target?: RefObject<HTMLElement | null>; windowFallback?: boolean; label?: string; disabledMessage?: string } = {}) {
+export function useAttachmentDrop(scope: string, enabled: boolean, add: (files: File[]) => boolean, reject?: (reason: Rejection) => void,
+  options: { imageTarget?: ImageDropTarget; target?: RefObject<HTMLElement | null>; windowFallback?: boolean; label?: string; disabledMessage?: string } = {}) {
   const local = useRef<HTMLElement>(null), node = options.target ?? local;
   const [hover, setHover] = useState(false);
   const entry = useRef<Target>({ node, scope, enabled, add, reject, hover: setHover, windowFallback: !!options.windowFallback, label: options.label ?? "" }).current;
   useLayoutEffect(() => {
     if (entry.scope !== scope && gesture?.target === entry) { gesture.cancelled = "changed"; highlight(); show(); }
-    Object.assign(entry, { node, scope, enabled, add, reject, windowFallback: !!options.windowFallback, label: options.label ?? "", disabledMessage: options.disabledMessage });
+    Object.assign(entry, { node, scope, enabled, add, reject, imageTarget: options.imageTarget, windowFallback: !!options.windowFallback, label: options.label ?? "", disabledMessage: options.disabledMessage });
     // This runs after every commit. Even a no-op state update can make React
     // render the owner again, so only write when there is a highlight to clear.
     if (!enabled && hover) setHover(false);

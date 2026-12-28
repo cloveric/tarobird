@@ -1,6 +1,6 @@
 import { useLayoutEffect, useRef, useState, type RefObject } from "react";
 
-const measuredStyles = ["fontFamily", "fontSize", "fontStyle", "fontWeight", "fontStretch", "fontVariant", "lineHeight", "letterSpacing", "wordSpacing", "textTransform", "textIndent", "tabSize", "whiteSpace", "wordBreak", "overflowWrap", "paddingTop", "paddingRight", "paddingBottom", "paddingLeft"] as const;
+export const measuredStyles = ["fontFamily", "fontSize", "fontStyle", "fontWeight", "fontStretch", "fontVariant", "lineHeight", "letterSpacing", "wordSpacing", "textTransform", "textIndent", "tabSize", "whiteSpace", "wordBreak", "overflowWrap", "paddingTop", "paddingRight", "paddingBottom", "paddingLeft"] as const;
 
 type Observed = { node: HTMLTextAreaElement; layout: string; dispose: () => void };
 

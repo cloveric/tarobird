@@ -9,6 +9,7 @@ import { ArrowDown, ArrowUp, CircleStop, Copy, PanelRight, RotateCcw, TextQuote,
 import { MarkdownText } from "./MarkdownText.js";
 import { AttachmentImage } from "./AttachmentImage.js";
 import { AttachmentFile } from "./Content.js";
+import { withoutImageReference } from "./composer-image-drop.js";
 import { AttachmentDraft } from "./AttachmentDraft.js";
 import { ComposerAttachmentButton, useAttachmentPicker } from "./AttachmentPicker.js";
 import { useAttachmentDrop } from "./attachment-drop.js";
@@ -45,7 +46,7 @@ export function SideConversation({ side, tabRow, online, visible, appearance, ma
     if (!visible || !online) { if (voice.phase === "requesting") voice.cancel(); else if (voice.phase === "recording") voice.finish(); }
   }, [visible, online, side.ended, voice.phase, voice.cancel, voice.finish]);
   const picker = useAttachmentPicker({ scope: side.scope, hostActive: visible, active: visible, phone: false, disabled: attachmentDisabled, add: addFiles, fail: side.setError, settle: focusInput });
-  const drop = useAttachmentDrop(side.scope, visible && !attachmentDisabled, addFiles, reason => side.setError(reason === "directory" ? t("暂不支持拖入文件夹，请选择其中的文件。") : t("当前无法添加侧边附件，请等待连接或上传完成。")), { target: panel, label: t("侧边对话"), disabledMessage: t("当前无法添加侧边附件，请等待连接或上传完成。") });
+  const drop = useAttachmentDrop(`${side.scope}:${side.view?.id ?? ""}`, visible && !attachmentDisabled, addFiles, reason => side.setError(reason === "directory" ? t("暂不支持拖入文件夹，请选择其中的文件。") : t("当前无法添加侧边附件，请等待连接或上传完成。")), { target: panel, imageTarget: { field: input, files: side.files, text: side.draft, change: side.setDraft }, label: t("侧边对话"), disabledMessage: t("当前无法添加侧边附件，请等待连接或上传完成。") });
   useLayoutEffect(() => {
     if (!visible || !panel.current || !compose.current) return;
     const measure = () => panel.current?.style.setProperty("--side-composer-height", `${compose.current?.offsetHeight ?? 112}px`);
@@ -103,7 +104,11 @@ export function SideConversation({ side, tabRow, online, visible, appearance, ma
     {latest && <button className="side-jump" onClick={() => { follow.current = true; setLatest(false); if (log.current) log.current.scrollTop = log.current.scrollHeight; }}><ArrowDown size={13}/>{t("最新")}</button>}
     <form ref={compose} className="composer-wrap side-compose" onPaste={pasteFiles} onSubmit={event => { event.preventDefault(); send(); }}>
       {oversize && <p className="side-inline-error" role="alert">{t("问题最多 {0} 个字符", SIDE_QUESTION_LIMIT)}</p>}
-      <div className="composer side-composer" onPointerDown={event => focusComposerBackground(event, input)}>{voice.busy && <ComposerVoiceRecording voice={voice}/>}{!!side.files.length && <AttachmentDraft files={side.files} returnFocus={input} remove={index => { side.removeFile(index); focusInput(); }} busy={uploadBusy} maxFileBytes={Math.min(side.connection.state.maxFileBytes ?? Infinity, side.capability?.attachments?.maxFileBytes ?? Infinity)}/>}
+      <div className="composer side-composer" onPointerDown={event => focusComposerBackground(event, input)}>{voice.busy && <ComposerVoiceRecording voice={voice}/>}{!!side.files.length && <AttachmentDraft text={side.draft} files={side.files} returnFocus={input} remove={index => {
+        const next = withoutImageReference(side.draft, side.files, index);
+        if (next !== side.draft) side.setDraft(next);
+        side.removeFile(index); focusInput();
+      }} busy={uploadBusy} maxFileBytes={Math.min(side.connection.state.maxFileBytes ?? Infinity, side.capability?.attachments?.maxFileBytes ?? Infinity)}/>}
       <textarea ref={input} aria-label={t("侧边问题")} placeholder={side.files.length ? t("添加说明…") : side.view?.exchanges.length ? t("继续追问…") : t("问问这段对话…")} rows={1} value={side.draft} disabled={!online || side.ended} onChange={event => side.setDraft(event.target.value)} onKeyDown={event => {
       if (event.key !== "Enter" || event.repeat || event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229 || !matchMedia("(pointer:fine)").matches) return;
       if (event.altKey || /Mac/.test(navigator.platform) && event.metaKey) { event.preventDefault(); const field = event.currentTarget; field.setRangeText("\n", field.selectionStart, field.selectionEnd, "end"); side.setDraft(field.value); }

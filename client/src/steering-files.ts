@@ -69,14 +69,16 @@ export async function steerUploadedFiles(connection: HubConnection, conversation
 }
 
 export async function restoredSteerFiles(connection: HubConnection, messages: Message[]) {
-  const files: File[] = [];
+  const batches: { text: string; files: File[] }[] = [];
   for (const message of messages) {
+    const files: File[] = [];
     for (const block of message.blocks) {
       if (block.type !== "image" && block.type !== "file") continue;
       const blob = await connection.blob(block.attachmentId);
       files.push(new File([blob], block.type === "image" ? block.title || "image" : block.name,
         { type: block.type === "image" ? blob.type : block.mime }));
     }
+    batches.push({ text: steeringContent(message).text, files });
   }
-  return files;
+  return batches;
 }

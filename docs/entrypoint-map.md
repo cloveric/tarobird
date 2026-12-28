@@ -2207,6 +2207,10 @@ and the existing network/run/delete suites listed in that audit.
   changes cancel an in-flight gesture; drag leave, Escape and a hover heartbeat
   retire stale decoration. Files enter the existing draft/picker/upload flow and
   require Send. Non-file drags and the QR importer's drop handler retain ownership.
+  In a desktop draft with text, `composer-image-drop.ts` previews the caret
+  at the pointer. Only accepted images dropped on the text get editable
+  references (image ordinal and filename); removal only rewrites matching
+  references. Empty drafts and drops outside the text remain attachment-only.
   Keep native `dragDropEnabled: false`: this path receives browser File objects,
   without a native pathname reader or new filesystem grants. CLI-not-applicable:
   this is GUI input convenience; shared attachment APIs and CLI behavior do not change.

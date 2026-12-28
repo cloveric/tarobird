@@ -1,3 +1,4 @@
+import { imageCount, offsetImageReferences } from "./composer-image-drop.js";
 import { useEffect, useMemo, useSyncExternalStore } from "react";
 import { SIDE_QUESTION_LIMIT, sideReplySchema, type SideCapabilityView, type SideErrorCode, type SideView } from "../../src/client-protocol/side.js";
 import { MAX_FILE_BYTES, type Conversation } from "../../src/client-protocol/index.js";
@@ -150,6 +151,7 @@ class SideSession {
     const fileError = this.checkFiles(files);
     if (fileError) { this.setError(fileError); return; }
     this.patch({ focusRequest: this.snapshot.focusRequest + 1 });
+    if (this.snapshot.shown || restart) seed = offsetImageReferences(seed, files, imageCount(this.snapshot.files));
     if (this.snapshot.shown && !restart) { if (seed) this.setDraft(seed); this.addFiles(files); return; }
     const retained = restart ? [...this.snapshot.files, ...files] : files;
     if (restart) await this.close();
