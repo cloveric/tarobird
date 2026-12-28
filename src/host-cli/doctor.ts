@@ -15,6 +15,7 @@ import {
 } from "../runtime/host-engine-settings.js";
 import { isLiveHostEnvironment, markLiveHostEnvironment, refreshWindowsRegistryPath } from "../runtime/windows-registry-path.js";
 import { readHubConfig } from "../hub/config.js";
+import { configuredManualTailscaleListener } from "../hub/desktop.js";
 import { inspectHubService } from "../hub/service.js";
 import { resolveEngineExecutable } from "../runtime/engine-process.js";
 import { deepseekExecutableOverride, resolveDeepSeekExecutable } from "../runtime/deepseek-executable.js";
@@ -283,6 +284,7 @@ export async function inspectHost(directory: string, env: NodeJS.ProcessEnv = pr
     } finally { await db.close(); }
   }
   const config = initialized ? await readHubConfig(directory) : undefined;
+  const manualListener = initialized ? await configuredManualTailscaleListener(directory).catch(() => undefined) : undefined;
   let liveEngines: { id: string; available: boolean }[] | undefined, liveCheck: string | undefined;
   if (inspectLiveEngines && service.running && await exists(path.join(directory, "cli", "identity.json"))) {
     try { const client = await LocalHostClient.connect(directory); try { liveEngines = (await new HostManagement(client).catalog()).engines.map(({ id, available }) => ({ id, available })); } finally { client.close(); } }
@@ -292,6 +294,6 @@ export async function inspectHost(directory: string, env: NodeJS.ProcessEnv = pr
   try { desktopDirectory = await resolveDesktopHostDirectory({ env }); }
   catch (error) { desktopDirectoryIssue = error instanceof HostDirectoryError ? error.issue : "probe_failed"; }
   return { directory, desktopDirectory, desktopDirectoryIssue, initialized, profile: initialized ? await readHostProfile(directory) : undefined,
-    service, manager, database, serviceEnvironmentDifferences, serviceEnvironmentCheck, environmentCheck, engines, liveEngines, liveCheck, listeners: config ? [{ host: config.host, port: config.port, tls: !!config.tls }, ...config.tlsListeners.map(listener => ({ host: listener.host, port: listener.port, tls: true }))] : [],
+    service, manager, database, serviceEnvironmentDifferences, serviceEnvironmentCheck, environmentCheck, engines, liveEngines, liveCheck, listeners: config ? [{ host: config.host, port: config.port, tls: !!config.tls }, ...config.tlsListeners.map(listener => ({ host: listener.host, port: listener.port, tls: true })), ...(manualListener ? [{ host: manualListener.host, port: manualListener.port, tls: true }] : [])] : [],
     notes: [...(initialized && "configured" in manager && !manager.configured ? ["尚未安装系统后台守护。桌面 App 打开时会尝试恢复本机主机；无人值守运行请先停止主机，再执行 tarobot service install。系统睡眠或登录前仍不能提供服务。"] : []), "CLI 存在不代表已经登录；请在运行主机、同一系统用户下完成所用引擎的登录。", "监听和中转在线状态不代表手机已经完成端到端连接。", "主机待执行消息保留在原主机；更新不会把 Bot 或手机转移到另一台主机。"] };
 }

@@ -4897,15 +4897,24 @@ For userspace Tailscale proxies without an OS network interface (such as Surge
 with `allow-peer-access`), `DesktopHostInvite.tsx` / `useDesktopHostAccess.ts`
 and `src/host-cli/cli.ts` (`pair --tailscale --address`) accept a validated
 Tailscale IPv4 or `*.ts.net` hostname via `parseManualTailscaleAddress` and pass
-`tailscaleAddress` to `desktopHost("tailscale", ...)`. `src/hub/desktop.ts`
-binds only `127.0.0.1` with `private` exposure, reuses the saved port and
-private CA with an independent `tailscale-manual` leaf certificate, persists the
-address in `desktop-tailscale-address.json` without changing `config.json`, and
-keeps official Tailscale interfaces taking precedence. `src/hub/server.ts` tags
-loopback requests on that listener as `tailscale-proxy:shared` (no loopback
-rate-limit exemption or `/instance` access). `DeviceInviteCode.tsx`,
+`tailscaleAddress` to `desktopHost("tailscale", ...)`. `src/hub/desktop.ts` and
+`src/hub/cli.ts` construct the purpose-tagged (`manualTailscale: true`)
+`127.0.0.1` (`private` exposure) listener at startup and refresh from
+`desktop-tailscale-address.json`, `desktop-network-port.json`, and the
+`tailscale-manual` leaf chain without writing the manual listener into
+`config.json` (so older Host binaries never bind it). Manual and official
+Tailscale are mutually exclusive: enabling a manual address disables official
+Tailscale discovery and removes `server.pem` Tailscale listeners (preserving
+LAN), so a returning official interface does not auto-switch until paired again
+without a manual address, while an active official interface rejects mismatched
+manual addresses. `src/hub/server.ts` tags loopback requests on that listener by
+its purpose flag as `tailscale-proxy:shared` (no loopback rate-limit exemption
+or `/instance` access), and `src/hub/host-routes.ts` adopts a changed manual
+address immediately for paired owner devices while requiring recorded `replaces`
+provenance before replacing a signed shared route. `DeviceInviteCode.tsx`,
 `DesktopHostInvite.tsx`, and CLI output surface the proxy-readiness caveat when
-`manualTailscale: true`. Regressions: `desktop-tailscale-manual`,
+`manualTailscale: true`. Regressions: `tailscale-manual-address`,
+`desktop-tailscale-manual`, `tailscale-manual-routes`,
 `desktop-tailscale-manual-process`, `host-cli-tailscale-manual`, Rust
 `desktop_host` error mapping, and Chromium `tailscale-pairing` / `device-invite`.
 See [scope and limits](client/tailscale-manual-address-2026-12-28.md).

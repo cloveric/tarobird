@@ -1,15 +1,19 @@
 import "reflect-metadata";
 import { createHash, randomUUID, X509Certificate } from "node:crypto";
-import { chmod, mkdir, mkdtemp, readFile, realpath, rm, stat, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, readdir, readFile, realpath, rm, stat, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import os from "node:os";
 import path from "node:path";
 import { Readable } from "node:stream";
 import { pathToFileURL } from "node:url";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { inspectHost } from "../src/host-cli/doctor.js";
+import * as lifecycleModule from "../src/host-cli/lifecycle.js";
 import { initializeHost } from "../src/host-cli/setup.js";
 import * as foregroundModule from "../src/host-cli/foreground.js";
 import { managedServiceStatus } from "../src/host-cli/service-manager.js";
+import { resolveEdgePort } from "../src/hub/cli.js";
+import * as desktopModule from "../src/hub/desktop.js";
 import { desktopHost, refreshDesktopHostNetworks, runDesktopHostCli } from "../src/hub/desktop.js";
 import { freeDesktopPort, verifyNetworkRoute } from "../src/hub/desktop-network.js";
 import * as tlsModule from "../src/hub/desktop-tls.js";
@@ -158,18 +162,34 @@ describe("manual-only Tailscale listener, port range avoidance, and route verifi
     expect(callOptions).toEqual({ explicitRange: true });
 
     const cfg = await readConfig();
-    expect(cfg.tlsListeners).toEqual([{
+    expect(cfg.tlsListeners ?? []).toEqual([]);
+
+    const runtimeManual = await (desktopModule as Record<string, any>).configuredManualTailscaleListener?.(directory);
+    expect(runtimeManual).toEqual({
       host: "127.0.0.1",
       exposure: "private",
       port: allocatedPort,
+      managed: true,
+      manualTailscale: true,
       tls: {
         cert: path.join(directory, "desktop-tls", "tailscale-manual.pem"),
         key: path.join(directory, "desktop-tls", "tailscale-manual-key.pem"),
       },
-    }]);
+    });
+
+    // resolveEdgePort avoids the saved manual listener port even though config.tlsListeners is empty.
+    await writeFile(path.join(directory, "edge-proxy-port.json"), JSON.stringify(allocatedPort), { mode: 0o600 });
+    const resolvedEdge = await resolveEdgePort(directory, { instancePort: 20011, tlsListeners: [] }, 20010);
+    expect(resolvedEdge).toBeGreaterThan(0);
+    expect(resolvedEdge).not.toBe(allocatedPort);
+
+    // doctor inspectHost includes the manual listener alongside main/config listeners.
+    const inspected = await inspectHost(directory);
+    expect(inspected.listeners).toContainEqual({ host: "127.0.0.1", port: allocatedPort, tls: true });
 
     expect(await fileExists(path.join(directory, "desktop-tls", "server.pem"))).toBe(false);
     expect(await fileExists(path.join(directory, "desktop-network-enabled.json"))).toBe(false);
+    expect((await readFile(path.join(directory, "desktop-tailscale-enabled.json"), "utf8")).trim()).toBe("false");
 
     const savedAddrFile = path.join(directory, "desktop-tailscale-address.json");
     expect(JSON.parse(await readFile(savedAddrFile, "utf8"))).toBe(manualDomain);
@@ -232,16 +252,14 @@ describe("coexistence with LAN, address reuse/replacement, and port reallocation
           key: path.join(directory, "desktop-tls", "server-key.pem"),
         },
       },
-      {
-        host: "127.0.0.1",
-        exposure: "private",
-        port: 24567,
-        tls: {
-          cert: path.join(directory, "desktop-tls", "tailscale-manual.pem"),
-          key: path.join(directory, "desktop-tls", "tailscale-manual-key.pem"),
-        },
-      },
     ]);
+    expect(await (desktopModule as Record<string, any>).configuredManualTailscaleListener?.(directory)).toMatchObject({
+      host: "127.0.0.1",
+      exposure: "private",
+      port: 24567,
+      managed: true,
+      manualTailscale: true,
+    });
     const serverCert1 = new X509Certificate(await readFile(path.join(directory, "desktop-tls", "server.pem")));
     expect(serverCert1.checkIP(lan)).toBe(lan);
     expect(serverCert1.checkHost(manualDomain)).toBeUndefined();
@@ -269,8 +287,14 @@ describe("coexistence with LAN, address reuse/replacement, and port reallocation
       const cfg2 = await readConfig(dir2);
       expect(cfg2.tlsListeners.map((l: { host: string; port: number; exposure: string }) => [l.host, l.port, l.exposure])).toEqual([
         [lan, 24567, "public"],
-        ["127.0.0.1", 24567, "private"],
       ]);
+      expect(await (desktopModule as Record<string, any>).configuredManualTailscaleListener?.(dir2)).toMatchObject({
+        host: "127.0.0.1",
+        exposure: "private",
+        port: 24567,
+        managed: true,
+        manualTailscale: true,
+      });
       const serverCert2 = new X509Certificate(await readFile(path.join(dir2, "desktop-tls", "server.pem")));
       expect(serverCert2.checkIP(lan)).toBe(lan);
       expect(serverCert2.checkIP(manualIp)).toBeUndefined();
@@ -289,12 +313,20 @@ describe("coexistence with LAN, address reuse/replacement, and port reallocation
     expect(reused).toEqual(first);
     expect(vi.mocked(hubServiceCommand).mock.calls.map(c => c[0])).toEqual(["start"]);
 
+    // Manual-only port reallocation must still restart even though config.tlsListeners stays [] and address/cert did not change (rule 7).
+    vi.mocked(hubServiceCommand).mockClear();
+    vi.mocked(freeDesktopPort).mockResolvedValueOnce(25111);
+    const reallocatedManualOnly = await desktopHost("tailscale", directory, entrypoint, { reallocatePort: true });
+    if (!("routes" in reallocatedManualOnly)) throw new Error("missing routes");
+    expect(reallocatedManualOnly.routes[0]!.url).toBe(`https://${manualIp}:25111`);
+    expect(vi.mocked(hubServiceCommand).mock.calls.map(c => c[0])).toEqual(["restart"]);
+
     vi.mocked(hubServiceCommand).mockClear();
     const switched = await desktopHost("tailscale", directory, entrypoint, { tailscaleAddress: manualDomainB });
     if (!("routes" in switched)) throw new Error("missing routes");
     expect(switched).toMatchObject({
       manualTailscale: true,
-      routes: [{ name: "Tailscale", url: `https://${manualDomainB}:24567`, certificateAuthority: first.routes[0]!.certificateAuthority }],
+      routes: [{ name: "Tailscale", url: `https://${manualDomainB}:25111`, certificateAuthority: first.routes[0]!.certificateAuthority }],
     });
     expect(vi.mocked(hubServiceCommand).mock.calls.map(c => c[0])).toEqual(["restart"]);
     expect(JSON.parse(await readFile(path.join(directory, "desktop-tailscale-address.json"), "utf8"))).toBe(manualDomainB);
@@ -312,8 +344,12 @@ describe("coexistence with LAN, address reuse/replacement, and port reallocation
     expect(reallocatedBoth.routes[0]!.url).toBe(`https://${manualIp}:25678`);
     expect((await readConfig()).tlsListeners.map((l: { host: string; port: number }) => [l.host, l.port])).toEqual([
       [lan, 25678],
-      ["127.0.0.1", 25678],
     ]);
+    expect(await (desktopModule as Record<string, any>).configuredManualTailscaleListener?.(directory)).toMatchObject({
+      host: "127.0.0.1",
+      port: 25678,
+      manualTailscale: true,
+    });
 
     // Now LAN goes offline: existing server.pem listener must stay (not re-signed with []) and follow the new port.
     const serverPemBefore = await readFile(path.join(directory, "desktop-tls", "server.pem"));
@@ -324,8 +360,12 @@ describe("coexistence with LAN, address reuse/replacement, and port reallocation
     expect(reallocatedOfflineLan.routes[0]!.url).toBe(`https://${manualIp}:26789`);
     expect((await readConfig()).tlsListeners.map((l: { host: string; port: number }) => [l.host, l.port])).toEqual([
       [lan, 26789],
-      ["127.0.0.1", 26789],
     ]);
+    expect(await (desktopModule as Record<string, any>).configuredManualTailscaleListener?.(directory)).toMatchObject({
+      host: "127.0.0.1",
+      port: 26789,
+      manualTailscale: true,
+    });
     expect((await readFile(path.join(directory, "desktop-tls", "server.pem"))).equals(serverPemBefore)).toBe(true);
   });
 });
@@ -407,30 +447,47 @@ describe("stop/start persistence, background refresh, and corrupt address file r
     expect(hostRunning).toBe(false);
     await desktopHost("start", directory, entrypoint);
     expect(hostRunning).toBe(true);
-    expect((await readConfig()).tlsListeners).toEqual([{
+    expect((await readConfig()).tlsListeners ?? []).toEqual([]);
+    expect(await fileExists(path.join(directory, "desktop-network-enabled.json"))).toBe(false);
+
+    // Background refresh passes the purpose-tagged manual listener to apply even though config.json has none.
+    const expectedRuntimeManual = [{
       host: "127.0.0.1",
       exposure: "private",
       port: 24567,
+      managed: true,
+      manualTailscale: true,
       tls: {
         cert: path.join(directory, "desktop-tls", "tailscale-manual.pem"),
         key: path.join(directory, "desktop-tls", "tailscale-manual-key.pem"),
       },
-    }]);
-    expect(await fileExists(path.join(directory, "desktop-network-enabled.json"))).toBe(false);
-
-    // Background refresh passes the manual listener to apply so HubServer will not close it.
+    }];
     const applied: unknown[] = [];
     await refreshDesktopHostNetworks(directory, async (listeners) => {
       applied.push(listeners);
     });
-    expect(applied).toHaveLength(1);
-    expect(applied[0]).toEqual((await readConfig()).tlsListeners);
+    expect(applied).toEqual([expectedRuntimeManual]);
+    expect((await readConfig()).tlsListeners ?? []).toEqual([]);
 
-    // Corrupt the manual address file: start and refresh must not throw, and clean up the stale manual listener.
+    // Bare leaf in tailscale-manual.pem: re-preparing repairs the full chain and restarts.
+    const manualPemPath = path.join(directory, "desktop-tls", "tailscale-manual.pem");
+    const leafOnly = (await readFile(manualPemPath, "utf8")).match(/-----BEGIN CERTIFICATE-----[\s\S]+?-----END CERTIFICATE-----/)![0]! + "\n";
+    await writeFile(manualPemPath, leafOnly, { mode: 0o600 });
+    vi.mocked(hubServiceCommand).mockClear();
+    await desktopHost("tailscale", directory, entrypoint);
+    expect(vi.mocked(hubServiceCommand).mock.calls.map(c => c[0])).toEqual(["restart"]);
+    expect((await readFile(manualPemPath, "utf8")).match(/-----BEGIN CERTIFICATE-----/g)).toHaveLength(2);
+
+    // Corrupt the manual address file: start and refresh must not throw, and refresh withdraws the stale manual listener.
     await writeFile(path.join(directory, "desktop-tailscale-address.json"), "{not-valid-json", { mode: 0o600 });
+    const afterCorruptApplied: unknown[] = [];
+    await refreshDesktopHostNetworks(directory, async (listeners) => {
+      afterCorruptApplied.push(listeners);
+    });
+    expect(afterCorruptApplied).toEqual([[]]);
     await desktopHost("stop", directory, entrypoint);
     await expect(desktopHost("start", directory, entrypoint)).resolves.toMatchObject({ running: true });
-    expect((await readConfig()).tlsListeners).toEqual([]);
+    expect((await readConfig()).tlsListeners ?? []).toEqual([]);
   });
 });
 
@@ -569,6 +626,14 @@ describe("real HubServer + refreshTlsListeners end-to-end manual Tailscale verif
         liveHub = undefined;
       }
       const cfg = await readConfig(realDir);
+      const manualRuntime = await (desktopModule as Record<string, any>).configuredManualTailscaleListener?.(realDir);
+      const runtimeSpecs = [
+        ...(cfg.tlsListeners ?? []).map((listener: { host: string; exposure: "private" | "public"; port: number; tls: { cert: string; key: string } }) => ({
+          ...listener,
+          managed: tlsModule.isDesktopManagedTlsCert(realDir, listener.tls.cert),
+        })),
+        ...(manualRuntime ? [manualRuntime] : []),
+      ];
       liveHub = await HubServer.start({
         stateDir: realDir,
         host: cfg.host,
@@ -576,9 +641,8 @@ describe("real HubServer + refreshTlsListeners end-to-end manual Tailscale verif
         instancePort: 0,
         edgePort: 0,
         tlsListeners: await Promise.all(
-          (cfg.tlsListeners ?? []).map(async (listener: { host: string; exposure: "private" | "public"; port: number; tls: { cert: string; key: string } }) => ({
+          runtimeSpecs.map(async (listener) => ({
             ...listener,
-            managed: tlsModule.isDesktopManagedTlsCert(realDir, listener.tls.cert),
             tls: await loadHubTls(listener.tls),
           })),
         ),
@@ -634,4 +698,221 @@ describe("real HubServer + refreshTlsListeners end-to-end manual Tailscale verif
       await rm(realDir, { recursive: true, force: true });
     }
   }, 30_000);
+});
+
+async function snapshotDirectoryFiles(root: string): Promise<Map<string, Buffer>> {
+  const entries = new Map<string, Buffer>();
+  const walk = async (current: string) => {
+    const items = (await readdir(current, { withFileTypes: true })).sort((a, b) => a.name.localeCompare(b.name));
+    for (const item of items) {
+      const full = path.join(current, item.name);
+      const rel = path.relative(root, full);
+      if (rel === "desktop-start.lock" || rel.startsWith("desktop-start.lock/")) continue;
+      if (item.isDirectory()) await walk(full);
+      else if (item.isFile()) entries.set(rel, await readFile(full));
+    }
+  };
+  await walk(root);
+  return entries;
+}
+
+function expectSnapshotsEqual(
+  actual: Map<string, Buffer>,
+  expected: Map<string, Buffer>,
+  options?: { allowNewAuthority?: boolean },
+): void {
+  const actualKeys = [...actual.keys()].filter(k => !(options?.allowNewAuthority && !expected.has(k) && k === path.join("desktop-tls", "authority.json")));
+  expect(actualKeys).toEqual([...expected.keys()]);
+  for (const [key, expectedBuf] of expected) {
+    expect(actual.get(key)?.equals(expectedBuf), `mismatch in ${key}`).toBe(true);
+  }
+}
+
+describe("address file EACCES handling, write failure rollback, official/manual exclusivity, and busy rollback (rules 5, 6, 8)", () => {
+  it("preserves live listeners and config on EACCES during refresh, warns without path/address on local start, and rolls back on write failure", async () => {
+    if (process.platform === "win32" || process.getuid?.() === 0) return;
+
+    vi.spyOn(tlsModule, "desktopLanAddresses").mockReturnValue([lan]);
+    await desktopHost("network", directory, entrypoint);
+    await desktopHost("tailscale", directory, entrypoint, { tailscaleAddress: manualDomain });
+
+    const addrFile = path.join(directory, "desktop-tailscale-address.json");
+    const configBefore = await readFile(path.join(directory, "config.json"));
+
+    await chmod(addrFile, 0o000);
+    try {
+      // 1. Background refresh on EACCES: throws, never calls apply, leaves config.json untouched.
+      const apply = vi.fn(async () => undefined);
+      await expect(refreshDesktopHostNetworks(directory, apply)).rejects.toThrow();
+      expect(apply).not.toHaveBeenCalled();
+      expect((await readFile(path.join(directory, "config.json"))).equals(configBefore)).toBe(true);
+
+      // 2. Snapshot/command read on EACCES: aborts before writing anything or restarting.
+      vi.mocked(hubServiceCommand).mockClear();
+      await expect(desktopHost("tailscale", directory, entrypoint, { tailscaleAddress: manualDomainB }))
+        .rejects.toThrow();
+      expect(hubServiceCommand).not.toHaveBeenCalled();
+      expect((await readFile(path.join(directory, "config.json"))).equals(configBefore)).toBe(true);
+
+      // 3. Local start on EACCES: starts host without manual listener and logs a warning without path or address.
+      hostRunning = false;
+      const errSpy = vi.spyOn(console, "error").mockImplementation(() => undefined);
+      const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+      const started = await desktopHost("start", directory, entrypoint);
+      expect(started).toMatchObject({ running: true });
+      const warningLines = [...errSpy.mock.calls.flat(), ...warnSpy.mock.calls.flat()].map(String);
+      expect(warningLines.length).toBeGreaterThan(0);
+      for (const line of warningLines) {
+        expect(line).not.toContain(directory);
+        expect(line).not.toContain("desktop-tailscale-address.json");
+        expect(line).not.toContain(manualDomain);
+      }
+    } finally {
+      await chmod(addrFile, 0o600);
+    }
+
+    // 4. Verify address file IS written BEFORE hubServiceCommand("restart") runs, AND restored if restart fails.
+    const snapBeforeWriteFail = await snapshotDirectoryFiles(directory);
+    let addressDuringRestart: string | undefined;
+    vi.mocked(hubServiceCommand).mockImplementationOnce(async (action) => {
+      if (action === "restart") {
+        addressDuringRestart = JSON.parse(await readFile(addrFile, "utf8"));
+        throw new Error("restart_after_atomic_write_failed");
+      }
+    });
+    await expect(
+      desktopHost("tailscale", directory, entrypoint, { tailscaleAddress: manualDomainB, reallocatePort: true }),
+    ).rejects.toThrow("restart_after_atomic_write_failed");
+    expect(addressDuringRestart).toBe(manualDomainB);
+    expectSnapshotsEqual(await snapshotDirectoryFiles(directory), snapBeforeWriteFail);
+
+    // 5. Real filesystem write failure mid-commit (after port/certs/address are written, config.json write fails with EACCES): restores ALL snapshots byte-for-byte!
+    const configPath = path.join(directory, "config.json");
+    vi.mocked(freeDesktopPort).mockResolvedValueOnce(28889);
+    await expect(
+      desktopHost(
+        "tailscale",
+        directory,
+        entrypoint,
+        { tailscaleAddress: manualDomainB, reallocatePort: true },
+        {
+          beforeRestart: async () => {
+            await chmod(configPath, 0o400);
+            return undefined;
+          },
+        },
+      ),
+    ).rejects.toThrow();
+    await chmod(configPath, 0o600);
+    expectSnapshotsEqual(await snapshotDirectoryFiles(directory), snapBeforeWriteFail);
+  });
+
+  it("enforces official/manual mutual exclusion across official -> manual domain -> official recovery -> offline -> explicit switch back while preserving LAN", async () => {
+    const actualNetwork = await vi.importActual<typeof import("../src/hub/desktop-network.js")>("../src/hub/desktop-network.js");
+    vi.spyOn(tailscaleServe, "inspectTailscaleServePorts").mockResolvedValue({ available: false, reason: "missing" });
+
+    // Allocate a real free port up front so both config.json's LAN listener and manual Tailscale share it on a real HubServer.
+    const livePort = await actualNetwork.freeDesktopPort(["127.0.0.1"], new Set([20010, 20011, 20012]), { explicitRange: true });
+    vi.mocked(freeDesktopPort).mockResolvedValue(livePort);
+
+    // Start with both LAN and official Tailscale active.
+    vi.spyOn(tlsModule, "desktopLanAddresses").mockReturnValue([lan]);
+    vi.spyOn(tlsModule, "desktopTailscaleAddresses").mockReturnValue([manualIp, officialIpv6]);
+    await desktopHost("network", directory, entrypoint);
+    const officialRes = await desktopHost("tailscale", directory, entrypoint);
+    if (!("routes" in officialRes)) throw new Error("expected official routes");
+    expect((await readFile(path.join(directory, "desktop-tailscale-enabled.json"), "utf8")).trim()).toBe("true");
+    expect((await readConfig()).tlsListeners.map((l: { host: string }) => l.host)).toEqual([lan, manualIp, officialIpv6]);
+
+    // Official Tailscale drops offline AND LAN temporarily drops offline; user switches to manual domain.
+    vi.spyOn(tlsModule, "desktopTailscaleAddresses").mockReturnValue([]);
+    vi.spyOn(tlsModule, "desktopLanAddresses").mockReturnValue([]);
+    const manualRes = await desktopHost("tailscale", directory, entrypoint, { tailscaleAddress: manualDomain });
+    if (!("routes" in manualRes)) throw new Error("expected manual routes");
+    expect(manualRes).toMatchObject({ manualTailscale: true });
+
+    // Official flag is turned off ("false"), official listeners are removed from config.json, while offline LAN listener & flag remain preserved!
+    expect((await readFile(path.join(directory, "desktop-tailscale-enabled.json"), "utf8")).trim()).toBe("false");
+    expect((await readFile(path.join(directory, "desktop-network-enabled.json"), "utf8")).trim()).toBe("true");
+    expect((await readConfig()).tlsListeners.map((l: { host: string }) => l.host)).toEqual([lan]);
+
+    // Spin up a real HubServer to verify live managedListeners and hostRoutes.view() across official recovery and drop.
+    const hub = await HubServer.start({ stateDir: directory, port: 0, instancePort: 0, edgePort: 0 });
+    try {
+      const applyToHub = async (specs: Array<{ host: string; exposure: "private" | "public"; port: number; managed?: boolean; manualTailscale?: boolean; tls: { cert: string; key: string } }>) => {
+        await hub.refreshTlsListeners(await Promise.all(specs.map(async s => ({ ...s, managed: true, tls: await loadHubTls(s.tls) }))));
+        await hub.refreshHostRoutes();
+      };
+
+      // Official interface comes back online! Background refresh MUST NOT re-enable official Tailscale or overwrite manual domain.
+      vi.spyOn(tlsModule, "desktopTailscaleAddresses").mockReturnValue([manualIp, officialIpv6]);
+      await refreshDesktopHostNetworks(directory, applyToHub);
+      expect((await readConfig()).tlsListeners.map((l: { host: string }) => l.host)).toEqual([lan]);
+      expect(hub.managedListeners().filter(l => l.listening).map(l => l.advertisedHost ?? l.host)).toEqual([manualDomain]);
+      const viewDuringOfficialReturn = await hub.hostRoutes.view();
+      expect(viewDuringOfficialReturn.routes).toEqual([
+        {
+          source: "managed",
+          route: {
+            name: "Tailscale",
+            url: `https://${manualDomain}:${livePort}`,
+            certificateAuthority: manualRes.routes[0]!.certificateAuthority,
+          },
+        },
+      ]);
+
+      // Official interface drops offline again: still only the manual listener and manual route!
+      vi.spyOn(tlsModule, "desktopTailscaleAddresses").mockReturnValue([]);
+      await refreshDesktopHostNetworks(directory, applyToHub);
+      expect(hub.managedListeners().filter(l => l.listening).map(l => l.advertisedHost ?? l.host)).toEqual([manualDomain]);
+      expect((await hub.hostRoutes.view()).routes).toEqual(viewDuringOfficialReturn.routes);
+
+      // Official interface returns and LAN returns; user explicitly calls tailscale WITHOUT an address -> switches back to official!
+      vi.spyOn(tlsModule, "desktopLanAddresses").mockReturnValue([lan]);
+      vi.spyOn(tlsModule, "desktopTailscaleAddresses").mockReturnValue([manualIp, officialIpv6]);
+      const switchedBack = await desktopHost("tailscale", directory, entrypoint);
+      if (!("routes" in switchedBack)) throw new Error("expected official routes");
+      expect(switchedBack).not.toHaveProperty("manualTailscale");
+      expect(await fileExists(path.join(directory, "desktop-tailscale-address.json"))).toBe(false);
+      expect((await readFile(path.join(directory, "desktop-tailscale-enabled.json"), "utf8")).trim()).toBe("true");
+      expect((await readConfig()).tlsListeners.map((l: { host: string }) => l.host)).toEqual([lan, manualIp, officialIpv6]);
+    } finally {
+      await hub.close();
+    }
+  });
+
+  it("restores all snapshots byte-for-byte on busy return (except first-time newly created authority.json)", async () => {
+    const busyErr = Object.assign(new Error("host_drain_busy"), {
+      code: "host_drain_busy",
+      blockers: [{ botId: "bot-1", type: "approval" }],
+    });
+    vi.spyOn(lifecycleModule, "waitForHostIdle").mockRejectedValue(busyErr);
+
+    // 1. First-time busy (no prior authority.json, no manual address, no port file): all files unchanged except authority.json.
+    const snapInitial = await snapshotDirectoryFiles(directory);
+    const firstBusy = await desktopHost("tailscale", directory, entrypoint, {
+      tailscaleAddress: manualIp,
+      ifBusy: "report",
+    });
+    expect(firstBusy).toMatchObject({ available: true, running: true, busy: { bots: 1, needsAnswer: true } });
+    expectSnapshotsEqual(await snapshotDirectoryFiles(directory), snapInitial, { allowNewAuthority: true });
+
+    // 2. Subsequent busy with existing LAN + manual address A when attempting to switch to manual B + reallocatePort: 100% byte-identical!
+    vi.spyOn(lifecycleModule, "waitForHostIdle").mockRestore();
+    vi.spyOn(tlsModule, "desktopLanAddresses").mockReturnValue([lan]);
+    await desktopHost("network", directory, entrypoint);
+    await desktopHost("tailscale", directory, entrypoint, { tailscaleAddress: manualIp });
+
+    const snapEstablished = await snapshotDirectoryFiles(directory);
+    vi.spyOn(lifecycleModule, "waitForHostIdle").mockRejectedValue(busyErr);
+    vi.mocked(freeDesktopPort).mockResolvedValueOnce(29123);
+
+    const secondBusy = await desktopHost("tailscale", directory, entrypoint, {
+      tailscaleAddress: manualDomainB,
+      reallocatePort: true,
+      ifBusy: "report",
+    });
+    expect(secondBusy).toMatchObject({ available: true, running: true, busy: { bots: 1, needsAnswer: true } });
+    expectSnapshotsEqual(await snapshotDirectoryFiles(directory), snapEstablished);
+  });
 });

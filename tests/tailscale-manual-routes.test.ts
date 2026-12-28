@@ -155,46 +155,48 @@ async function makeTempDir(prefix = "tb-ts-manual-routes-"): Promise<string> {
   return dir;
 }
 
-describe("manualTailscaleAddressFromChain extraction boundaries (rule 1)", () => {
-  it("extracts only a single normalized manual Tailscale IPv4 or ts.net SAN on a managed loopback listener", async () => {
+describe("manualTailscaleAddressFromChain extraction boundaries (rules 1 & 2)", () => {
+  it("extracts only a single normalized manual Tailscale IPv4 or *.ts.net SAN on a purpose-tagged managed loopback listener", async () => {
     const extract = (hostRoutesModule as Record<string, any>).manualTailscaleAddressFromChain as
-      | ((chain: unknown, options: { managed?: boolean; host: string }) => string | undefined)
+      | ((chain: unknown, options: { managed?: boolean; manualTailscale?: boolean; host: string }) => string | undefined)
       | undefined;
     expect(typeof extract).toBe("function");
 
     const dir = await makeTempDir();
     const ipLeaf = await desktopTls(dir, [manualIp], "tailscale-manual");
     const ipChain = await readFile(ipLeaf.cert, "utf8");
-    expect(extract!(ipChain, { managed: true, host: "127.0.0.1" })).toBe(manualIp);
-    expect(extract!(Buffer.from(ipChain), { managed: true, host: "::1" })).toBe(manualIp);
+    expect(extract!(ipChain, { managed: true, manualTailscale: true, host: "127.0.0.1" })).toBe(manualIp);
+    expect(extract!(Buffer.from(ipChain), { managed: true, manualTailscale: true, host: "::1" })).toBe(manualIp);
 
     const dnsLeaf = await desktopTls(dir, [manualDomain], "tailscale-manual");
     const dnsChain = await readFile(dnsLeaf.cert, "utf8");
-    expect(extract!(dnsChain, { managed: true, host: "127.0.0.1" })).toBe(manualDomain);
+    expect(extract!(dnsChain, { managed: true, manualTailscale: true, host: "127.0.0.1" })).toBe(manualDomain);
 
-    // Non-managed or non-loopback listeners never qualify.
-    expect(extract!(ipChain, { managed: false, host: "127.0.0.1" })).toBeUndefined();
-    expect(extract!(ipChain, { host: "127.0.0.1" })).toBeUndefined();
-    expect(extract!(ipChain, { managed: true, host: "192.168.1.10" })).toBeUndefined();
-    expect(extract!(ipChain, { managed: true, host: "0.0.0.0" })).toBeUndefined();
-    expect(extract!(ipChain, { managed: true, host: manualIp })).toBeUndefined();
+    // Non-manualTailscale, non-managed, or non-loopback listeners never qualify.
+    expect(extract!(ipChain, { managed: true, host: "127.0.0.1" })).toBeUndefined();
+    expect(extract!(ipChain, { managed: true, manualTailscale: false, host: "127.0.0.1" })).toBeUndefined();
+    expect(extract!(ipChain, { managed: false, manualTailscale: true, host: "127.0.0.1" })).toBeUndefined();
+    expect(extract!(ipChain, { manualTailscale: true, host: "127.0.0.1" })).toBeUndefined();
+    expect(extract!(ipChain, { managed: true, manualTailscale: true, host: "192.168.1.10" })).toBeUndefined();
+    expect(extract!(ipChain, { managed: true, manualTailscale: true, host: "0.0.0.0" })).toBeUndefined();
+    expect(extract!(ipChain, { managed: true, manualTailscale: true, host: manualIp })).toBeUndefined();
 
     // Ordinary loopback test leaves (127.0.0.1) or multi-SAN server.pem leaves never qualify.
     const loopbackServerLeaf = await desktopTls(path.join(dir, "lo"), ["127.0.0.1"], "server");
-    expect(extract!(await readFile(loopbackServerLeaf.cert, "utf8"), { managed: true, host: "127.0.0.1" })).toBeUndefined();
+    expect(extract!(await readFile(loopbackServerLeaf.cert, "utf8"), { managed: true, manualTailscale: true, host: "127.0.0.1" })).toBeUndefined();
 
     const multiSanLeaf = await desktopTls(path.join(dir, "multi"), ["127.0.0.1", manualIp], "server");
-    expect(extract!(await readFile(multiSanLeaf.cert, "utf8"), { managed: true, host: "127.0.0.1" })).toBeUndefined();
+    expect(extract!(await readFile(multiSanLeaf.cert, "utf8"), { managed: true, manualTailscale: true, host: "127.0.0.1" })).toBeUndefined();
 
     // Unnormalized SANs (uppercase or trailing dot) or Quad100 DNS must be rejected because parsed !== raw SAN.
     const upperDnsChain = await generateRawChain([{ type: "dns", value: ["Mac-Mini", "Example", "TS", "NET"].join(".") }]);
-    expect(extract!(upperDnsChain, { managed: true, host: "127.0.0.1" })).toBeUndefined();
+    expect(extract!(upperDnsChain, { managed: true, manualTailscale: true, host: "127.0.0.1" })).toBeUndefined();
 
     const trailingDotChain = await generateRawChain([{ type: "dns", value: `${manualDomain}.` }]);
-    expect(extract!(trailingDotChain, { managed: true, host: "127.0.0.1" })).toBeUndefined();
+    expect(extract!(trailingDotChain, { managed: true, manualTailscale: true, host: "127.0.0.1" })).toBeUndefined();
 
     const quad100Chain = await generateRawChain([{ type: "ip", value: ip(100, 100, 100, 100) }]);
-    expect(extract!(quad100Chain, { managed: true, host: "127.0.0.1" })).toBeUndefined();
+    expect(extract!(quad100Chain, { managed: true, manualTailscale: true, host: "127.0.0.1" })).toBeUndefined();
   });
 });
 
@@ -217,6 +219,7 @@ describe("HubServer manual route publication, isListeningManagedDirect, selfChec
         port,
         exposure: "private",
         managed: true,
+        manualTailscale: true,
         tls: await loadHubTls(manualTls),
       }],
     });
@@ -301,6 +304,7 @@ describe("HubServer manual route publication, isListeningManagedDirect, selfChec
         port,
         exposure: "private",
         managed: true,
+        manualTailscale: true,
         tls: await loadHubTls(manualTls),
       }],
       selfCheckRoute: async (opts) => {
@@ -339,6 +343,7 @@ describe("HubServer manual route publication, isListeningManagedDirect, selfChec
         port: occupiedPort,
         exposure: "private",
         managed: true,
+        manualTailscale: true,
         tls: await loadHubTls(manualTls),
       }],
     });
@@ -372,6 +377,7 @@ describe("immediate manual rotation, setSecureContext refresh, and *.ts.net shar
         port,
         exposure: "private",
         managed: true,
+        manualTailscale: true,
         tls: await loadHubTls(firstTls),
       }],
     });
@@ -392,6 +398,7 @@ describe("immediate manual rotation, setSecureContext refresh, and *.ts.net shar
       port,
       exposure: "private",
       managed: true,
+      manualTailscale: true,
       tls: await loadHubTls(secondTls),
     }]);
     expect(hub.managedListeners()[0]?.advertisedHost).toBe(manualDomainB);
@@ -424,40 +431,105 @@ describe("immediate manual rotation, setSecureContext refresh, and *.ts.net shar
     expect(t1.record.modes.tailscale?.route.url).toBe(`https://${manualIp}:8443`);
   });
 
-  it("replaces a stale managed *.ts.net shared route after confirmation, but never touches user-configured *.ts.net routes (no CA, different CA, or different port)", () => {
+  it("requires recorded replaces provenance before replacing a manual or *.ts.net shared route, never touches user-configured same-CA/same-port *.ts.net routes, and preserves replaces across observations", async () => {
     const ca = "A".repeat(120);
-    const oldManagedTsUrl = `https://${manualDomain}:8443`;
-    const newManagedTsUrl = `https://${manualDomainB}:8443`;
-    const liveManual: ManagedListener[] = [{
+    const manualUrlA = `https://${manualDomain}:8443`;
+    const manualUrlB = `https://${manualDomainB}:8443`;
+    const customSameCaUrl = `https://${customTsDomain}:8443`;
+
+    const liveManualA: ManagedListener[] = [{
       host: "127.0.0.1",
       port: 8443,
       listening: true,
       authority: ca,
+      manualTailscale: true,
+      advertisedHost: manualDomain,
+    }];
+    const liveManualB: ManagedListener[] = [{
+      host: "127.0.0.1",
+      port: 8443,
+      listening: true,
+      authority: ca,
+      manualTailscale: true,
       advertisedHost: manualDomainB,
     }];
-    let record = observeHostRoutes(emptyHostRoutesRecord(), liveManual, { lan: false, tailscale: true }, 1_000).record;
-    // 1st observation: seen=1 -> sharedRouteReplacement does not replace yet.
-    expect(sharedRouteReplacement([{ name: "Tailscale", url: oldManagedTsUrl, certificateAuthority: ca }], record, liveManual)).toBeUndefined();
 
-    // 2nd observation: seen=2 -> stale managed *.ts.net route (matching CA and port) IS replaced.
-    record = observeHostRoutes(record, liveManual, { lan: false, tailscale: true }, 2_000).record;
-    expect(sharedRouteReplacement([{ name: "Tailscale", url: oldManagedTsUrl, certificateAuthority: ca }], record, liveManual)).toEqual([
-      { name: "Tailscale", url: newManagedTsUrl, certificateAuthority: ca },
-    ]);
-
-    // User-configured *.ts.net shared routes that must NEVER be touched:
-    const noCaSamePort: Route = { name: "Tailscale", url: `https://${customTsDomain}:8443` };
-    const noCaDefaultPort: Route = { name: "Tailscale", url: `https://${customTsDomain}` };
-    const differentCa: Route = { name: "Tailscale", url: `https://${customTsDomain}:8443`, certificateAuthority: OTHER_CA };
-    const differentPort: Route = { name: "Tailscale", url: `https://${customTsDomain}:9443`, certificateAuthority: ca };
-    const directNamedTs: Route = { name: "Direct", url: `https://${customTsDomain}:8443`, certificateAuthority: ca };
-
-    for (const userRoute of [noCaSamePort, noCaDefaultPort, differentCa, differentPort, directNamedTs]) {
-      expect(sharedRouteReplacement([userRoute], record, liveManual), userRoute.url).toBeUndefined();
+    // 1. User-configured same-CA, same-port *.ts.net shared route observed multiple times from an empty record is NEVER replaced.
+    const userSameCaShared: Route = { name: "Tailscale", url: customSameCaUrl, certificateAuthority: ca, label: "Custom" };
+    let fromEmpty = emptyHostRoutesRecord();
+    for (const at of [1_000, 31_000, 61_000, 1_000 + HOST_ROUTE_COOLDOWN_MS, 2_000 + 2 * HOST_ROUTE_COOLDOWN_MS]) {
+      fromEmpty = observeHostRoutes(fromEmpty, liveManualB, { lan: false, tailscale: true }, at, [userSameCaShared]).record;
+      expect(fromEmpty.modes.tailscale?.replaces).toBeUndefined();
+      expect(sharedRouteReplacement([userSameCaShared], fromEmpty, liveManualB)).toBeUndefined();
     }
 
-    // Legacy IP behavior preserved: an official Tailscale listener (no advertisedHost) still replaces a
-    // stale CGNAT IP shared route even when that shared route was saved with name: "Direct".
+    // Same guarantee against a user-configured same-CA, same-port CGNAT IP when the live listener is manual!
+    const userSameCaIpShared: Route = { name: "Tailscale", url: `https://${manualIp}:8443`, certificateAuthority: ca };
+    expect(sharedRouteReplacement([userSameCaIpShared], fromEmpty, liveManualB)).toBeUndefined();
+
+    // Also verify end-to-end through a real HubServer starting from an empty record.
+    const dir = await makeTempDir();
+    const hubTls = await desktopTls(dir, [manualDomainB], "tailscale-manual");
+    const port = await freePort();
+    const hub = await HubServer.start({
+      stateDir: dir,
+      tlsListeners: [{
+        host: "127.0.0.1",
+        port,
+        exposure: "private",
+        managed: true,
+        manualTailscale: true,
+        tls: await loadHubTls(hubTls),
+      }],
+    });
+    cleanups.push(() => hub.close());
+    const userLiveShared: Route = { name: "Tailscale", url: `https://${customTsDomain}:${port}`, certificateAuthority: hubTls.certificateAuthority };
+    await hub.network.replaceManagedRoutes([], [userLiveShared]);
+    for (let i = 0; i < 4; i++) {
+      await hub.refreshHostRoutes();
+      expect(await hub.network.sharedRoutes()).toEqual([userLiveShared]);
+    }
+
+    // 2. Manual A -> Manual B records replaces = A, replaces shared A with B on the 2nd observation, and preserves replaces on later observations.
+    const sharedA: Route = { name: "Tailscale", url: manualUrlA, certificateAuthority: ca };
+    let managedRecord = observeHostRoutes(emptyHostRoutesRecord(), liveManualA, { lan: false, tailscale: true }, 1_000, [sharedA]).record;
+    managedRecord = observeHostRoutes(managedRecord, liveManualA, { lan: false, tailscale: true }, 2_000, [sharedA]).record;
+
+    // Switch to manual B: 1st observation records replaces = manualUrlA, seen = 1 (not yet replacing shared descriptor).
+    managedRecord = observeHostRoutes(managedRecord, liveManualB, { lan: false, tailscale: true }, 3_000, [sharedA]).record;
+    expect(managedRecord.modes.tailscale).toMatchObject({
+      route: { name: "Tailscale", url: manualUrlB, certificateAuthority: ca },
+      seen: 1,
+      replaces: manualUrlA,
+    });
+    expect(sharedRouteReplacement([sharedA], managedRecord, liveManualB)).toBeUndefined();
+
+    // 2nd observation: seen = 2, replaces is preserved, and shared A IS replaced with B.
+    managedRecord = observeHostRoutes(managedRecord, liveManualB, { lan: false, tailscale: true }, 4_000, [sharedA]).record;
+    expect(managedRecord.modes.tailscale?.replaces).toBe(manualUrlA);
+    expect(sharedRouteReplacement([sharedA], managedRecord, liveManualB)).toEqual([
+      { name: "Tailscale", url: manualUrlB, certificateAuthority: ca },
+    ]);
+
+    // Subsequent observations (e.g. while waiting for sharedAt cooldown) must NOT drop replaces.
+    for (const at of [5_000, 35_000, 65_000, 4_000 + HOST_ROUTE_COOLDOWN_MS]) {
+      managedRecord = observeHostRoutes(managedRecord, liveManualB, { lan: false, tailscale: true }, at, [sharedA]).record;
+      expect(managedRecord.modes.tailscale?.replaces).toBe(manualUrlA);
+      expect(sharedRouteReplacement([sharedA], managedRecord, liveManualB)).toEqual([
+        { name: "Tailscale", url: manualUrlB, certificateAuthority: ca },
+      ]);
+    }
+
+    // Other user-configured *.ts.net routes (even when replaces = manualUrlA is present) are still untouched:
+    const noCaSamePort: Route = { name: "Tailscale", url: customSameCaUrl };
+    const differentCa: Route = { name: "Tailscale", url: manualUrlA, certificateAuthority: OTHER_CA };
+    const differentPort: Route = { name: "Tailscale", url: `https://${manualDomain}:9443`, certificateAuthority: ca };
+    const directNamedTs: Route = { name: "Direct", url: manualUrlA, certificateAuthority: ca };
+    for (const untouched of [userSameCaShared, noCaSamePort, differentCa, differentPort, directNamedTs]) {
+      expect(sharedRouteReplacement([untouched], managedRecord, liveManualB), untouched.url).toBeUndefined();
+    }
+
+    // 3. Official Tailscale IP routes (no manualTailscale / advertisedHost) keep their original behavior.
     const officialLive: ManagedListener[] = [{ host: manualIp, port: 8443, listening: true, authority: ca }];
     let officialRecord = observeHostRoutes(emptyHostRoutesRecord(), officialLive, { lan: false, tailscale: true }, 1_000).record;
     officialRecord = observeHostRoutes(officialRecord, officialLive, { lan: false, tailscale: true }, 2_000).record;
@@ -488,6 +560,7 @@ describe("tailscale-proxy:shared source tagging, rate-limit isolation, instance 
           port: manualPort,
           exposure: "private",
           managed: true,
+          manualTailscale: true,
           tls: await loadHubTls(manualTls),
         },
         {
@@ -810,6 +883,7 @@ describe("tailscale-proxy:shared source tagging, rate-limit isolation, instance 
         port,
         exposure: "private",
         managed: true,
+        manualTailscale: true,
         tls: await loadHubTls(firstTls),
       }],
     });
@@ -848,6 +922,7 @@ describe("tailscale-proxy:shared source tagging, rate-limit isolation, instance 
       port,
       exposure: "private",
       managed: true,
+      manualTailscale: true,
       tls: await loadHubTls(secondTls),
     }]);
 
@@ -878,5 +953,149 @@ describe("tailscale-proxy:shared source tagging, rate-limit isolation, instance 
 
     expect(await tryWsWithOrigin(`https://${manualDomain}:${port}`)).toBe(false);
     expect(await tryWsWithOrigin(`https://${manualDomainB}:${port}`)).toBe(true);
+  });
+
+  it("keeps tailscale-proxy:shared isolation and suppresses route publication when tailscale-manual.pem has only a bare leaf (cold start and hot refresh)", async () => {
+    // 1. Cold start directly with a bare leaf certificate (no private CA block in tailscale-manual.pem).
+    const coldDir = await makeTempDir("tb-ts-bare-cold-");
+    const coldFull = await desktopTls(coldDir, [manualDomain], "tailscale-manual");
+    const coldCaPem = new X509Certificate(Buffer.from(coldFull.certificateAuthority, "base64")).toString();
+    const coldLeafOnly = (await readFile(coldFull.cert, "utf8")).match(/-----BEGIN CERTIFICATE-----[\s\S]+?-----END CERTIFICATE-----/)![0]! + "\n";
+    await writeFile(coldFull.cert, coldLeafOnly, { mode: 0o600 });
+
+    const coldPort = await freePort();
+    const coldHub = await HubServer.start({
+      stateDir: coldDir,
+      tlsListeners: [{
+        host: "127.0.0.1",
+        port: coldPort,
+        exposure: "private",
+        managed: true,
+        manualTailscale: true,
+        tls: await loadHubTls(coldFull),
+      }],
+    });
+    cleanups.push(() => coldHub.close());
+
+    expect(coldHub.managedListeners()[0]?.advertisedHost).toBeUndefined();
+    expect(coldHub.managedListeners()[0]?.authority).toBeUndefined();
+    await coldHub.refreshHostRoutes();
+    expect((await coldHub.hostRoutes.view()).routes).toEqual([]);
+
+    // Origin allowlist rejects external Origin when advertisedHost cannot be extracted from the chain, and never trusts 127.0.0.1:<manualPort>.
+    for (const badOrigin of [`https://${manualDomain}:${coldPort}`, `https://127.0.0.1:${coldPort}`]) {
+      const originRes = await httpsRequestJson({
+        port: coldPort,
+        path: "/health",
+        caPem: coldCaPem,
+        servername: manualDomain,
+        headers: { Origin: badOrigin },
+      });
+      expect(originRes.status, badOrigin).toBe(403);
+    }
+
+    // Exhaust /api/canvas-agent/state rejection quota over the bare-leaf manual listener; local main listener must remain unaffected!
+    for (let i = 0; i < 61; i++) {
+      const r = await httpsRequestJson({
+        port: coldPort,
+        path: "/api/canvas-agent/state",
+        method: "POST",
+        caPem: coldCaPem,
+        servername: manualDomain,
+        body: { state: null },
+      });
+      expect(r.status).toBe(401);
+    }
+    const coldLimited = await httpsRequestJson({
+      port: coldPort,
+      path: "/api/canvas-agent/state",
+      method: "POST",
+      caPem: coldCaPem,
+      servername: manualDomain,
+      body: { state: null },
+    });
+    expect(coldLimited.status).toBe(429);
+
+    const coldLocalOk = await fetch(`${coldHub.url}/api/canvas-agent/state`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ state: null }),
+    });
+    expect(coldLocalOk.status).toBe(401);
+
+    // 2. Hot refresh from a full valid manual chain to a bare leaf certificate.
+    const hotDir = await makeTempDir("tb-ts-bare-hot-");
+    const hotFull = await desktopTls(hotDir, [manualDomain], "tailscale-manual");
+    const hotCaPem = new X509Certificate(Buffer.from(hotFull.certificateAuthority, "base64")).toString();
+    const hotPort = await freePort();
+    const hotHub = await HubServer.start({
+      stateDir: hotDir,
+      tlsListeners: [{
+        host: "127.0.0.1",
+        port: hotPort,
+        exposure: "private",
+        managed: true,
+        manualTailscale: true,
+        tls: await loadHubTls(hotFull),
+      }],
+    });
+    cleanups.push(() => hotHub.close());
+
+    await hotHub.refreshHostRoutes();
+    expect((await hotHub.hostRoutes.view()).routes).toHaveLength(1);
+
+    // Strip CA block and hot-refresh via refreshTlsListeners.
+    const hotLeafOnly = (await readFile(hotFull.cert, "utf8")).match(/-----BEGIN CERTIFICATE-----[\s\S]+?-----END CERTIFICATE-----/)![0]! + "\n";
+    await writeFile(hotFull.cert, hotLeafOnly, { mode: 0o600 });
+    await hotHub.refreshTlsListeners([{
+      host: "127.0.0.1",
+      port: hotPort,
+      exposure: "private",
+      managed: true,
+      manualTailscale: true,
+      tls: await loadHubTls(hotFull),
+    }]);
+    await hotHub.refreshHostRoutes();
+
+    // Route publication must be withdrawn immediately, external Origin rejected, and rate-limit bucket still isolated from local!
+    expect(hotHub.managedListeners()[0]?.advertisedHost).toBeUndefined();
+    expect((await hotHub.hostRoutes.view()).routes).toEqual([]);
+
+    const hotOriginDenied = await httpsRequestJson({
+      port: hotPort,
+      path: "/health",
+      caPem: hotCaPem,
+      servername: manualDomain,
+      headers: { Origin: `https://${manualDomain}:${hotPort}` },
+    });
+    expect(hotOriginDenied.status).toBe(403);
+
+    for (let i = 0; i < 61; i++) {
+      const r = await httpsRequestJson({
+        port: hotPort,
+        path: "/api/canvas-agent/state",
+        method: "POST",
+        caPem: hotCaPem,
+        servername: manualDomain,
+        body: { state: null },
+      });
+      expect(r.status).toBe(401);
+    }
+    const hotLimited = await httpsRequestJson({
+      port: hotPort,
+      path: "/api/canvas-agent/state",
+      method: "POST",
+      caPem: hotCaPem,
+      servername: manualDomain,
+      body: { state: null },
+    });
+    expect(hotLimited.status).toBe(429);
+
+    const hotLocalOk = await fetch(`${hotHub.url}/api/canvas-agent/state`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ state: null }),
+    });
+    expect(hotLocalOk.status).toBe(401);
   });
 });

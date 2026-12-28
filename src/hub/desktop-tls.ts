@@ -62,13 +62,22 @@ export async function desktopTls(directory: string, addresses: string[], leaf: D
     return leaf === "tailscale-manual" && isIP(stripped) === 0 ? stripped.toLowerCase() : stripped;
   }).filter(Boolean))];
   try {
-    const existing = new X509Certificate(await readFile(cert));
+    const rawCert = await readFile(cert, "utf8");
+    const authorityCert = new X509Certificate(authority.certificate);
+    const existing = new X509Certificate(rawCert);
+    const hasValidChain = leaf === "server" || (() => {
+      const blocks = rawCert.match(/-----BEGIN CERTIFICATE-----[\s\S]+?-----END CERTIFICATE-----/g) ?? [];
+      return blocks.length === 2
+        && existing.checkIssued(authorityCert)
+        && new X509Certificate(blocks[1]!).raw.equals(authorityCert.raw);
+    })();
     const coversAll = normalizedAddresses.every((entry) => isIP(entry) !== 0 ? existing.checkIP(entry) === entry : Boolean(existing.checkHost(entry)));
     const sanMatches = leaf === "server"
       ? coversAll
       : coversAll && (new PeculiarX509(existing.raw).getExtension(SubjectAlternativeNameExtension)?.names.items.length ?? 0) === normalizedAddresses.length;
-    if (Date.parse(existing.validTo) > now + 7 * 86400_000 && sanMatches
-      && existing.verify(new X509Certificate(authority.certificate).publicKey)
+    if (hasValidChain
+      && Date.parse(existing.validTo) > now + 7 * 86400_000 && sanMatches
+      && existing.verify(authorityCert.publicKey)
       && existing.checkPrivateKey(createPrivateKey(await readFile(key)))) {
       return { cert, key, certificateAuthority, renewed: false };
     }

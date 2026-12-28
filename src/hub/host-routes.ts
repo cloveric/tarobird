@@ -33,10 +33,22 @@ export const HOST_ROUTE_CONFIRMATIONS = 2;
 export type HostRouteMode = "lan" | "tailscale";
 const MODES = ["lan", "tailscale"] as const;
 /** A desktop-managed TLS listener as currently configured in this Hub. */
-export type ManagedListener = { host: string; port: number; listening: boolean; authority?: string; interfaceKey?: string; advertisedHost?: string };
+export type ManagedListener = {
+  host: string;
+  port: number;
+  listening: boolean;
+  authority?: string;
+  interfaceKey?: string;
+  advertisedHost?: string;
+  manualTailscale?: boolean;
+};
 
 function effectiveListenerHost(listener: Pick<ManagedListener, "host" | "advertisedHost">): string {
   return listener.advertisedHost ?? listener.host;
+}
+
+function isManualManagedListener(listener: Pick<ManagedListener, "manualTailscale" | "advertisedHost"> | undefined): boolean {
+  return Boolean(listener && (listener.manualTailscale || listener.advertisedHost));
 }
 
 export const desktopNetworkFile = (directory: string, mode: HostRouteMode): string => path.join(directory, mode === "lan" ? "desktop-network-enabled.json" : "desktop-tailscale-enabled.json");
@@ -59,14 +71,15 @@ export function certificateAuthorityFromChain(chain: unknown): string | undefine
 }
 
 /** Extract the external manual Tailscale address from the actual served
- * certificate chain. Only a desktop-managed loopback listener serving a valid
- * private-CA leaf with a single already-normalized manual Tailscale SAN
- * qualifies; ordinary loopback test leaves and multi-SAN leaves are ignored. */
+ * certificate chain. Only a purpose-tagged desktop-managed loopback listener
+ * serving a valid private-CA leaf with a single already-normalized manual
+ * Tailscale SAN qualifies; ordinary loopback test leaves and multi-SAN leaves
+ * are ignored. */
 export function manualTailscaleAddressFromChain(
   chain: unknown,
-  options: { managed?: boolean; host: string },
+  options: { managed?: boolean; manualTailscale?: boolean; host: string },
 ): string | undefined {
-  if (!options.managed || !isLoopback(options.host)) return undefined;
+  if (!options.managed || !options.manualTailscale || !isLoopback(options.host)) return undefined;
   const text = Buffer.isBuffer(chain) ? chain.toString("utf8") : typeof chain === "string" ? chain : undefined;
   const blocks = text?.match(/-----BEGIN CERTIFICATE-----[\s\S]+?-----END CERTIFICATE-----/g) ?? [];
   if (blocks.length < 2) return undefined;
@@ -178,11 +191,11 @@ export function observeHostRoutes(previous: HostRoutesRecord, listeners: readonl
       notices.push(mode === "lan" && routes.length ? "lan_selection_required" : mode === "lan" ? "lan_not_listening" : "tailscale_not_listening");
     } else if (!entry) {
       record.modes[mode] = { route: candidates[0]!, seen: 1, ...(mode === "lan" ? { interfaceKey: routeListeners.get(candidates[0]!.url)?.interfaceKey } : {}) }; record.changedAt = now;
-    } else if (mode === "tailscale" && Boolean(routeListeners.get(candidates[0]!.url)?.advertisedHost)) {
+    } else if (mode === "tailscale" && isManualManagedListener(routeListeners.get(candidates[0]!.url))) {
       // User-entered manual Tailscale addresses do not flap like OS interfaces:
-      // adopt immediately for owners, starting seen at 1 so signed descriptor
-      // replacement still waits for a second consecutive observation.
-      record.modes[mode] = { route: candidates[0]!, seen: 1 }; record.changedAt = now;
+      // adopt immediately for owners, recording replaces provenance and starting
+      // seen at 1 so signed descriptor replacement still waits for confirmation.
+      record.modes[mode] = { route: candidates[0]!, seen: 1, replaces: entry.route.url }; record.changedAt = now;
     } else {
       const candidate = candidates[0]!, seen = entry.candidate?.url === candidate.url ? Math.min(entry.candidate.seen + 1, HOST_ROUTE_CONFIRMATIONS) : 1;
       if (seen >= HOST_ROUTE_CONFIRMATIONS && now - record.changedAt >= HOST_ROUTE_COOLDOWN_MS) {
@@ -207,6 +220,9 @@ export function sharedRouteReplacement(shared: readonly Route[], record: HostRou
   const entry = record.modes[mode];
   if (!entry || entry.seen < HOST_ROUTE_CONFIRMATIONS || entry.route.url === direct.url) return;
   if (mode === "lan" && (!entry.interfaceKey || entry.replaces !== direct.url || !listeners.some(listener => listener.listening && managedOrigin(effectiveListenerHost(listener), listener.port) === entry.route.url && listener.interfaceKey === entry.interfaceKey))) return;
+  const entryFromManualListener = mode === "tailscale"
+    && listeners.some(listener => listener.listening && isManualManagedListener(listener) && managedOrigin(effectiveListenerHost(listener), listener.port) === entry.route.url);
+  if (mode === "tailscale" && (entryFromManualListener || !isIP(host)) && entry.replaces !== direct.url) return;
   if (url.port !== new URL(entry.route.url).port || !direct.certificateAuthority || direct.certificateAuthority !== entry.route.certificateAuthority) return;
   const listening = new Set(listeners.filter(listener => listener.listening).map(listener => managedOrigin(effectiveListenerHost(listener), listener.port)));
   // The owner's chosen address is still served: never second-guess it.
@@ -251,7 +267,7 @@ export class HostRoutes {
     const optIn = await desktopNetworkOptIn(this.options.stateDir);
     return {
       lan: optIn.lan || listeners.some(listener => managedRouteMode(effectiveListenerHost(listener)) === "lan"),
-      tailscale: optIn.tailscale || listeners.some(listener => managedRouteMode(effectiveListenerHost(listener)) === "tailscale"),
+      tailscale: optIn.tailscale || listeners.some(listener => Boolean(listener.manualTailscale) || managedRouteMode(effectiveListenerHost(listener)) === "tailscale"),
     };
   }
   refresh(): Promise<void> {
@@ -332,8 +348,10 @@ export class HostRoutes {
       return !!candidate && shared.some(route => route.url === candidate.route.url && route.certificateAuthority === candidate.route.certificateAuthority);
     };
     if (MODES.some(mode => enabled[mode] && record.modes[mode]?.candidate && !adoptedShared(mode)) && !notices.includes("replacement_pending")) notices.push("replacement_pending");
+    const brokenManualTailscale = listeners.some(listener => Boolean(listener.manualTailscale) && (!listener.authority || !listener.advertisedHost));
     const routes: HostRoutesView["routes"] = shared.map(route => ({ source: "shared", route }));
     for (const mode of MODES) {
+      if (mode === "tailscale" && brokenManualTailscale) continue;
       const entry = adoptedShared(mode) ? observed.modes[mode] : (record.modes[mode] ?? observed.modes[mode]);
       if (enabled[mode] && entry && !routes.some(item => item.route.url === entry.route.url)) routes.push({ source: "managed", route: entry.route });
     }
@@ -393,7 +411,8 @@ export class HostRoutes {
       const isManualListenerRoute = Boolean(
         route.certificateAuthority
         && listeners.some(listener =>
-          Boolean(listener.advertisedHost)
+          isManualManagedListener(listener)
+          && Boolean(listener.advertisedHost)
           && isLoopback(listener.host)
           && listener.authority === route.certificateAuthority
           && managedOrigin(listener.advertisedHost!, listener.port) === route.url,

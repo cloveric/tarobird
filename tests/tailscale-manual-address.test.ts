@@ -1,6 +1,6 @@
 import "reflect-metadata";
 import { createPrivateKey, randomBytes, webcrypto, X509Certificate } from "node:crypto";
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import https from "node:https";
 import type net from "node:net";
 import os from "node:os";
@@ -215,6 +215,44 @@ describe("desktopTls manual Tailscale leaf certificate", () => {
     const narrowedCert = new X509Certificate(await readFile(narrowed.cert));
     expect(narrowedCert.checkIP("100.64.0.1")).toBe("100.64.0.1");
     expect(narrowedCert.checkHost(hostB)).toBeUndefined();
+  });
+
+  it("re-issues tailscale-manual.pem when its PEM lacks the current private CA chain, while keeping server.pem reuse unchanged", async () => {
+    const dir = path.join(tempRoot, "tls-chain-check");
+    const pemBlocks = (text: string) => text.match(/-----BEGIN CERTIFICATE-----[\s\S]+?-----END CERTIFICATE-----/g) ?? [];
+
+    const initialManual = await desktopTls(dir, ["100.64.0.1"], "tailscale-manual");
+    expect(initialManual.renewed).toBe(true);
+    const fullBlocks = pemBlocks(await readFile(initialManual.cert, "utf8"));
+    expect(fullBlocks).toHaveLength(2);
+
+    // Strip the trailing private CA block so tailscale-manual.pem holds only the valid leaf certificate.
+    await writeFile(initialManual.cert, `${fullBlocks[0]!}\n`, { mode: 0o600 });
+    const repairedFromBareLeaf = await desktopTls(dir, ["100.64.0.1"], "tailscale-manual");
+    expect(repairedFromBareLeaf.renewed).toBe(true);
+    expect(repairedFromBareLeaf.certificateAuthority).toBe(initialManual.certificateAuthority);
+    const repairedBlocks = pemBlocks(await readFile(repairedFromBareLeaf.cert, "utf8"));
+    expect(repairedBlocks).toHaveLength(2);
+    expect(new X509Certificate(repairedBlocks[1]!).raw.toString("base64")).toBe(initialManual.certificateAuthority);
+
+    // Replace the trailing CA block with a foreign CA certificate while keeping the valid leaf.
+    const foreignDir = path.join(tempRoot, "tls-chain-foreign-ca");
+    const foreignManual = await desktopTls(foreignDir, ["100.64.0.1"], "tailscale-manual");
+    const foreignBlocks = pemBlocks(await readFile(foreignManual.cert, "utf8"));
+    await writeFile(repairedFromBareLeaf.cert, `${repairedBlocks[0]!}\n${foreignBlocks[1]!}\n`, { mode: 0o600 });
+
+    const repairedFromWrongCa = await desktopTls(dir, ["100.64.0.1"], "tailscale-manual");
+    expect(repairedFromWrongCa.renewed).toBe(true);
+    const repairedAgainBlocks = pemBlocks(await readFile(repairedFromWrongCa.cert, "utf8"));
+    expect(repairedAgainBlocks).toHaveLength(2);
+    expect(new X509Certificate(repairedAgainBlocks[1]!).raw.toString("base64")).toBe(initialManual.certificateAuthority);
+
+    // Control: server.pem reuse rule remains unchanged when stripped to its leaf block.
+    const serverFirst = await desktopTls(dir, ["127.0.0.1"], "server");
+    const serverBlocks = pemBlocks(await readFile(serverFirst.cert, "utf8"));
+    await writeFile(serverFirst.cert, `${serverBlocks[0]!}\n`, { mode: 0o600 });
+    const serverReused = await desktopTls(dir, ["127.0.0.1"], "server");
+    expect(serverReused.renewed).toBe(false);
   });
 });
 

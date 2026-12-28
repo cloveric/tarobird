@@ -7,7 +7,8 @@ import { readHubConfig, type HubConfig } from "./config.js";
 import { isTailscaleAddress } from "./network.js";
 import { desktopNetworkFile } from "./host-routes.js";
 import { hostRouteSelfCheckEntrySchema, type HostRouteSelfCheckEntry } from "../client-protocol/host-routes.js";
-import { chmod, mkdir, readFile, stat, unlink, writeFile } from "node:fs/promises";
+import { randomBytes } from "node:crypto";
+import { chmod, mkdir, readFile, rename, stat, unlink, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { freeDesktopPort, verifyNetworkRoute } from "./desktop-network.js";
 import { fileURLToPath } from "node:url";
@@ -56,16 +57,86 @@ const TOLERATED_PORT_ALLOCATION_CODES = new Set([
   "EADDRINUSE",
 ]);
 
+export type DesktopRuntimeTlsListener = HubConfig["tlsListeners"][number] & {
+  managed?: boolean;
+  manualTailscale?: boolean;
+};
+
 function manualTailscaleAddressFile(directory: string): string {
   return path.join(directory, MANUAL_TAILSCALE_ADDRESS_FILE);
 }
 
-async function readManualTailscaleAddress(directory: string): Promise<string | undefined> {
+function parseSavedPort(raw: string | Buffer | undefined): number | undefined {
+  if (raw === undefined) return undefined;
   try {
-    const parsed: unknown = JSON.parse(await readFile(manualTailscaleAddressFile(directory), "utf8"));
+    const parsed: unknown = JSON.parse(typeof raw === "string" ? raw : raw.toString("utf8"));
+    return typeof parsed === "number" && Number.isInteger(parsed) && parsed >= 1 && parsed <= 65535
+      ? parsed
+      : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+async function readSavedDesktopNetworkPort(directory: string): Promise<number | undefined> {
+  const file = path.join(directory, "desktop-network-port.json");
+  return parseSavedPort(await readFile(file, "utf8").catch(() => undefined));
+}
+
+export function manualTailscaleTlsListener(
+  directory: string,
+  port: number,
+): DesktopRuntimeTlsListener & { managed: true; manualTailscale: true } {
+  return {
+    host: "127.0.0.1",
+    exposure: "private",
+    port,
+    tls: desktopTlsFiles(directory, "tailscale-manual"),
+    managed: true,
+    manualTailscale: true,
+  };
+}
+
+/** Construct the runtime-only manual Tailscale listener from its saved address
+ * and port files. Never reads or mutates config.json. */
+export async function configuredManualTailscaleListener(
+  directory: string,
+): Promise<(DesktopRuntimeTlsListener & { managed: true; manualTailscale: true }) | undefined> {
+  const manualAddress = await readManualTailscaleAddress(directory);
+  if (!manualAddress) return undefined;
+  const port = await readSavedDesktopNetworkPort(directory);
+  if (!port) return undefined;
+  return manualTailscaleTlsListener(directory, port);
+}
+
+async function readManualTailscaleAddress(directory: string): Promise<string | undefined> {
+  let raw: string;
+  try {
+    raw = await readFile(manualTailscaleAddressFile(directory), "utf8");
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException)?.code === "ENOENT") return undefined;
+    throw error;
+  }
+  try {
+    const parsed: unknown = JSON.parse(raw);
     return typeof parsed === "string" ? parseManualTailscaleAddress(parsed) : undefined;
   } catch {
     return undefined;
+  }
+}
+
+async function writeFileAtomic(file: string, content: string | Buffer): Promise<void> {
+  const tempFile = path.join(
+    path.dirname(file),
+    `.${path.basename(file)}.${process.pid}.${randomBytes(6).toString("hex")}.tmp`,
+  );
+  await writeFile(tempFile, content, { mode: 0o600 });
+  try {
+    await chmod(tempFile, 0o600).catch(() => undefined);
+    await rename(tempFile, file);
+  } catch (error) {
+    await unlink(tempFile).catch(() => undefined);
+    throw error;
   }
 }
 
@@ -78,13 +149,26 @@ async function writeManualTailscaleAddress(directory: string, address: string | 
     return;
   }
   const serialized = `${JSON.stringify(address)}\n`;
-  if (await readFile(file, "utf8").then(value => value === serialized, () => false)) return;
-  await writeFile(file, serialized, { mode: 0o600 });
+  const current = await readFile(file, "utf8").catch((error: NodeJS.ErrnoException) => {
+    if (error.code === "ENOENT") return undefined;
+    throw error;
+  });
+  if (current === serialized) return;
+  await writeFileAtomic(file, serialized);
+}
+
+async function readOptionalSnapshot(file: string): Promise<Buffer | undefined> {
+  try {
+    return await readFile(file);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException)?.code === "ENOENT") return undefined;
+    throw error;
+  }
 }
 
 async function restoreFileSnapshot(file: string, previous: Buffer | undefined): Promise<void> {
   if (previous !== undefined) {
-    await writeFile(file, previous, { mode: 0o600 });
+    await writeFileAtomic(file, previous);
     return;
   }
   await unlink(file).catch((error: NodeJS.ErrnoException) => {
@@ -98,8 +182,23 @@ async function enabledNetworks(directory: string, config: HubConfig): Promise<Ne
   const enabled = async (mode: keyof Networks) => owned.some(listener => isTailscaleAddress(listener.host) === (mode === "tailscale")) || await readFile(desktopNetworkFile(directory, mode), "utf8").then(v => v.trim() === "true", () => false);
   return { lan: await enabled("lan"), tailscale: await enabled("tailscale") };
 }
-async function saveNetworks(directory: string, modes: Networks) {
-  for (const mode of ["lan", "tailscale"] as const) if (modes[mode] && !await readFile(desktopNetworkFile(directory, mode), "utf8").then(value => value.trim() === "true", () => false)) await writeFile(desktopNetworkFile(directory, mode), "true\n", { mode: 0o600 });
+async function saveNetworks(
+  directory: string,
+  modes: Networks,
+  options?: { disableOfficialTailscale?: boolean },
+) {
+  for (const mode of ["lan", "tailscale"] as const) {
+    const file = desktopNetworkFile(directory, mode);
+    if (modes[mode]) {
+      if (!await readFile(file, "utf8").then(value => value.trim() === "true", () => false)) {
+        await writeFile(file, "true\n", { mode: 0o600 });
+      }
+    } else if (mode === "tailscale" && options?.disableOfficialTailscale) {
+      if (!await readFile(file, "utf8").then(value => value.trim() === "false", () => false)) {
+        await writeFile(file, "false\n", { mode: 0o600 });
+      }
+    }
+  }
 }
 function networkAddresses(modes: Networks) { return [...new Set([...(modes.lan ? desktopLanAddresses() : []), ...(modes.tailscale ? desktopTailscaleAddresses() : [])])]; }
 function listeners(addresses: string[], port: number, tls: { cert: string; key: string }): HubConfig["tlsListeners"] {
@@ -150,7 +249,7 @@ async function networkPort(
 
 interface PlannedManagedTlsListeners {
   port: number | undefined;
-  managedListeners: HubConfig["tlsListeners"];
+  managedListeners: DesktopRuntimeTlsListener[];
   tlsListeners: HubConfig["tlsListeners"];
   serverTls: Awaited<ReturnType<typeof desktopTls>> | undefined;
   manualTls: Awaited<ReturnType<typeof desktopTls>> | undefined;
@@ -165,20 +264,22 @@ async function prepareManagedTlsListeners(
   options?: { reallocatePort?: boolean; toleratePortAllocationError?: boolean },
 ): Promise<PlannedManagedTlsListeners> {
   const serverCertPath = desktopTlsFiles(directory, "server").cert;
-  const manualCertPath = desktopTlsFiles(directory, "tailscale-manual").cert;
   const existingServer = config.tlsListeners.filter((listener) => listener.tls.cert === serverCertPath);
-  const existingManual = config.tlsListeners.filter((listener) => listener.tls.cert === manualCertPath);
+  const retainedServer = manualAddress !== undefined
+    ? existingServer.filter((listener) => !isTailscaleAddress(listener.host))
+    : existingServer;
   const unrelated = config.tlsListeners.filter((listener) => !isDesktopManagedTlsCert(directory, listener.tls.cert));
-  const existingPort = existingServer[0]?.port ?? existingManual[0]?.port;
+  const savedPort = await readSavedDesktopNetworkPort(directory);
+  const existingPort = existingServer[0]?.port ?? savedPort;
 
   const needsPort = serverAddresses.length > 0
     || manualAddress !== undefined
-    || (Boolean(options?.reallocatePort) && existingServer.length > 0);
+    || (Boolean(options?.reallocatePort) && retainedServer.length > 0);
   if (!needsPort) {
     return {
       port: existingPort,
-      managedListeners: existingServer,
-      tlsListeners: [...unrelated, ...existingServer],
+      managedListeners: retainedServer,
+      tlsListeners: [...unrelated, ...retainedServer],
       serverTls: undefined,
       manualTls: undefined,
       renewed: false,
@@ -196,11 +297,13 @@ async function prepareManagedTlsListeners(
   });
 
   if (port === undefined) {
-    const retainedManaged = [...existingServer, ...(manualAddress !== undefined ? existingManual : [])];
+    const retainedManual = manualAddress !== undefined && existingPort !== undefined
+      ? [manualTailscaleTlsListener(directory, existingPort)]
+      : [];
     return {
       port: undefined,
-      managedListeners: retainedManaged,
-      tlsListeners: [...unrelated, ...retainedManaged],
+      managedListeners: [...retainedServer, ...retainedManual],
+      tlsListeners: [...unrelated, ...retainedServer],
       serverTls: undefined,
       manualTls: undefined,
       renewed: false,
@@ -210,20 +313,19 @@ async function prepareManagedTlsListeners(
   const serverTls = serverAddresses.length > 0 ? await desktopTls(directory, serverAddresses) : undefined;
   const nextServerListeners = serverTls
     ? listeners(serverAddresses, port, serverTls)
-    : existingServer.map((listener) => (listener.port === port ? listener : { ...listener, port }));
+    : retainedServer.map((listener) => (listener.port === port ? listener : { ...listener, port }));
 
   const manualTls = manualAddress !== undefined
     ? await desktopTls(directory, [manualAddress], "tailscale-manual")
     : undefined;
-  const nextManualListeners: HubConfig["tlsListeners"] = manualTls
-    ? [{ host: "127.0.0.1", exposure: "private", port, tls: { cert: manualTls.cert, key: manualTls.key } }]
+  const nextManualListeners: DesktopRuntimeTlsListener[] = manualTls
+    ? [manualTailscaleTlsListener(directory, port)]
     : [];
 
-  const managedListeners = [...nextServerListeners, ...nextManualListeners];
   return {
     port,
-    managedListeners,
-    tlsListeners: [...unrelated, ...managedListeners],
+    managedListeners: [...nextServerListeners, ...nextManualListeners],
+    tlsListeners: [...unrelated, ...nextServerListeners],
     serverTls,
     manualTls,
     renewed: Boolean(serverTls?.renewed || manualTls?.renewed),
@@ -232,22 +334,31 @@ async function prepareManagedTlsListeners(
 
 /** The running host retries opted-in networks after boot/wake and renews leaves
  * under the existing desktop mutex. A UI start/stop holding that mutex wins. */
-export async function refreshDesktopHostNetworks(directory: string, apply: (listeners: HubConfig["tlsListeners"]) => Promise<void>, stopped: () => boolean = () => false): Promise<void> {
+export async function refreshDesktopHostNetworks(
+  directory: string,
+  apply: (listeners: DesktopRuntimeTlsListener[]) => Promise<void>,
+  stopped: () => boolean = () => false,
+): Promise<void> {
   try {
     await withFileMutex(path.join(directory, "desktop-start"), async () => {
       if (stopped()) return;
       const config = await readHubConfig(directory);
       const modes = await enabledNetworks(directory, config);
       const manualAddress = await readManualTailscaleAddress(directory);
-      const hadManualListener = config.tlsListeners.some(
-        listener => listener.tls.cert === desktopTlsFiles(directory, "tailscale-manual").cert,
+      if (manualAddress !== undefined) modes.tailscale = false;
+      const hasManualCert = await stat(desktopTlsFiles(directory, "tailscale-manual").cert).then(
+        () => true,
+        (error: NodeJS.ErrnoException) => {
+          if (error.code === "ENOENT") return false;
+          throw error;
+        },
       );
-      if (!modes.lan && !modes.tailscale && !manualAddress && !hadManualListener) return;
+      if (!modes.lan && !modes.tailscale && !manualAddress && !hasManualCert) return;
       const addresses = networkAddresses(modes);
       const planned = await prepareManagedTlsListeners(directory, config, addresses, manualAddress);
       if (stopped()) return;
       // Migrate legacy opt-in state before dropping temporarily absent endpoints.
-      await saveNetworks(directory, modes);
+      await saveNetworks(directory, modes, { disableOfficialTailscale: manualAddress !== undefined });
       await apply(planned.managedListeners);
       if (stopped()) return;
       if (JSON.stringify(planned.tlsListeners) !== JSON.stringify(config.tlsListeners)) {
@@ -418,7 +529,11 @@ export async function desktopHost(action: string, directory: string, entrypoint:
       if (!supervised && !(await inspectHubService(directory)).running) {
         const settings = await readHubConfig(directory);
         const modes = await enabledNetworks(directory, settings);
-        const manualAddress = await readManualTailscaleAddress(directory);
+        const manualAddress = await readManualTailscaleAddress(directory).catch(() => {
+          console.error(`[${new Date().toISOString()}] Hub: manual_tailscale_address_read_failed`);
+          return undefined;
+        });
+        if (manualAddress !== undefined) modes.tailscale = false;
         const hadManualListener = settings.tlsListeners.some(
           listener => listener.tls.cert === desktopTlsFiles(directory, "tailscale-manual").cert,
         );
@@ -428,10 +543,12 @@ export async function desktopHost(action: string, directory: string, entrypoint:
           const planned = await prepareManagedTlsListeners(directory, settings, addresses, manualAddress, {
             toleratePortAllocationError: true,
           });
-          settings.tlsListeners = planned.tlsListeners;
           // Stale Wi-Fi or VPN addresses must not prevent local desktop startup.
-          await saveNetworks(directory, modes);
-          await writeFile(config, JSON.stringify(settings), { mode: 0o600 });
+          await saveNetworks(directory, modes, { disableOfficialTailscale: manualAddress !== undefined });
+          if (JSON.stringify(planned.tlsListeners) !== JSON.stringify(settings.tlsListeners)) {
+            settings.tlsListeners = planned.tlsListeners;
+            await writeFile(config, JSON.stringify(settings), { mode: 0o600 });
+          }
         }
       }
       let hostName: string;
@@ -455,7 +572,37 @@ export async function desktopHost(action: string, directory: string, entrypoint:
     return withFileMutex(path.join(directory, "desktop-start"), async () => {
       const config = await readHubConfig(directory);
       const modes = await enabledNetworks(directory, config);
-      const savedManualAddress = await readManualTailscaleAddress(directory);
+      const configFile = path.join(directory, "config.json");
+      const portFile = path.join(directory, "desktop-network-port.json");
+      const manualFile = manualTailscaleAddressFile(directory);
+      const lanEnabledFile = desktopNetworkFile(directory, "lan");
+      const tailscaleEnabledFile = desktopNetworkFile(directory, "tailscale");
+      const serverFiles = desktopTlsFiles(directory, "server");
+      const manualFiles = desktopTlsFiles(directory, "tailscale-manual");
+
+      // Snapshot all files before mutating anything; abort on any non-ENOENT read error.
+      const previousConfig = await readFile(configFile);
+      const previousListeners = JSON.stringify(config.tlsListeners);
+      const previousPortFile = await readOptionalSnapshot(portFile);
+      const previousManualFile = await readOptionalSnapshot(manualFile);
+      const previousLanEnabled = await readOptionalSnapshot(lanEnabledFile);
+      const previousTailscaleEnabled = await readOptionalSnapshot(tailscaleEnabledFile);
+      const previousServerCert = await readOptionalSnapshot(serverFiles.cert);
+      const previousServerKey = await readOptionalSnapshot(serverFiles.key);
+      const previousManualCert = await readOptionalSnapshot(manualFiles.cert);
+      const previousManualKey = await readOptionalSnapshot(manualFiles.key);
+
+      const savedManualAddress = (() => {
+        if (!previousManualFile) return undefined;
+        try {
+          const parsed: unknown = JSON.parse(previousManualFile.toString("utf8"));
+          return typeof parsed === "string" ? parseManualTailscaleAddress(parsed) : undefined;
+        } catch {
+          return undefined;
+        }
+      })();
+      if (savedManualAddress !== undefined) modes.tailscale = false;
+
       let serverAddresses: string[];
       let desiredManualAddress: string | undefined;
       let selected: string[];
@@ -485,6 +632,7 @@ export async function desktopHost(action: string, directory: string, entrypoint:
           const manualTarget = requestedTailscaleAddress ?? savedManualAddress;
           if (!manualTarget) throw new Error("desktop_host_no_tailscale");
           selected = [manualTarget];
+          modes.tailscale = false;
           desiredManualAddress = manualTarget;
           serverAddresses = [...new Set([...(modes.lan ? desktopLanAddresses() : [])])];
           isManualRoute = true;
@@ -497,21 +645,15 @@ export async function desktopHost(action: string, directory: string, entrypoint:
         selected = [address];
       }
 
-      const configFile = path.join(directory, "config.json");
-      const previousConfig = await readFile(configFile);
-      const previousListeners = JSON.stringify(config.tlsListeners);
-      const portFile = path.join(directory, "desktop-network-port.json");
-      const previousPortFile = await readFile(portFile).catch(() => undefined);
-      const serverFiles = desktopTlsFiles(directory, "server");
-      const manualFiles = desktopTlsFiles(directory, "tailscale-manual");
-      const previousServerCert = await readFile(serverFiles.cert).catch(() => undefined);
-      const previousServerKey = await readFile(serverFiles.key).catch(() => undefined);
-      const previousManualCert = await readFile(manualFiles.cert).catch(() => undefined);
-      const previousManualKey = await readFile(manualFiles.key).catch(() => undefined);
+      const previousServerPort = config.tlsListeners.find((l) => l.tls.cert === serverFiles.cert)?.port;
+      const previousEffectivePort = previousServerPort ?? parseSavedPort(previousPortFile);
 
       const restoreAllSnapshots = async () => {
-        await writeFile(configFile, previousConfig, { mode: 0o600 });
+        await writeFileAtomic(configFile, previousConfig);
         await restoreFileSnapshot(portFile, previousPortFile);
+        await restoreFileSnapshot(manualFile, previousManualFile);
+        await restoreFileSnapshot(lanEnabledFile, previousLanEnabled);
+        await restoreFileSnapshot(tailscaleEnabledFile, previousTailscaleEnabled);
         await restoreFileSnapshot(serverFiles.cert, previousServerCert);
         await restoreFileSnapshot(serverFiles.key, previousServerKey);
         await restoreFileSnapshot(manualFiles.cert, previousManualCert);
@@ -530,27 +672,44 @@ export async function desktopHost(action: string, directory: string, entrypoint:
 
       const port = planned.port!;
       config.tlsListeners = planned.tlsListeners;
-      if (planned.renewed || JSON.stringify(config.tlsListeners) !== previousListeners) {
+      const configChanged = JSON.stringify(config.tlsListeners) !== previousListeners;
+      const needsRestart = planned.renewed
+        || configChanged
+        || desiredManualAddress !== savedManualAddress
+        || port !== previousEffectivePort;
+
+      if (needsRestart) {
         let restartAttempted = false;
         const idle = ifBusy && !networkHooks?.beforeRestart ? idleRestart(directory) : undefined, beforeRestart = networkHooks?.beforeRestart ?? idle?.before;
         try {
           // CLI callers acquire their drain lease only after the locked
           // listener/certificate comparison proves a restart is necessary.
           const restartOptions = beforeRestart ? { ...stopOptions, drainedStop: await beforeRestart(), requireDrained: true } : stopOptions;
-          await writeFile(configFile, JSON.stringify(config), { mode: 0o600 });
+          await saveNetworks(directory, modes, { disableOfficialTailscale: desiredManualAddress !== undefined });
+          await writeManualTailscaleAddress(directory, desiredManualAddress);
+          if (configChanged) {
+            await writeFile(configFile, JSON.stringify(config), { mode: 0o600 });
+          }
           restartAttempted = true;
           await hubServiceCommand("restart", directory, entrypoint, restartOptions);
         }
         catch (error) {
-          // A failed network change must not strand the user's local workbench.
+          // A failed network change or busy host must restore every snapshot byte-for-byte.
           await restoreAllSnapshots();
           if (restartAttempted && !(error && typeof error === "object" && "drainedStopFailure" in error)) await hubServiceCommand("start", directory, entrypoint);
           if (error instanceof DesktopHostBusyError) return { available: true, ...await inspectHubService(directory), busy: error.busy };
           throw error;
         } finally { await idle?.finish(); }
-      } else await hubServiceCommand("start", directory, entrypoint);
-      await saveNetworks(directory, modes);
-      await writeManualTailscaleAddress(directory, desiredManualAddress);
+      } else {
+        try {
+          await saveNetworks(directory, modes, { disableOfficialTailscale: desiredManualAddress !== undefined });
+          await writeManualTailscaleAddress(directory, desiredManualAddress);
+          await hubServiceCommand("start", directory, entrypoint);
+        } catch (error) {
+          await restoreAllSnapshots();
+          throw error;
+        }
+      }
       const status = await inspectHubService(directory);
       if (!status.running) throw new Error("desktop_host_not_running");
       const certificateAuthority = isManualRoute

@@ -43,11 +43,22 @@ Tailscale OS network interface (for example, built-in Tailscale in Surge).
   leaf certificate (`desktop-tls/tailscale-manual.pem` and
   `desktop-tls/tailscale-manual-key.pem`) whose SAN matches the supplied
   Tailscale IPv4 or `*.ts.net` hostname.
-- The `config.json` schema is unchanged; the saved manual address is stored in
-  `desktop-tailscale-address.json`.
-- Official OS Tailscale interfaces take precedence. If an official Tailscale
-  interface is present and the manual address does not match it, preparation
-  fails with `desktop_host_tailscale_interface_present` (`tailscale_interface_present`).
+- The manual listener is constructed at runtime from
+  `desktop-tailscale-address.json` and `desktop-network-port.json` and is never
+  written into `config.json`, so an older Host binary reading the directory will
+  not bind it.
+- Manual and official Tailscale modes are mutually exclusive: enabling a manual
+  address turns off official Tailscale listener discovery and removes any
+  `server.pem` Tailscale listener from `config.json` (while preserving LAN), so
+  an official interface appearing later does not automatically take over until
+  the owner runs Tailscale pairing again without a manual address. If an
+  official Tailscale interface is already present when preparing a manual
+  address that does not match it, preparation fails with
+  `desktop_host_tailscale_interface_present` (`tailscale_interface_present`).
+- Changing the manual address immediately updates the route synchronized to this
+  host's paired owner devices; replacing an existing signed shared route still
+  requires recorded provenance from the previous desktop-managed URL and two
+  consecutive observations.
 
 ## Security boundaries
 

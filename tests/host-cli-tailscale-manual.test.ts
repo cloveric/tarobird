@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { mkdir, mkdtemp, rm, stat, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { HOST_CLI_HELP, runHostCli } from "../src/host-cli/cli.js";
@@ -91,6 +91,7 @@ describe("host-cli pair --tailscale --address", () => {
       kind: "connect",
       routes: [{ name: "Tailscale", url: json.routes[0].url, certificateAuthority: ca }],
     });
+    expect(JSON.parse(await readFile(path.join(f.directory, "config.json"), "utf8")).tlsListeners ?? []).toEqual([]);
   });
 
   it("normalizes MagicDNS hostname with uppercase and trailing dot, and combines with --new-port", async () => {
