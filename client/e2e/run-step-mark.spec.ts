@@ -59,3 +59,65 @@ for (const [width, theme] of [[1360, "light"], [390, "dark"]] as const) test(`th
     expect(errors).toEqual([]);
   } finally { await page.close(); await hub.close(); await rm(root, { recursive: true, force: true }); }
 });
+
+for (const width of [1360, 360]) test(`goal stays compact without hiding messages or stop controls at ${width}px`, async ({page}, info) => {
+  await page.setViewportSize({ width, height: 820 });
+  const root = await mkdtemp(path.join(os.tmpdir(), "goal-presentation-"));
+  const hub = await HubServer.start({ stateDir: root, clientDir: path.resolve("dist") });
+  try {
+    await hub.store.db.run("INSERT INTO bots(id,name,secret_hash,online) VALUES('alpha','目标助手','fixture',1)");
+    const chat = await hub.store.createConversation("owner", ["alpha"], "目标样例", "goals");
+    const prompt = (await hub.store.sendMessage("owner", { conversationId: chat.id, clientMsgId: "prompt", text: "/goal resume", attachments: [] })).message;
+    const startedAt = Date.now() - 140000;
+    const objective = "检查项目里的每一处排版和交互，在不同窗口、平台、语言和主题中逐项确认。".repeat(3);
+    let revision = 0;
+    const publish = (phase: RunSummary["phase"], answer = "") => hub.store.publishBotMessage("alpha", {
+      id: "goal-reply", conversationId: chat.id, replyTo: prompt.id, status: phase === "done" ? "complete" : "streaming",
+      blocks: [{ type: "card", elements: [
+        { type: "markdown", text: "运行状态" },
+        { type: "markdown", id: "run_goal_banner", text: "🎯 **目标:** " + objective },
+        ...(phase === "done" ? [{ type: "markdown" as const, id: "run_background_note", text: "还有一个后台任务。" }] : []),
+        ...(answer ? [{ type: "markdown" as const, text: answer }] : [])
+      ], extra: { nativeRun: { id: "g1", version: 1, revision: ++revision, phase, startedAt, updatedAt: Date.now(),
+        ...(phase === "done" ? { endedAt: Date.now() } : {}), count: 2, completed: 0, failed: 0, truncated: false } } }]
+    });
+    await publish("thinking");
+    await page.goto(hub.url); await preparePairing(page, hub); await page.getByRole("button", { name: "配对此设备", exact: true }).click();
+    await hub.auth.approve(await page.getByLabel("配对码", { exact: true }).innerText(), "local-owner");
+    await page.getByLabel("配对码", { exact: true }).waitFor({state:"hidden"});
+    await showDisconnectedBots(page); await waitForClientOnline(page); await selectConversation(page, chat.title);
+    const card = page.locator('[data-message-id="goal-reply"] .native-run');
+    const toggle = card.locator(".goal-toggle"), stop = card.locator(".run-stop");
+    await expect(toggle).toHaveAttribute("aria-expanded", "false");
+    await expect(card).not.toContainText("🎯");
+    await expect(toggle.locator(".goal-mark")).toHaveClass(/is-live/);
+    expect(await toggle.locator(".goal-mark").evaluate(el => el.getAnimations({subtree:true}).length)).toBeGreaterThan(0);
+    expect(await toggle.locator(".goal-status").evaluate(el => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(1);
+    await expect(stop).toBeVisible();
+    expect((await card.boundingBox())!.height).toBeLessThan(68);
+    expect(await card.evaluate(el => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(1);
+    await card.screenshot({path: info.outputPath("goal-small.png")});
+    await toggle.focus(); await page.keyboard.press("Enter");
+    await expect(toggle).toHaveAttribute("aria-expanded", "true");
+    await expect(card).toContainText(objective);
+    await expect(card.locator(".run-process-trigger")).toBeVisible();
+    await card.screenshot({path: info.outputPath("goal-open.png")});
+    await publish("working"); await expect(card).toHaveAttribute("data-phase","working");
+    await expect(toggle).toHaveAttribute("aria-expanded","true");
+    await toggle.click();
+    await publish("waiting_approval", "请确认下一步。");
+    await expect(card).toHaveAttribute("data-phase","waiting_approval");
+    await expect(card.getByText("请确认下一步。")).toBeVisible();
+    await expect(toggle.locator(".goal-mark")).toHaveClass(/is-waiting/);
+    expect(await toggle.locator(".goal-mark").evaluate(el => el.getAnimations({ subtree: true }).length)).toBe(0);
+    await expect(stop).toBeVisible();
+    await expect(toggle).toHaveAttribute("aria-expanded","false");
+    await publish("done","保留这段回复和 🎯 正文。");
+    await expect(card.getByText("保留这段回复和 🎯 正文。")).toBeVisible();
+    await expect(toggle.locator(".goal-status")).toHaveText("本轮已回复");
+    await expect(card.getByText("还有一个后台任务。", { exact: true })).toBeVisible();
+    await expect(stop).toHaveCount(0);
+    await expect(card.locator(".run-process-trigger")).toBeVisible();
+    await expect(toggle).toHaveAttribute("aria-expanded", "false");
+  } finally { await page.close(); await hub.close(); await rm(root, {recursive:true,force:true}); }
+});

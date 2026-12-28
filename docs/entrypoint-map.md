@@ -5193,7 +5193,11 @@ recovery and scoped-run suites; browser five-engine `run-presentation`.
 
 Run feedback and Claude session IDs: `client/run-presentation.ts` formats
 durations; `RunPresentation.tsx` separates wall time from last public progress
-and preserves narration paragraphs. `connection-timing.ts` gives remote/native
+and preserves narration paragraphs. `GoalToggle.tsx` puts the reserved
+`run_goal_banner` into a compact disclosure on main reply cards. Only live
+goals pulse. Replies, steering text and stop controls survive folding. No
+worker/CLI/protocol changes. Coverage: `run-step-mark` at desktop and phone widths.
+`connection-timing.ts` gives remote/native
 links a cellular-appropriate liveness budget. `runtime/session-scanner.ts` reads
 bounded transcript metadata for direct Claude UUID binding in
 `core/shared/session-commands.ts`, without probing external workspace paths.

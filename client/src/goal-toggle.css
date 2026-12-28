@@ -1,0 +1,29 @@
+.native-run.is-goal-folded{padding:6px 10px}
+.native-run-heading>.goal-toggle,.native-run-heading>.run-stop{display:flex;align-items:center;min-height:28px;color:var(--muted);padding:0;border:0;background:transparent;cursor:pointer}
+.native-run-heading>.goal-toggle{flex:1;min-width:0;text-align:start;line-height:1.4}
+.goal-toggle .goal-status{flex:0 1 auto;color:var(--text);font-size:12.5px;font-weight:600}
+.goal-toggle .goal-summary{flex:1 1 0%;font-size:12px;font-weight:400}
+.goal-toggle[aria-expanded=true] .goal-chevron{transform:rotate(90deg)}
+.goal-toggle:hover .goal-chevron,.native-run-heading>.run-stop:hover:not(:disabled){color:var(--text)}
+.native-run-heading>.run-stop{gap:4px;justify-content:center;min-width:28px;font-size:12px}
+.native-run-heading>.run-stop:disabled{cursor:default;opacity:.6}
+.native-run:is([data-phase=interrupted],[data-phase=error]) .goal-status{color:var(--red)}
+.goal-objective{margin:6px 0;max-height:9.6em;overflow:auto;overflow-wrap:anywhere;white-space:pre-wrap;font-size:inherit;line-height:1.6}
+.goal-mark{flex:none;overflow:visible;color:#e9793e}
+.goal-ring{stroke:currentColor;stroke-width:1.8;fill:none;opacity:.55;transform-origin:14px 14px;transform-box:view-box}
+.goal-dot{fill:#f58443}
+.goal-mark.is-live .goal-ring{animation:goal-ripple 2.55s ease-out infinite}
+.goal-mark.is-live .goal-ring+.goal-ring{animation-delay:-1.275s}
+.goal-mark.is-still{color:var(--muted)}
+.goal-mark.is-still .goal-dot{fill:currentColor}
+@keyframes goal-ripple{0%{opacity:0;transform:scale(.35)}15%{opacity:1}85%,100%{opacity:0;transform:scale(1.16)}}
+@media (max-width:760px),(pointer:coarse){
+  .native-run.is-goal-folded{padding:2px 8px}
+  .native-run-heading>.goal-toggle,.native-run-heading>.run-stop{min-height:44px}
+  .native-run-heading>.run-stop{min-width:44px}
+}
+@media (prefers-reduced-motion:reduce){
+  .goal-mark.is-live .goal-ring{animation-name:goal-soft-pulse}
+  .goal-mark.is-live .goal-ring+.goal-ring{display:none}
+}
+@keyframes goal-soft-pulse{0%,100%{opacity:.25}50%{opacity:.9}}

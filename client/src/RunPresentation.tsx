@@ -7,6 +7,7 @@ import { placeRunSteers } from "./run-steers.js";
 import { createPortal, flushSync } from "react-dom";
 import { ArrowLeftFromLine, ArrowRightToLine, Check, ChevronRight, ChevronsLeft, ChevronsRight, Copy, Download, GitBranch, ListTree, RefreshCw, Search } from "lucide-react";
 import { BusyMark } from "./BusyMark.js";
+import { GoalToggle } from "./GoalToggle.js";
 import { RunStepMark } from "./RunStepMark.js";
 import type { Block, Message } from "../../src/client-protocol/index.js";
 import { RUN_ENTRY_LIMIT, runPageSchema, scopedJournal, isGoalTurnEnded, runOutcomeHint, type RunOutcomeHint, type ScopedJournal, type RunEntry, type RunPage, type RunSummary } from "../../src/client-protocol/run.js";
@@ -131,7 +132,19 @@ export function RunPresentation({ run, block, message, connection, backgroundSou
   };
   // Reuse the already-cleaned, full App answer text. Drop only the legacy
   // process panels/status/button chrome; original card remains the fallback.
-  const prose = runProse(block);
+  // Only the producer's reserved element is chrome. Never infer a goal
+  // from a user's prompt, a reply's markdown or a quoted emoji.
+  const allProse = runProse(block);
+  const banner = !scoped && !compact ? allProse.find(entry => entry.id === "run_goal_banner") : undefined;
+  const goal = banner?.text?.replace(/^(?:🎯\s*)?(?:\*\*(?:目标|目標|Goal)[:：]\*\*\s*)?/u, "").trim();
+  const prose = goal ? allProse.filter(entry => entry !== banner) : allProse;
+  const [expandedGoal, setExpandedGoal] = useState<string>();
+  const folded = !!goal && expandedGoal !== key;
+  const toggleGoal = () => {
+    const row = card.current?.closest("article");
+    flushSync(() => setExpandedGoal(folded ? key : undefined));
+    replyWidth?.measure(row);
+  };
   // The owner's steers this turn took, where they were taken (see placeRunSteers).
   const steerPlan = !scoped && steers?.length && renderSteers ? placeRunSteers(steers, block, run.phase, prose) : undefined;
   const notice = backgroundTaskNotice(block);
@@ -176,16 +189,28 @@ export function RunPresentation({ run, block, message, connection, backgroundSou
     </button>
     {readers}
   </>;
-  return <section ref={card} tabIndex={-1} className={`native-run${scoped ? " is-scoped" : ""}`} aria-label={t("运行回复")} data-phase={phase} data-outcome={outcome?.reason}>
+  const stopButton = !scoped && active && !interrupted && <button type="button" className="run-stop" disabled={disconnected || waiting} onClick={() => void stop()}>
+    <svg width="14" height="14" viewBox="0 0 14 14" aria-hidden="true"><rect x="2.5" y="2.5" width="9" height="9" rx="2" fill="currentColor"/></svg>
+    {waiting ? t("等待停止确认") : waitingInKimiQueue ? t("停止等待") : waitingForBackground || waitingForNativeInput ? t("取消等待") : t("停止")}
+  </button>;
+  const awaitingInput = phase === "waiting_approval" || phase === "waiting_answer";
+  const goalRunning = active && !waiting && !disconnected && !interrupted && !awaitingInput && !recovering
+    && !waitingForBackground && !waitingForNativeInput && (phase === "thinking" || phase === "working" || phase === "answering");
+  return <section ref={card} tabIndex={-1} className={`native-run${scoped ? " is-scoped" : ""}${folded ? " is-goal-folded" : ""}`} aria-label={t("运行回复")} data-phase={phase} data-outcome={outcome?.reason}>
     <div className="native-run-heading">
     {scoped && <span className="run-scope-heading"><GitBranch size={14}/>{t(notice ? "后台任务" : "子代理")}</span>}
-    <div className={`native-run-status${active && run.current && phase === "working" && !disconnected && !scopeUnsupported ? " has-current" : ""}${disconnected || interrupted ? " is-interrupted" : ""}`}>
+    {goal ? <GoalToggle goal={goal} expanded={!folded} toggle={toggleGoal} elapsed={formatRunDuration(elapsed)}
+      live={goalRunning && ticking} awaiting={active && awaitingInput && !disconnected && !interrupted}
+      label={goalRunning && folded ? t("目标进行中") : phase === "done" && !continued && !outcome && !backgroundNote ? t("本轮已结束") : phaseLabel}/>
+    : <div className={`native-run-status${active && run.current && phase === "working" && !disconnected && !scopeUnsupported ? " has-current" : ""}${disconnected || interrupted ? " is-interrupted" : ""}`}>
       {active && !disconnected && !interrupted && !scopeUnsupported && !["waiting_approval", "waiting_answer"].includes(phase) ? <RunStepMark run={run}/> : phase === "done" && !goalTurnEnded ? <Check size={14}/> : <span className="run-state-dot"/>}
       <span>{phaseLabel}</span>
       <time title={t(ticking ? "本次运行总耗时" : "截至最近一次事件")}>{formatRunDuration(elapsed)}</time>
+    </div>}
+    {folded && stopButton}
+    {(!folded || publicReply) && widthKey && <button type="button" className="native-run-width" aria-pressed={wide} aria-label={wide ? t("恢复阅读宽度") : t("加宽这条回复")} title={wide ? t("恢复阅读宽度") : t("加宽这条回复")} onClick={toggleWidth}>{wide ? <ArrowLeftFromLine size={14} aria-hidden="true"/> : <ArrowRightToLine size={14} aria-hidden="true"/>}</button>}
     </div>
-    {widthKey && <button type="button" className="native-run-width" aria-pressed={wide} aria-label={wide ? t("恢复阅读宽度") : t("加宽这条回复")} title={wide ? t("恢复阅读宽度") : t("加宽这条回复")} onClick={toggleWidth}>{wide ? <ArrowLeftFromLine size={14} aria-hidden="true"/> : <ArrowRightToLine size={14} aria-hidden="true"/>}</button>}
-    </div>
+    {goal && !folded && <div className="goal-objective" tabIndex={0}>{goal}</div>}
     {scoped && notice && <BackgroundTaskReference notice={notice} message={message} source={backgroundSource} compact/>}
     {scoped && taskLabel.success && <ScopedTaskDescription key={taskLabel.data.label} text={taskLabel.data.label}/>}
     {scopeUnsupported && <p className="run-notice">{t("当前连接暂不提供子任务过程，已保留公开回复。")}</p>}
@@ -197,8 +222,8 @@ export function RunPresentation({ run, block, message, connection, backgroundSou
       ? t("会话进度已保留，约 {0} 秒后自动重试。可随时停止。", retrySeconds)
       : run.current?.status === "waiting" ? t("会话进度已保留，即将自动重试。可随时停止。")
         : t("正在续接原会话，已完成的工作仍然保留。可随时停止。")}</p>}
-    {thinking && <ThinkingPreview live={ticking && phase === "thinking"} text={(thinking.truncated ? "…" : "") + runReportExcerpt(thinking.text, true).replace(/^…/, thinking.truncated ? "" : "…")}/>}
-    {planPreview && <RunPlanPanel
+    {!folded && thinking && <ThinkingPreview live={ticking && phase === "thinking"} text={(thinking.truncated ? "…" : "") + runReportExcerpt(thinking.text, true).replace(/^…/, thinking.truncated ? "" : "…")}/>}
+    {!folded && planPreview && <RunPlanPanel
       runId={run.id}
       items={planPreview.items}
       total={planPreview.total}
@@ -212,13 +237,10 @@ export function RunPresentation({ run, block, message, connection, backgroundSou
     {scoped && !inlineScopedReply ? reportPreview.preview : <div className="native-run-prose">{prose.map((entry, index) => <Fragment key={entry.id ?? index}>{steerPlan?.before.get(index) ? renderSteers!(steerPlan.before.get(index)!) : null}<div className="card-text"><MarkdownText text={entry.text!} reply/></div></Fragment>)}{steerPlan?.tail.length ? renderSteers!(steerPlan.tail) : null}</div>}
     {stopNotice && <p className="run-notice run-stop-notice" role="status">{stopNotice}</p>}
     {backgroundNote && <p className="run-notice">{backgroundNote}</p>}
-    <div className="native-run-actions">{scoped && !inlineScopedReply && reportPreview.needsReader && <button type="button" ref={reportTrigger} className="run-report-trigger" onClick={() => open({ key, kind: "report" })}>{t(commandOutput ? "查看命令输出" : "查看完整回复")}</button>}{!scopeUnsupported && <button ref={trigger} className="run-process-trigger" onClick={() => open({ key, kind: "process" })} aria-label={t("查看运行过程")}><ChevronRight size={14}/><span>{run.count ? t("过程 · {0} 个动作", run.count) : t("查看运行过程")}</span></button>}
+    {(!folded || !active || publicReply || interrupted) && <div className="native-run-actions">{scoped && !inlineScopedReply && reportPreview.needsReader && <button type="button" ref={reportTrigger} className="run-report-trigger" onClick={() => open({ key, kind: "report" })}>{t(commandOutput ? "查看命令输出" : "查看完整回复")}</button>}{!scopeUnsupported && <button ref={trigger} className="run-process-trigger" onClick={() => open({ key, kind: "process" })} aria-label={t("查看运行过程")}><ChevronRight size={14}/><span>{run.count ? t("过程 · {0} 个动作", run.count) : t("查看运行过程")}</span></button>}
       {!scoped && <DiffViewerTrigger connection={connection} message={message}/>}
-      {!scoped && active && !interrupted && <button className="run-stop" disabled={disconnected || waiting} onClick={() => void stop()}>
-        <svg width="14" height="14" viewBox="0 0 14 14" aria-hidden="true"><rect x="2.5" y="2.5" width="9" height="9" rx="2" fill="currentColor"/></svg>
-        {waiting ? t("等待停止确认") : waitingInKimiQueue ? t("停止等待") : waitingForBackground || waitingForNativeInput ? t("取消等待") : t("停止")}
-      </button>}
-    </div>{error && <p role="alert">{error}</p>}
+      {!folded && stopButton}
+    </div>}{error && <p role="alert">{error}</p>}
     {!scoped && active && !interrupted && !disconnected && stopState === "unconfirmed" && <p className="run-notice" role="status">{t("尚未收到停止确认。请核对运行状态，需要时可再次停止。")}</p>}
     {readers}
   </section>;
