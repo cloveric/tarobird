@@ -4891,6 +4891,25 @@ LAN candidates require an explicit UI choice before QR issuance/publication.
 Also cover `desktop-network-resilience`, `desktop-network-port` and the
 `device-invite` browser parent flow when changing this path.
 
+### 2026-12-28 Manual Tailscale address for userspace proxies
+
+For userspace Tailscale proxies without an OS network interface (such as Surge
+with `allow-peer-access`), `DesktopHostInvite.tsx` / `useDesktopHostAccess.ts`
+and `src/host-cli/cli.ts` (`pair --tailscale --address`) accept a validated
+Tailscale IPv4 or `*.ts.net` hostname via `parseManualTailscaleAddress` and pass
+`tailscaleAddress` to `desktopHost("tailscale", ...)`. `src/hub/desktop.ts`
+binds only `127.0.0.1` with `private` exposure, reuses the saved port and
+private CA with an independent `tailscale-manual` leaf certificate, persists the
+address in `desktop-tailscale-address.json` without changing `config.json`, and
+keeps official Tailscale interfaces taking precedence. `src/hub/server.ts` tags
+loopback requests on that listener as `tailscale-proxy:shared` (no loopback
+rate-limit exemption or `/instance` access). `DeviceInviteCode.tsx`,
+`DesktopHostInvite.tsx`, and CLI output surface the proxy-readiness caveat when
+`manualTailscale: true`. Regressions: `desktop-tailscale-manual`,
+`desktop-tailscale-manual-process`, `host-cli-tailscale-manual`, Rust
+`desktop_host` error mapping, and Chromium `tailscale-pairing` / `device-invite`.
+See [scope and limits](client/tailscale-manual-address-2026-12-28.md).
+
 ### 2026-10-21 Host route refresh and self-route sync
 
 `src/hub/host-routes.ts` observes bound desktop-managed listeners after each

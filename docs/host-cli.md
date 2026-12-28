@@ -533,6 +533,8 @@ tarobot pair --lan
 # 多个网卡地址时按命令列出的候选指定手机可达的地址：
 # tarobot pair --lan --address 192.168.1.2
 # 或 tarobot pair --tailscale
+# 使用 Surge 等内置 Tailscale（无系统网卡）时，显式指定本机 Tailscale IPv4 或 *.ts.net 域名：
+# tarobot pair --tailscale --address 100.64.0.1
 tarobot devices invites          # 本 CLI 签发的限时邀请；不输出凭证
 tarobot devices revoke-invite INVITE_ID
 tarobot devices pending
@@ -556,7 +558,7 @@ tarobot devices revoke DEVICE_ID --yes
 
 `tarobot network local [--json] [--tailscale]` 只读显示本机共享线路、额外的局域网/Tailscale 线路和监听状态。已配对的拥有者手机在线时会自动收到这些额外线路，无需重新扫码；成员设备不会自动更新。首个无歧义入口可立即提供给已授权客户端；后续地址变化需连续两次观察，并距前次变化至少 5 分钟。局域网替换还需同一网卡来源证明；多个候选且没有原选择时，不会自动选取，歧义会保留到用户明确选择。`--tailscale` 只运行 `tailscale status --json --peers=false`（3 秒超时），报告本机状态和地址归属，不列出其他设备，也不代表手机已连通。参见[线路同步与边界](client/tailscale-route-sync-2026-10-21.md)。
 
-跨网连接需要两端能访问同一 Tailscale 网络，或已经部署并配置好的 VPS 中转。`pair --routes routes.json` 只分享配置，不部署服务器。线路格式与 App 相同，例如 `[{"name":"Direct","url":"https://host.example:8788"}]`；自签证书还需可信 CA，VPS 线路需实际 relay 参数。不要把 `localhost` 当手机可访问地址。
+跨网连接需要两端能访问同一 Tailscale 网络，或已经部署并配置好的 VPS 中转。若电脑使用 Surge（Mac 6.11.0+）等内置的用户态 Tailscale（无系统网卡），可运行 `tarobot pair --tailscale --address <Tailscale IPv4 或 *.ts.net 域名>`（可与 `--new-port` 同用）。使用前需在代理的 Tailscale 配置中开启入站转发（例如 Surge 的 `allow-peer-access`，默认关闭；参见 [Surge Tailscale 文档](https://manual.nssurge.com/policies/tailscale.html)），且手机也在同一 tailnet。主机仅在 `127.0.0.1` 上监听并与局域网共用端口和私有 CA，使用独立叶子证书；经代理进入的连接统一归入 `tailscale-proxy:shared` 来源限流，不享受本机限流额度，也无法访问本机控制面。命令行自检只证明本机入口就绪，不代表代理已放行或手机已可达；保存后再次运行 `tarobot pair --tailscale` 会自动沿用已保存地址，检测到官方 Tailscale 网卡时则以官方网卡优先。若手机无法解析 `*.ts.net` 域名，请改用 Tailscale IPv4；浏览器配对不支持私有 CA，不能用于此方式。详见 [手动 Tailscale 地址说明与边界](client/tailscale-manual-address-2026-12-28.md)。`pair --routes routes.json` 只分享配置，不部署服务器。线路格式与 App 相同，例如 `[{"name":"Direct","url":"https://host.example:8788"}]`；自签证书还需可信 CA，VPS 线路需实际 relay 参数。不要把 `localhost` 当手机可访问地址。
 
 ## 大组网：电脑带着 Bot 加入
 
