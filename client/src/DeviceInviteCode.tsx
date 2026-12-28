@@ -38,7 +38,7 @@ export function DeviceInviteCode({ connection, localHost, computerInvite, busyCh
   const [repairKey, setRepairKey] = useState<string>();
   useEffect(() => { setRepairKey(undefined); }, [key, localHost]);
   const repairing = repairKey === key && localHost;
-  const [prepared, setPrepared] = useState<{ key: string; changedPort?: boolean; route: Route; allRoutes: Route[]; candidates: NetworkCandidateMeta[]; windowsFirewall?: WindowsFirewallStatus; unavailableRouteCount?: number; routeConflicts?: HostRouteSelfCheckEntry[] }>();
+  const [prepared, setPrepared] = useState<{ key: string; changedPort?: boolean; route: Route; allRoutes: Route[]; candidates: NetworkCandidateMeta[]; windowsFirewall?: WindowsFirewallStatus; unavailableRouteCount?: number; routeConflicts?: HostRouteSelfCheckEntry[]; manualTailscale?: boolean }>();
   const [retry, setRetry] = useState(0), [configure, setConfigure] = useState(false), [selected, setSelected] = useState("");
   const requestPortChange = localHost && available ? () => {
     setConfigure(false); setRepairKey(key);
@@ -193,12 +193,12 @@ export function DeviceInviteCode({ connection, localHost, computerInvite, busyCh
     candidates: prepared?.key === key ? prepared.candidates : undefined,
     version: 2,
   }).filter(isDirectRoute).length > 1;
-  const handleReady = (route: Route, unavailableRouteCount?: number, allRoutes?: Route[], candidates?: NetworkCandidateMeta[], windowsFirewall?: WindowsFirewallStatus, routeConflicts?: HostRouteSelfCheckEntry[]) => {
+  const handleReady = (route: Route, unavailableRouteCount?: number, allRoutes?: Route[], candidates?: NetworkCandidateMeta[], windowsFirewall?: WindowsFirewallStatus, routeConflicts?: HostRouteSelfCheckEntry[], manualTailscale?: boolean) => {
     if (repairing) {
       setRead(undefined); setSelfCheck(undefined); setMultiAddress(false); setRepairKey(undefined);
       invitation.current = undefined;
     }
-    setPrepared({ key, changedPort: repairing, route, allRoutes: allRoutes?.length ? allRoutes : [route], candidates: candidates ?? [], windowsFirewall, unavailableRouteCount, routeConflicts: routeConflicts?.length ? routeConflicts : undefined });
+    setPrepared({ key, changedPort: repairing, route, allRoutes: allRoutes?.length ? allRoutes : [route], candidates: candidates ?? [], windowsFirewall, unavailableRouteCount, routeConflicts: routeConflicts?.length ? routeConflicts : undefined, manualTailscale });
     setSelected(route.url);
     setConfigure(false);
     setRetry(value => value + 1);
@@ -286,6 +286,7 @@ export function DeviceInviteCode({ connection, localHost, computerInvite, busyCh
     </div>
     <div className="device-invite-rest">
       {columns && <div ref={setLinkSlot} className="pair-link-slot"/>}
+      {showCode && targetMode === "app" && prepared?.key === key && prepared.manualTailscale && chosen?.url === prepared.route.url && <p role="status" className="settings-note tailscale-manual-ready-note">{t("已确认本机入口就绪；手机能否连上，还取决于代理是否允许接入，请用手机扫码确认。")}</p>}
       {showCode && chosenCaution && <p role="status" className="settings-note">{chosenCaution}</p>}
       {showCode && directInviteCount > 1 && <p className="settings-note pairing-multi-note" role="status">{t("二维码已包含 {0} 个可用候选地址{1}，新设备会同时尝试并选择最快的一条。", directInviteCount, relays.length ? t("和备用中转") : "")}</p>}
       {!columns && multiOption}

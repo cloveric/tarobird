@@ -13,6 +13,7 @@ const reasons = new Set([
   "control_key_unsafe", "unknown",
   "database_schema_invalid", "control_timeout", "control_closed", "control_response_invalid",
   "resource_busy", "host_not_ready", "selected_runtime_failed", "module_url_invalid", "state_validation_failed",
+  "no_tailscale", "tailscale_interface_present",
 ]);
 const errorCodes = new Set([
   "HOST_DIRECTORY_REDIRECTED", "HOST_DIRECTORY_SHADOW_ONLY", "HOST_DIRECTORY_CONFLICT", "HOST_DIRECTORY_INCOMPLETE", "HOST_DIRECTORY_PROBE_FAILED", "HOST_DIRECTORY_FOREIGN_RUNTIME", "HOST_DIRECTORY_RUNTIME_UPDATE_REQUIRED",

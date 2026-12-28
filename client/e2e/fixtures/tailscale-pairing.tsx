@@ -27,7 +27,7 @@ const invites = inviteApiFixture();
 const inviteConnection = { identity: { deviceId: "tailscale-fixture", hubPublicKey: key },
   state: { status: "online", user: { role: "owner" }, pairingInvitesAvailable: true, networkAvailable: false },
   subscribe: () => () => {}, http: invites.http } as unknown as HubConnection;
-const state = { calls: [] as string[], busy: undefined as undefined | { bots: number; needsAnswer: boolean }, opened: [] as unknown[], networkSettingsCalls: 0, networkSettingsFail: false, lanAddresses: ["192.168.10.20"], selectedLanUrl: "https://192.168.10.20:8788", candidates: undefined as undefined | Record<string, unknown>[], windowsFirewall: undefined as undefined | Record<string, unknown>, unavailableRouteCount: 0, networkStatus: "online" as "online" | "connecting", fail: false, unpublished: false, wrongHost: false, statusFail: false, statusWrongHost: false, legacy: false, reads: 0, lanSelectionRequired: false, replacementPending: false, switchFailCode: "", switchHttpError: undefined as undefined | { status: number; code: string; afterCommit?: boolean }, dropAckAfterCommit: false, failRefreshAfterDrop: false, syncStatus: "current" as "standalone" | "current" | "waiting", selectionAvailable: true, sharedDirectAvailable: true, local: { lan: { enabled: true, listening: true }, tailscale: { enabled: false, listening: false } }, certificateAuthority: "", hold: undefined as undefined | (() => void) };
+const state = { calls: [] as string[], busy: undefined as undefined | { bots: number; needsAnswer: boolean }, opened: [] as unknown[], requests: [] as Array<{ action: string; device: unknown }>, networkSettingsCalls: 0, networkSettingsFail: false, lanAddresses: ["192.168.10.20"], selectedLanUrl: "https://192.168.10.20:8788", candidates: undefined as undefined | Record<string, unknown>[], windowsFirewall: undefined as undefined | Record<string, unknown>, unavailableRouteCount: 0, networkStatus: "online" as "online" | "connecting", fail: false, failError: "", manualTailscale: false, tailscaleAddress: undefined as undefined | string, unpublished: false, wrongHost: false, statusFail: false, statusWrongHost: false, legacy: false, reads: 0, lanSelectionRequired: false, replacementPending: false, switchFailCode: "", switchHttpError: undefined as undefined | { status: number; code: string; afterCommit?: boolean }, dropAckAfterCommit: false, failRefreshAfterDrop: false, syncStatus: "current" as "standalone" | "current" | "waiting", selectionAvailable: true, sharedDirectAvailable: true, local: { lan: { enabled: true, listening: true }, tailscale: { enabled: false, listening: false } }, certificateAuthority: "", hold: undefined as undefined | (() => void) };
 mockIPC(async (command, args) => {
   if (command === "desktop_network_settings") {
     state.networkSettingsCalls++;
@@ -37,23 +37,30 @@ mockIPC(async (command, args) => {
   if (command !== "desktop_host") throw Error("unexpected_command");
   const action = String(args?.action); state.calls.push(action);
   if (action === "status") return { running: true, publicKey: state.wrongHost ? "wrong-host" : key };
+  state.requests.push({ action, device: args?.device });
   if (state.hold) await new Promise<void>(resolve => { state.hold = resolve; });
+  if (state.failError) throw Error(state.failError);
   if (state.fail) throw Error("desktop_host_operation_failed");
-  const device = args?.device as { ifBusy?: string } | undefined;
+  const device = args?.device as { ifBusy?: string; tailscaleAddress?: string; reallocatePort?: boolean } | undefined;
   if (state.busy && device?.ifBusy === "report") return { running: true, publicKey: key, busy: state.busy };
   state.opened.push(device ?? null);
   state.local[action === "tailscale" ? "tailscale" : "lan"] = { enabled: true, listening: true };
-  const addresses = action === "tailscale" ? ["100.101.102.103"] : state.lanAddresses;
+  const isManual = action === "tailscale" && (!!device?.tailscaleAddress || state.manualTailscale);
+  if (action === "tailscale" && device?.tailscaleAddress) state.tailscaleAddress = device.tailscaleAddress;
+  const tailscaleHost = device?.tailscaleAddress ?? state.tailscaleAddress ?? "100.101.102.103";
+  const addresses = action === "tailscale" ? [tailscaleHost] : state.lanAddresses;
   return {
     running: true,
     publicKey: key,
+    ...(isManual ? { manualTailscale: true } : {}),
     ...(state.unavailableRouteCount > 0 ? { unavailableRouteCount: state.unavailableRouteCount } : {}),
     ...(action !== "tailscale" && state.candidates ? { candidates: state.candidates } : {}),
     ...(action !== "tailscale" && state.windowsFirewall ? { windowsFirewall: state.windowsFirewall } : {}),
     routes: addresses.map(address => ({ name: action === "tailscale" ? "Tailscale" : "Direct", url: `https://${address}:8788`, certificateAuthority: state.certificateAuthority })),
   };
 });
-const render = () => root.render(<FlowDialog title="添加设备" close={() => root.render(null)} className="pairing-wizard"><div className="settings-invite"><DesktopHostInvite hubKey={key} connection={inviteConnection}/></div></FlowDialog>);
+const render = (hubKey = key) => root.render(<FlowDialog title="添加设备" close={() => root.render(null)} className="pairing-wizard"><div className="settings-invite"><DesktopHostInvite hubKey={hubKey} connection={inviteConnection}/></div></FlowDialog>);
+const renderChangePort = () => root.render(<FlowDialog title="更换端口" close={() => root.render(null)} className="pairing-wizard"><div className="settings-invite"><DesktopHostInvite key="change-port" hubKey={key} connection={inviteConnection} changePort={true}/></div></FlowDialog>);
 const shared: Route[] = [{ name: "Tailscale", url: "https://100.101.102.103:8788" }];
 const networkCalls: unknown[] = [];
 const selectLanCalls: unknown[] = [];
@@ -67,7 +74,7 @@ const buildHostRoutesView = (includeManaged = true) => {
     if (state.local.lan.listening && !state.lanSelectionRequired && !shared.some(route => route.url === state.selectedLanUrl)) {
       routes.push({ source: "managed", route: { name: "Direct", url: state.selectedLanUrl, certificateAuthority: state.certificateAuthority } });
     }
-    const tailscaleUrl = "https://100.101.102.103:8788";
+    const tailscaleUrl = `https://${state.tailscaleAddress ?? "100.101.102.103"}:8788`;
     if (state.local.tailscale.listening && !shared.some(route => route.url === tailscaleUrl)) {
       routes.push({ source: "managed", route: { name: "Tailscale", url: tailscaleUrl, certificateAuthority: state.certificateAuthority } });
     }
@@ -189,4 +196,4 @@ const decode = async () => {
   const image = document.querySelector(".pair-qr") as HTMLImageElement;
   return await decodeQrImage(image.src, () => true);
 };
-Object.assign(window, { tailscaleFixture: { state, shared, invites, render, renderNetwork, renderDeviceInvite, renderSettings, networkCalls, selectLanCalls, decode, setLocale, setNetworkStatus(status: "online" | "connecting") { networkConnection!.state = { ...networkConnection!.state, status }; networkListeners.forEach(listener => listener()); }, holdRoutes() { holdRoutes = true; }, releaseRoutes() { holdRoutes = false; routeRelease?.(); } } });
+Object.assign(window, { tailscaleFixture: { state, shared, invites, render, renderChangePort, renderNetwork, renderDeviceInvite, renderSettings, networkCalls, selectLanCalls, decode, setLocale, setNetworkStatus(status: "online" | "connecting") { networkConnection!.state = { ...networkConnection!.state, status }; networkListeners.forEach(listener => listener()); }, holdRoutes() { holdRoutes = true; }, releaseRoutes() { holdRoutes = false; routeRelease?.(); } } });

@@ -9911,5 +9911,13 @@
   "【图片 #{0} {1}】": "【Image #{0} {1}】",
   "松开以在此处引用图片": "Drop to reference images here",
   "目标进行中": "Active goal",
-  "展开目标": "Expand goal"
+  "展开目标": "Expand goal",
+  "使用 Surge 等内置 Tailscale？手动填写地址": "Using built-in Tailscale in Surge or similar? Enter address manually",
+  "本机的 Tailscale 地址": "This computer’s Tailscale address",
+  "100.x.x.x 或 *.ts.net 域名": "100.x.x.x or *.ts.net domain",
+  "用于没有系统网卡的 Tailscale；代理需要允许其他设备接入，并把连接转到本机（Surge 中开启 allow-peer-access）。": "For Tailscale setups without a system network interface. Your proxy must allow inbound access from other devices and forward connections to this computer (enable allow-peer-access in Surge).",
+  "没有检测到 Tailscale 网卡。如果使用 Surge 等内置 Tailscale，可以在「手动填写地址」中输入本机的 Tailscale 地址。": "No Tailscale network interface was detected. If you use built-in Tailscale in Surge or similar, enter this computer’s Tailscale address under \"Enter address manually\".",
+  "请输入有效的 Tailscale 地址：100.64.x.x 到 100.127.x.x 的 IP，或 *.ts.net 域名。": "Enter a valid Tailscale address: an IP from 100.64.x.x to 100.127.x.x, or a *.ts.net domain.",
+  "检测到本机的官方 Tailscale，请清空手动地址后重试。": "Official Tailscale was detected on this computer. Clear the manual address and try again.",
+  "已确认本机入口就绪；手机能否连上，还取决于代理是否允许接入，请用手机扫码确认。": "This computer’s endpoint is ready. Whether your phone can connect also depends on whether your proxy allows inbound access—scan the QR code on your phone to verify."
 }

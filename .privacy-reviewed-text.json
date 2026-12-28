@@ -2896,6 +2896,30 @@
           "fingerprint": "ca0dbeb4ea5ac20be37c2b620413fedbcbe8a3d032b9561d9de1fac82f0147c2"
         }
       ]
+    },
+    {
+      "path": "client/e2e/fixtures/tailscale-pairing.tsx",
+      "sha256": "4282006444fe3d5ea3a07575fef0e30ee7b210e983dad6ae9316a95850fcc024",
+      "reviewer": "claude",
+      "note": "Re-reviewed the unchanged synthetic CGNAT Tailscale test address after the manual address tests were added; no real deployment or owner identity.",
+      "findings": [
+        {
+          "kind": "non-example-public-ip",
+          "fingerprint": "d2a4c7100116c273732bd68f5fc6f61ba55591215158ab88b06927b0c899d454"
+        }
+      ]
+    },
+    {
+      "path": "client/e2e/tailscale-pairing.spec.ts",
+      "sha256": "e64922f6461ceb69c03fe53cea7fb12f6428b0896236315f4636d88bd7dd52c6",
+      "reviewer": "claude",
+      "note": "Re-reviewed the unchanged synthetic CGNAT Tailscale test address after the manual address tests were added; no real deployment or owner identity.",
+      "findings": [
+        {
+          "kind": "non-example-public-ip",
+          "fingerprint": "d2a4c7100116c273732bd68f5fc6f61ba55591215158ab88b06927b0c899d454"
+        }
+      ]
     }
   ]
 }

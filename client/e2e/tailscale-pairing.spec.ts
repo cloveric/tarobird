@@ -835,3 +835,268 @@ for (const entry of [{ name: "adding a device", render: "render", open: "生成�
     await expect(waiting).toHaveCount(0, { timeout: 15_000 });
     expect(await opened()).toEqual([{ ifBusy: "report" }]);
   });
+
+test("manual Tailscale: empty input omits tailscaleAddress and shows no manual readiness note", async ({ page }) => {
+  await page.getByRole("button", { name: "Tailscale 异地连接", exact: true }).click();
+  const disclosure = page.locator("details", { hasText: "使用 Surge 等内置 Tailscale？手动填写地址" });
+  await expect(disclosure).toBeVisible();
+  await expect(disclosure).not.toHaveAttribute("open", "");
+  await page.getByRole("button", { name: "生成 Tailscale 二维码", exact: true }).click();
+  await expect(page.getByRole("img", { name: "连接二维码", exact: true })).toBeVisible();
+  const requests = await page.evaluate(() => (window.tailscaleFixture as any).state.requests as Array<{ action: string; device?: Record<string, unknown> }>);
+  expect(requests).toHaveLength(1);
+  expect(requests[0]!.action).toBe("tailscale");
+  expect(requests[0]!.device).toEqual({ ifBusy: "report" });
+  expect("tailscaleAddress" in (requests[0]!.device ?? {})).toBe(false);
+  await expect(page.getByText("已确认本机入口就绪；手机能否连上，还取决于代理是否允许接入，请用手机扫码确认。", { exact: true })).toHaveCount(0);
+});
+
+test("manual Tailscale: saved manual address without input shows proxy readiness note", async ({ page }) => {
+  await page.evaluate(() => {
+    const f = window.tailscaleFixture as any;
+    f.state.manualTailscale = true;
+    f.state.tailscaleAddress = "100.64.0.1";
+  });
+  await page.getByRole("button", { name: "Tailscale 异地连接", exact: true }).click();
+  await page.getByRole("button", { name: "生成 Tailscale 二维码", exact: true }).click();
+  await expect(page.getByRole("img", { name: "连接二维码", exact: true })).toBeVisible();
+  await expect(page.getByText("已确认本机入口就绪；手机能否连上，还取决于代理是否允许接入，请用手机扫码确认。", { exact: true })).toBeVisible();
+  const savedRequests = await page.evaluate(() => (window.tailscaleFixture as any).state.requests as Array<{ action: string; device?: Record<string, unknown> }>);
+  expect(savedRequests).toEqual([{ action: "tailscale", device: { ifBusy: "report" } }]);
+});
+
+test("manual Tailscale: no_tailscale auto-expands disclosure, fills address, decodes QR with CA, and fits 320/390/1360", async ({ page }) => {
+  await page.getByRole("button", { name: "Tailscale 异地连接", exact: true }).click();
+  await page.evaluate(() => { (window.tailscaleFixture as any).state.failError = "desktop_host_operation_failed|exit=1|reason=no_tailscale"; });
+  await page.getByRole("button", { name: "生成 Tailscale 二维码", exact: true }).click();
+  const disclosure = page.locator("details", { hasText: "使用 Surge 等内置 Tailscale？手动填写地址" });
+  await expect(disclosure).toHaveAttribute("open", "");
+  await expect(page.getByRole("alert")).toContainText("没有检测到 Tailscale 网卡");
+  const input = page.getByLabel("本机的 Tailscale 地址", { exact: true });
+  await expect(input).toBeVisible();
+  await expect(input).toHaveAttribute("placeholder", "100.x.x.x 或 *.ts.net 域名");
+  await expect(disclosure).toContainText("allow-peer-access");
+
+  for (const width of [320, 390, 1360]) {
+    await page.setViewportSize({ width, height: 900 });
+    await input.scrollIntoViewIfNeeded();
+    await expect(input).toBeInViewport();
+    expect(await page.locator(".desktop-host-invite").evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
+  }
+
+  await page.evaluate(() => { (window.tailscaleFixture as any).state.failError = ""; });
+  await input.fill("  100.64.0.1  ");
+  await page.getByRole("button", { name: "生成 Tailscale 二维码", exact: true }).click();
+  await expect(page.getByRole("img", { name: "连接二维码", exact: true })).toBeVisible();
+  await expect(page.getByText("已确认本机入口就绪；手机能否连上，还取决于代理是否允许接入，请用手机扫码确认。", { exact: true })).toBeVisible();
+  const payload = parsePairingLink(await page.evaluate(() => window.tailscaleFixture.decode()));
+  expect(payload).toMatchObject({
+    kind: "connect",
+    deployment: "computer",
+    routes: [{ name: "Tailscale", url: "https://100.64.0.1:8788", certificateAuthority }],
+  });
+  const requests = await page.evaluate(() => (window.tailscaleFixture as any).state.requests as Array<{ action: string; device?: Record<string, unknown> }>);
+  expect(requests.at(-1)).toEqual({ action: "tailscale", device: { ifBusy: "report", tailscaleAddress: "100.64.0.1" } });
+
+  for (const width of [320, 390, 1360]) {
+    await page.setViewportSize({ width, height: 900 });
+    await page.locator(".pair-qr").scrollIntoViewIfNeeded();
+    await expect(page.locator(".pair-qr")).toBeInViewport();
+    expect(await page.locator(".desktop-host-invite").evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
+  }
+});
+
+test("manual Tailscale: invalid address blocks request with alert and aria-invalid; switching method or host clears error", async ({ page }) => {
+  await page.getByRole("button", { name: "Tailscale 异地连接", exact: true }).click();
+  await page.getByText("使用 Surge 等内置 Tailscale？手动填写地址", { exact: true }).click();
+  const input = page.getByLabel("本机的 Tailscale 地址", { exact: true });
+  await input.fill("192.168.1.2");
+  await page.getByRole("button", { name: "生成 Tailscale 二维码", exact: true }).click();
+  await expect(input).toHaveAttribute("aria-invalid", "true");
+  await expect(page.getByRole("alert")).toBeVisible();
+  expect(await page.evaluate(() => window.tailscaleFixture.state.calls)).toEqual([]);
+
+  // Switching method clears the validation error.
+  await page.getByRole("button", { name: "同一 Wi-Fi", exact: true }).click();
+  await expect(page.getByRole("alert")).toHaveCount(0);
+
+  // Switching back and triggering an error, then switching host clears error and QR.
+  await page.getByRole("button", { name: "Tailscale 异地连接", exact: true }).click();
+  await page.getByText("使用 Surge 等内置 Tailscale？手动填写地址", { exact: true }).click();
+  await input.fill("100.64.0.1:8788");
+  await page.getByRole("button", { name: "生成 Tailscale 二维码", exact: true }).click();
+  await expect(input).toHaveAttribute("aria-invalid", "true");
+  await expect(page.getByRole("alert")).toBeVisible();
+  await page.evaluate(() => (window.tailscaleFixture as any).render(`MCowBQYDK2VwAyEA${"k".repeat(44)}`));
+  await expect(page.getByRole("alert")).toHaveCount(0);
+  await expect(page.locator(".pair-qr")).toHaveCount(0);
+});
+
+test("manual Tailscale: busy wait-for-idle forwards the normalized address", async ({ page }) => {
+  const tsDomain = "MacMini.TailNet." + "ts.net.";
+  const normalizedDomain = "macmini.tailnet." + "ts.net";
+
+  await page.evaluate(() => { (window.tailscaleFixture as any).state.busy = { bots: 1, needsAnswer: false }; });
+  await page.getByRole("button", { name: "Tailscale 异地连接", exact: true }).click();
+  await page.getByText("使用 Surge 等内置 Tailscale？手动填写地址", { exact: true }).click();
+  await page.getByLabel("本机的 Tailscale 地址", { exact: true }).fill(`  ${tsDomain}  `);
+  await page.getByRole("button", { name: "生成 Tailscale 二维码", exact: true }).click();
+  const question = page.getByRole("dialog", { name: "有 Bot 正在工作", exact: true });
+  await question.getByRole("button", { name: "等手头任务跑完再开启", exact: true }).click();
+  const waiting = page.getByRole("dialog", { name: "正在等手头任务跑完", exact: true });
+  await expect(waiting).toBeVisible();
+  await page.evaluate(() => { (window.tailscaleFixture as any).state.busy = undefined; });
+  await expect(waiting).toHaveCount(0, { timeout: 15_000 });
+  await expect(page.getByRole("img", { name: "连接二维码", exact: true })).toBeVisible();
+  const waitOpened = await page.evaluate(() => (window.tailscaleFixture as any).state.opened as unknown[]);
+  expect(waitOpened).toEqual([{ ifBusy: "report", tailscaleAddress: normalizedDomain }]);
+});
+
+test("manual Tailscale: busy interrupt forwards the normalized address", async ({ page }) => {
+  await page.evaluate(() => { (window.tailscaleFixture as any).state.busy = { bots: 1, needsAnswer: false }; });
+  await page.getByRole("button", { name: "Tailscale 异地连接", exact: true }).click();
+  await page.getByText("使用 Surge 等内置 Tailscale？手动填写地址", { exact: true }).click();
+  await page.getByLabel("本机的 Tailscale 地址", { exact: true }).fill(" 100.64.0.1 ");
+  await page.getByRole("button", { name: "生成 Tailscale 二维码", exact: true }).click();
+  const interruptDialog = page.getByRole("dialog", { name: "有 Bot 正在工作", exact: true });
+  await interruptDialog.getByRole("button", { name: "不等了，现在就开启（会中断当前任务）", exact: true }).click();
+  await expect(page.getByRole("img", { name: "连接二维码", exact: true })).toBeVisible();
+  const interruptOpened = await page.evaluate(() => (window.tailscaleFixture as any).state.opened as unknown[]);
+  expect(interruptOpened).toEqual([{ tailscaleAddress: "100.64.0.1" }]);
+});
+
+test("manual Tailscale: changePort screen omits tailscaleAddress", async ({ page }) => {
+  await page.evaluate(() => { (window.tailscaleFixture as any).renderChangePort(); });
+  await page.getByRole("button", { name: "确认更换端口", exact: true }).click();
+  await expect(page.getByRole("img", { name: "连接二维码", exact: true })).toBeVisible();
+  const portRequests = await page.evaluate(() => (window.tailscaleFixture as any).state.requests as Array<{ action: string; device?: Record<string, unknown> }>);
+  expect(portRequests).toEqual([{ action: "tailscale", device: { ifBusy: "report", reallocatePort: true } }]);
+});
+
+test("manual Tailscale: tailscale_interface_present guidance and English translations", async ({ page }) => {
+  await page.getByRole("button", { name: "Tailscale 异地连接", exact: true }).click();
+  await page.getByText("使用 Surge 等内置 Tailscale？手动填写地址", { exact: true }).click();
+  await page.getByLabel("本机的 Tailscale 地址", { exact: true }).fill("100.64.0.1");
+  await page.evaluate(() => { (window.tailscaleFixture as any).state.failError = "desktop_host_operation_failed|exit=1|reason=tailscale_interface_present"; });
+  await page.getByRole("button", { name: "生成 Tailscale 二维码", exact: true }).click();
+  await expect(page.getByRole("alert")).toHaveText("检测到本机的官方 Tailscale，请清空手动地址后重试。");
+
+  // English translations for disclosure, error, and manual readiness note.
+  await page.evaluate(() => {
+    const f = window.tailscaleFixture as any;
+    f.setLocale("en");
+    f.state.failError = "desktop_host_operation_failed|exit=1|reason=no_tailscale";
+    f.render();
+  });
+  await page.getByRole("button", { name: "Remote access with Tailscale", exact: true }).click();
+  await page.getByRole("button", { name: "Generate Tailscale QR code", exact: true }).click();
+  await expect(page.getByRole("alert")).toHaveText("No Tailscale network interface was detected. If you use built-in Tailscale in Surge or similar, enter this computer’s Tailscale address under \"Enter address manually\".");
+  const enDisclosure = page.locator("details[open]");
+  await expect(enDisclosure).toBeVisible();
+  await expect(enDisclosure.locator("summary")).toHaveText("Using built-in Tailscale in Surge or similar? Enter address manually");
+  await expect(enDisclosure).toContainText("For Tailscale setups without a system network interface. Your proxy must allow inbound access from other devices and forward connections to this computer (enable allow-peer-access in Surge).");
+  const enInput = page.getByLabel("This computer’s Tailscale address", { exact: true });
+  await expect(enInput).toBeVisible();
+  await expect(enInput).toHaveAttribute("placeholder", "100.x.x.x or *.ts.net domain");
+  await page.evaluate(() => { (window.tailscaleFixture as any).state.failError = ""; });
+  await enInput.fill("100.64.0.1");
+  await page.getByRole("button", { name: "Generate Tailscale QR code", exact: true }).click();
+  await expect(page.getByRole("img", { name: "Connection QR code", exact: true })).toBeVisible();
+  await expect(page.getByText("This computer’s endpoint is ready. Whether your phone can connect also depends on whether your proxy allows inbound access—scan the QR code on your phone to verify.", { exact: true })).toBeVisible();
+});
+
+test("manual Tailscale rework: DeviceInviteCode handoff shows proxy readiness note only for prepared App route", async ({ page }) => {
+  await page.evaluate(ca => {
+    const f = window.tailscaleFixture as any;
+    f.shared.splice(0, f.shared.length,
+      { name: "Direct", url: "https://192.168.10.20:8788", certificateAuthority: ca },
+      { name: "VPS", url: "https://relay.example.test" },
+    );
+    f.state.local = { lan: { enabled: true, listening: true }, tailscale: { enabled: false, listening: false } };
+    f.renderDeviceInvite();
+  }, certificateAuthority);
+  await expect(page.getByRole("img", { name: "连接二维码", exact: true })).toBeVisible();
+  await page.getByText("其他连接方式", { exact: true }).click();
+  await page.getByRole("button", { name: "设置其他连接方式", exact: true }).click();
+  await page.getByRole("button", { name: "Tailscale 异地连接", exact: true }).click();
+  await page.getByText("使用 Surge 等内置 Tailscale？手动填写地址", { exact: true }).click();
+  await page.getByLabel("本机的 Tailscale 地址", { exact: true }).fill("100.64.0.1");
+  await page.getByRole("button", { name: "生成 Tailscale 二维码", exact: true }).click();
+
+  const noteText = "已确认本机入口就绪；手机能否连上，还取决于代理是否允许接入，请用手机扫码确认。";
+  await expect(page.getByRole("img", { name: "连接二维码", exact: true })).toBeVisible();
+  await expect(page.getByText(noteText, { exact: true })).toBeVisible();
+  await expect.poll(async () => parsePairingLink(await page.evaluate(() => window.tailscaleFixture.decode()))).toMatchObject({
+    kind: "connect",
+    routes: [
+      { name: "Tailscale", url: "https://100.64.0.1:8788", certificateAuthority },
+      { name: "VPS", url: "https://relay.example.test" },
+    ],
+  });
+
+  // Switching to another route hides the manual Tailscale note.
+  const routeSelect = page.getByRole("combobox", { name: "新设备通过什么网络连接？" });
+  await routeSelect.selectOption("https://192.168.10.20:8788");
+  await expect(page.getByText(noteText, { exact: true })).toHaveCount(0);
+
+  // Switching back to the prepared route restores the note; switching target to browser hides it.
+  await routeSelect.selectOption("https://100.64.0.1:8788");
+  await expect(page.getByText(noteText, { exact: true })).toBeVisible();
+  await page.getByRole("button", { name: "浏览器", exact: true }).click();
+  await expect(page.getByText(noteText, { exact: true })).toHaveCount(0);
+});
+
+test("manual Tailscale rework: invalid address while disclosure collapsed auto-expands, focuses input, and links alert via aria-describedby", async ({ page }) => {
+  await page.getByRole("button", { name: "Tailscale 异地连接", exact: true }).click();
+  const disclosure = page.locator("details", { hasText: "使用 Surge 等内置 Tailscale？手动填写地址" });
+  await disclosure.locator("summary").click();
+  const input = page.getByLabel("本机的 Tailscale 地址", { exact: true });
+  await input.fill("192.168.1.2");
+  // Collapse the disclosure before clicking generate.
+  await disclosure.locator("summary").click();
+  await expect(disclosure).not.toHaveAttribute("open", "");
+  await page.getByRole("button", { name: "生成 Tailscale 二维码", exact: true }).click();
+
+  await expect(disclosure).toHaveAttribute("open", "");
+  const alert = page.getByRole("alert");
+  await expect(alert).toBeVisible();
+  await expect(input).toHaveAttribute("aria-invalid", "true");
+  await expect(input).toBeFocused();
+  const describedBy = await input.getAttribute("aria-describedby");
+  expect(describedBy).toBeTruthy();
+  await expect(alert).toHaveAttribute("id", describedBy!);
+  expect(await page.evaluate(() => window.tailscaleFixture.state.calls)).toEqual([]);
+});
+
+test("manual Tailscale rework: switching method clears the entered manual address so next generate omits tailscaleAddress", async ({ page }) => {
+  await page.getByRole("button", { name: "Tailscale 异地连接", exact: true }).click();
+  await page.getByText("使用 Surge 等内置 Tailscale？手动填写地址", { exact: true }).click();
+  await page.getByLabel("本机的 Tailscale 地址", { exact: true }).fill("100.64.0.1");
+  await page.getByRole("button", { name: "同一 Wi-Fi", exact: true }).click();
+  await page.getByRole("button", { name: "Tailscale 异地连接", exact: true }).click();
+  await page.getByRole("button", { name: "生成 Tailscale 二维码", exact: true }).click();
+  await expect(page.getByRole("img", { name: "连接二维码", exact: true })).toBeVisible();
+  const requests = await page.evaluate(() => (window.tailscaleFixture as any).state.requests as Array<{ action: string; device?: Record<string, unknown> }>);
+  expect(requests).toEqual([{ action: "tailscale", device: { ifBusy: "report" } }]);
+});
+
+test("manual Tailscale rework: LocalConnectionSettings keeps generic error on no_tailscale without mentioning manual input", async ({ page }) => {
+  await page.evaluate(() => {
+    const f = window.tailscaleFixture as any;
+    f.state.failError = "desktop_host_operation_failed|exit=1|reason=no_tailscale";
+    f.renderSettings();
+  });
+  await settings(page, "tailscale");
+  await page.getByRole("button", { name: "开启 Tailscale 访问", exact: true }).click();
+  const alert = page.getByRole("alert");
+  await expect(alert).toHaveText("未能建立 Tailscale 连接。请确认电脑已安装并连接 Tailscale，然后重试。");
+});
+
+test("manual Tailscale rework: runtime_update_required with manual address shows host runtime upgrade guidance", async ({ page }) => {
+  await page.getByRole("button", { name: "Tailscale 异地连接", exact: true }).click();
+  await page.getByText("使用 Surge 等内置 Tailscale？手动填写地址", { exact: true }).click();
+  await page.getByLabel("本机的 Tailscale 地址", { exact: true }).fill("100.64.0.1");
+  await page.evaluate(() => { (window.tailscaleFixture as any).state.failError = "desktop_host_operation_failed|exit=1|reason=runtime_update_required"; });
+  await page.getByRole("button", { name: "生成 Tailscale 二维码", exact: true }).click();
+  await expect(page.getByRole("alert")).toHaveText("正在运行的主机组件与此 App 不兼容，请更新主机组件。原身份、授权和聊天记录保留。");
+});

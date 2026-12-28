@@ -7,6 +7,14 @@
 .pairing-network-choice button[aria-pressed="true"] { color: var(--accent); border-color: var(--accent); background: var(--accent-soft); }
 .tailscale-instructions { padding-left: 22px; line-height: 1.65; }
 .tailscale-instructions li + li { margin-top: 6px; }
+.tailscale-manual-disclosure { margin: 10px 0 12px; padding: 10px 12px; border: 1px solid var(--border); border-radius: 10px; background: var(--surface-alt); min-width: 0; }
+.tailscale-manual-disclosure summary { cursor: pointer; font-size: 13px; font-weight: 550; line-height: 1.45; overflow-wrap: anywhere; }
+.tailscale-manual-body { display: grid; gap: 8px; margin-top: 10px; min-width: 0; }
+.tailscale-manual-field { display: grid; gap: 6px; font-size: 13px; min-width: 0; }
+.tailscale-manual-field input { width: 100%; min-width: 0; min-height: 40px; box-sizing: border-box; }
+.tailscale-manual-body > .settings-note { margin: 0; font-size: 12px; line-height: 1.55; overflow-wrap: anywhere; }
+.tailscale-manual-error { margin: 0; font-size: 12px; line-height: 1.5; overflow-wrap: anywhere; }
+.tailscale-manual-ready-note { margin: 8px 0 4px; font-size: 12px; line-height: 1.55; overflow-wrap: anywhere; }
 .desktop-host-lead { font-weight: 550; }
 .desktop-host-notes { color: var(--muted); font-size: 13px; line-height: 1.6; }
 .desktop-host-notes > p { margin: 0 0 4px; }

@@ -88,6 +88,10 @@ pub fn operation_error(exit: Option<i32>, stderr: &[u8]) -> String {
         "tls_unexpected_service"
     } else if text.contains("desktop_host_tls_cert_invalid") {
         "tls_cert_invalid"
+    } else if text.contains("desktop_host_no_tailscale") {
+        "no_tailscale"
+    } else if text.contains("desktop_host_tailscale_interface_present") {
+        "tailscale_interface_present"
     } else if text.contains("desktop_host_start_failed") || text.contains("Hub did not become ready") {
         "host_not_ready"
     } else if text.contains("desktop_host_selected_runtime_failed") {
@@ -139,6 +143,8 @@ mod tests {
             ("desktop_host_tls_wrong_host", "tls_wrong_host"),
             ("desktop_host_tls_unexpected_service", "tls_unexpected_service"),
             ("desktop_host_tls_cert_invalid", "tls_cert_invalid"),
+            ("desktop_host_no_tailscale", "no_tailscale"),
+            ("desktop_host_tailscale_interface_present", "tailscale_interface_present"),
             ("Hub did not become ready. Inspect hub service logs.", "host_not_ready"),
             ("desktop_host_selected_runtime_failed", "selected_runtime_failed"),
             ("Only URLs with a scheme in: file, data, and node are supported by the default ESM loader. Received protocol 'c:'", "module_url_invalid"),

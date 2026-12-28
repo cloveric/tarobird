@@ -34,6 +34,7 @@ export type DesktopHostAccessReady = (
   candidates?: NetworkCandidateMeta[],
   windowsFirewall?: WindowsFirewallStatus,
   routeConflicts?: HostRouteSelfCheckEntry[],
+  manualTailscale?: boolean,
 ) => void;
 
 /** Work that restarting this computer's host would interrupt. `bots: 0` means
@@ -45,6 +46,17 @@ const hostBusy = (value: unknown): HostBusy | undefined => {
   return { bots: typeof bots === "number" && Number.isSafeInteger(bots) && bots > 0 ? bots : 0, needsAnswer: needsAnswer === true };
 };
 const IDLE_CHECK_MS = 3000, IDLE_RETRY_MS = 30_000;
+
+export type DesktopHostTailscaleErrorReason = "no_tailscale" | "tailscale_interface_present" | "runtime_update_required";
+
+function parseDesktopHostTailscaleError(cause: unknown): DesktopHostTailscaleErrorReason | undefined {
+  const raw = typeof cause === "string" ? cause : cause instanceof Error ? cause.message : "";
+  if (!raw) return undefined;
+  if (raw.includes("tailscale_interface_present")) return "tailscale_interface_present";
+  if (raw.includes("no_tailscale")) return "no_tailscale";
+  if (raw.includes("runtime_update_required") || raw.includes("desktop_host_update_required")) return "runtime_update_required";
+  return undefined;
+}
 
 /** Shared explicit listener preparation for invitations and connection settings. */
 export function useDesktopHostAccess({
@@ -81,6 +93,8 @@ export function useDesktopHostAccess({
   // still succeed afterwards and hand the invitation to the parent view.
   const [publicationFailed, setPublicationFailed] = useState(false);
   const [busy, setBusy] = useState(false), [error, setError] = useState("");
+  const [errorReason, setErrorReason] = useState<DesktopHostTailscaleErrorReason>();
+  const [manualTailscale, setManualTailscale] = useState(false);
   // Opening the connection restarts the host. `blocked` asks what to do about
   // the work this would interrupt; `waiting` opens it once that work is done.
   const [blocked, setBlocked] = useState<HostBusy>(), [waiting, setWaiting] = useState(false);
@@ -138,29 +152,32 @@ export function useDesktopHostAccess({
     const route = routes[selected];
     if (purpose === "pairing" && route && publishedRoute === route.url && announced.current !== route.url) {
       announced.current = route.url;
-      onReady?.(route, unavailableRouteCount, routes, candidates, windowsFirewall, routeConflicts);
+      onReady?.(route, unavailableRouteCount, routes, candidates, windowsFirewall, routeConflicts, manualTailscale);
     }
-  }, [purpose, routes, candidates, windowsFirewall, routeConflicts, selected, publishedRoute, unavailableRouteCount, onReady]);
+  }, [purpose, routes, candidates, windowsFirewall, routeConflicts, manualTailscale, selected, publishedRoute, unavailableRouteCount, onReady]);
 
   const operationBusy = busy || publishingRoute || !!routes[selected] && publishedRoute !== routes[selected]!.url && !error && !!connection;
   useEffect(() => { busyChange?.(operationBusy); return () => busyChange?.(false); }, [operationBusy, busyChange]);
 
   const operation = useRef(0), preparing = useRef(false);
+  const pendingTailscaleAddress = useRef<string | undefined>(undefined);
   useEffect(() => {
     setRoutes([]); setCandidates([]); setWindowsFirewall(undefined); setRouteConflicts([]);
-    setSelected(-1); setUnavailableRouteCount(0); setError(""); setPublicationFailed(false); setBusy(false);
+    setSelected(-1); setUnavailableRouteCount(0); setError(""); setErrorReason(undefined); setManualTailscale(false); setPublicationFailed(false); setBusy(false);
     setBlocked(undefined); setWaiting(false); setPortConflict(false);
     preparing.current = false;
+    pendingTailscaleAddress.current = undefined;
     return () => { ++operation.current; };
   }, [hubKey]);
 
   /** "interrupt" restarts at once, whatever is running; only the user's own
    * choice in the question above may ask for it. `after` delays the restart. */
-  async function prepare(work: "ask" | "interrupt" = "ask", after?: Promise<unknown>) {
+  async function prepare(work: "ask" | "interrupt" = "ask", after?: Promise<unknown>, options?: { tailscaleAddress?: string }) {
     if (preparing.current || operationBusy || disabled) return;
     preparing.current = true; const current = ++operation.current;
+    if (options !== undefined) pendingTailscaleAddress.current = options.tailscaleAddress;
     if (work === "interrupt") { setBlocked(undefined); setWaiting(false); }
-    setBusy(true); setPortConflict(false); setError(""); setPublicationFailed(false); setRoutes([]); setCandidates([]); setWindowsFirewall(undefined); setRouteConflicts([]);
+    setBusy(true); setPortConflict(false); setError(""); setErrorReason(undefined); setManualTailscale(false); setPublicationFailed(false); setRoutes([]); setCandidates([]); setWindowsFirewall(undefined); setRouteConflicts([]);
     setSelected(-1); setUnavailableRouteCount(0); setPublishedRoute("");
     try {
       await after;
@@ -169,21 +186,29 @@ export function useDesktopHostAccess({
       if (current !== operation.current) return;
       if (!local.running || local.publicKey !== hubKey) throw new Error("not_local_host");
       const changePort = changeTailscalePort && purpose === "pairing" && method === "tailscale";
-      const device = { ...(work === "ask" ? { ifBusy: "report" } : {}), ...(changePort ? { reallocatePort: true } : {}) };
+      const tailscaleAddress = method === "tailscale" && !changePort ? pendingTailscaleAddress.current : undefined;
+      const device = {
+        ...(work === "ask" ? { ifBusy: "report" } : {}),
+        ...(changePort ? { reallocatePort: true } : {}),
+        ...(tailscaleAddress ? { tailscaleAddress } : {}),
+      };
+      const hasDevice = Object.keys(device).length > 0;
       const result = await invoke<{
         running: boolean;
         publicKey: string;
         routes: Route[];
+        manualTailscale?: boolean;
         candidates?: unknown[];
         windowsFirewall?: unknown;
         unavailableRouteCount?: number;
         routeConflicts?: unknown[];
         busy?: unknown;
-      }>("desktop_host", { action: method, ...(work === "ask" || changePort ? { device } : {}) });
+      }>("desktop_host", { action: method, ...(hasDevice ? { device } : {}) });
       if (current !== operation.current) return;
       const running = hostBusy(result.busy);
       setBlocked(running);
       if (running) return;
+      pendingTailscaleAddress.current = undefined;
       setWaiting(false);
       if (!result.running || result.publicKey !== hubKey || !result.routes.length) throw new Error("invalid_host");
       const readyRoutes = result.routes.map((route) => routesSchema.parse([route])[0]!);
@@ -206,6 +231,7 @@ export function useDesktopHostAccess({
       setCandidates(parsedCandidates);
       setWindowsFirewall(parsedFirewall?.success ? parsedFirewall.data : undefined);
       setRouteConflicts(parsedConflicts);
+      setManualTailscale(method === "tailscale" && result.manualTailscale === true);
       const omitted = Number.isSafeInteger(result.unavailableRouteCount) && result.unavailableRouteCount! > 0 ? result.unavailableRouteCount! : 0;
       setUnavailableRouteCount(omitted);
 
@@ -223,9 +249,16 @@ export function useDesktopHostAccess({
       }
     } catch (cause) {
       if (current !== operation.current) return;
+      pendingTailscaleAddress.current = undefined;
       setBlocked(undefined); setWaiting(false);
       if (cause instanceof Error && ["not_local_host", "invalid_host"].includes(cause.message)) {
         setError(t("请先启动当前电脑上的主机，并确认正在为这台主机添加设备。"));
+        return;
+      }
+      const tailscaleReason = method === "tailscale" ? parseDesktopHostTailscaleError(cause) : undefined;
+      if (tailscaleReason) {
+        setErrorReason(tailscaleReason);
+        setError(t("未能建立 Tailscale 连接。请确认电脑已安装并连接 Tailscale，然后重试。"));
         return;
       }
       let conflictEntry: { reason: HostRouteSelfCheckEntry["reason"]; port?: number } | undefined;
@@ -275,13 +308,14 @@ export function useDesktopHostAccess({
 
   function chooseMethod(value: "network" | "tailscale") {
     if (operationBusy || disabled || value === method) return;
-    setMethod(value); setPortConflict(false); setPublicationFailed(false); setRoutes([]); setCandidates([]); setWindowsFirewall(undefined); setRouteConflicts([]);
-    setSelected(-1); setUnavailableRouteCount(0); setPublishedRoute(""); setError("");
+    pendingTailscaleAddress.current = undefined;
+    setMethod(value); setPortConflict(false); setPublicationFailed(false); setManualTailscale(false); setRoutes([]); setCandidates([]); setWindowsFirewall(undefined); setRouteConflicts([]);
+    setSelected(-1); setUnavailableRouteCount(0); setPublishedRoute(""); setError(""); setErrorReason(undefined);
   }
 
   function chooseRoute(index: number) {
     if (busy || publishingRoute || disabled || !Number.isInteger(index) || !routes[index] || index === selected) return;
-    setError(""); setPublicationFailed(false); setSelected(index); setPublishedRoute("");
+    setError(""); setErrorReason(undefined); setPublicationFailed(false); setSelected(index); setPublishedRoute("");
     savePreferredPairingAddress(hubKey, routes[index]!.url);
   }
 
@@ -298,16 +332,18 @@ export function useDesktopHostAccess({
     unavailableRouteCount,
     publishedRoute,
     publicationFailed,
+    manualTailscale,
     busy,
     publishingRoute,
     operationBusy,
     error,
+    errorReason,
     prepare,
     blocked,
     waiting,
     /** Open the connection by itself as soon as the running work is done. */
     waitForIdle: () => { if (blocked) setWaiting(true); },
     /** Leave everything as it is. */
-    keepRunning: () => { setBlocked(undefined); setWaiting(false); },
+    keepRunning: () => { pendingTailscaleAddress.current = undefined; setBlocked(undefined); setWaiting(false); },
   };
 }
