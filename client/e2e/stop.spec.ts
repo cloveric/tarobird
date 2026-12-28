@@ -139,7 +139,12 @@ test("phone stop reaches an online group Bot within one second, preserves its qu
     await clickAppAction(desktop, "停止此话题的所有成员");
     await expect.poll(() => aborted.has("topic")).toBe(true);
     await expect(phone.locator(".native-run-status").getByText("已停止", { exact: true }).first()).toBeVisible();
-    for (const page of [desktop, phone]) await select(page, group.title);
+    await select(desktop, group.title);
+    // Tapping the group in the phone inbox can reopen the latest unread topic
+    // while its stop receipt syncs. Explicitly return to the default discussion.
+    await phone.getByRole("button", { name: /全部话题$/ }).click();
+    await phone.getByRole("dialog", { name: "群内话题", exact: true }).getByRole("button", { name: /^默认讨论/ }).click();
+    await expect(phone.getByRole("heading", { name: group.title, exact: true, level: 1 })).toBeVisible();
     const png = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jI1EAAAAASUVORK5CYII=", "base64");
     await desktop.locator('input[type="file"][multiple]').setInputFiles({ name: "待分析图片.png", mimeType: "image/png", buffer: png });
     await send(desktop, "图片与文字一起发送，随后取消");
