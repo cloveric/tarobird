@@ -129,9 +129,79 @@ impl CodexAppServerAdapter {
         self.thread_observed_speed.borrow_mut().insert(thread_id.to_owned(), speed);
     }
 
+    /// A running app-server can be shared by long-lived goals and ordinary chats.
+    /// Update foreground threads now. Idle threads catch up on their next use.
+    pub(super) async fn apply_speed(&self, session_id: Option<&str>, tier: SpeedTier) -> ObservedSpeed {
+        if self.initialize_promise.borrow().is_none() {
+            return ObservedSpeed::default();
+        }
+        self.live_speed.set(Some(tier));
+        self.speed_changes.borrow_mut().clear();
+        let mut ids = self.active_turn_entries.borrow().clone();
+        ids.extend(self.pending_turns.borrow().keys().cloned());
+        ids.extend(self.goal_watchers.borrow().keys().cloned());
+        ids.extend(session_id.map(str::to_owned));
+        futures_util::future::join_all(ids.iter().map(|id| self.sync_thread_speed(id))).await;
+        self.speed_state(session_id).unwrap_or_default()
+    }
+
+    fn requested_tier(&self) -> Option<SpeedTier> {
+        self.live_speed.get().or(self.current_model_settings.borrow().service_tier).filter(|tier| *tier != SpeedTier::Follow)
+    }
+
+    /// The native update applies to subsequent turns, including autonomous goal
+    /// continuations. Never interrupt or resubmit a turn or reprice its captured usage.
+    async fn sync_thread_speed(&self, id: &str) {
+        let Some(tier) = self.live_speed.get() else { return };
+        if tier == SpeedTier::Follow || !self.loaded_threads.borrow().contains(id) || self.side_threads.borrow().contains_key(id) {
+            return;
+        }
+        if self.thread_observed_speed.borrow().get(id).is_some_and(|speed| speed.requested == Some(tier) && speed.service_tier == tier) {
+            return;
+        }
+        let existing = self.speed_changes.borrow().get(id).cloned();
+        if let Some(change) = existing {
+            let _ = change.await;
+            return;
+        }
+        let method = "thread/settings/update";
+        let request = self.request(method, json!({"threadId": id, "serviceTier": tier.as_str()}), RequestOptions::named(method, 1500));
+        let (adapter, thread_id, generation) = (self.clone(), id.to_owned(), self.child_generation.get());
+        let change = Promise::start(async move {
+            // Old CLIs may reject this method. Keep the observed tier in that case
+            // and allow normal startup with the saved config when the child is idle.
+            if request.await.is_ok() && generation == adapter.child_generation.get() {
+                adapter.confirm_thread_speed(&thread_id, tier);
+            }
+            Ok(())
+        });
+        self.speed_changes.borrow_mut().insert(id.to_owned(), change.clone());
+        let _ = change.clone().await;
+        let mut changes = self.speed_changes.borrow_mut();
+        if changes.get(id).is_some_and(|current| current.same(&change)) {
+            changes.remove(id);
+        }
+    }
+
+    // A notification can arrive after the RPC timed out. Ignore stale settings,
+    // side sessions and unrelated unsolicited changes.
+    pub(super) fn confirm_thread_speed(&self, id: &str, tier: SpeedTier) {
+        if self.live_speed.get() != Some(tier) || !self.loaded_threads.borrow().contains(id) || self.side_threads.borrow().contains_key(id) {
+            return;
+        }
+        let model = self.thread_baseline_model.borrow().get(id).cloned();
+        self.thread_observed_speed.borrow_mut().insert(id.to_owned(), ThreadSpeed { model, requested: Some(tier), service_tier: tier });
+    }
+
     pub(super) fn speed_state(&self, session_id: Option<&str>) -> Option<ObservedSpeed> {
         let observed = session_id.and_then(|session_id| self.thread_observed_speed.borrow().get(session_id).cloned());
-        let deferred = self.deferred_config_warning_key.borrow().is_some();
+        let deferred = match self.live_speed.get() {
+            Some(tier) => {
+                session_id.is_some_and(|id| self.loaded_threads.borrow().contains(id))
+                    && observed.as_ref().and_then(|state| state.requested).unwrap_or(SpeedTier::Follow) != tier
+            }
+            None => self.deferred_config_warning_key.borrow().is_some(),
+        };
         if observed.is_none() && !deferred {
             return None;
         }
@@ -190,7 +260,7 @@ impl CodexAppServerAdapter {
         if wants_wake(app_tools) {
             config.insert(WAKE_ON_AGENT_MESSAGES.to_owned(), true.into());
         }
-        let requested_tier = self.current_model_settings.borrow().service_tier;
+        let requested_tier = self.requested_tier();
         let dynamic_tools = app_tools.map(|tools| {
             let tools = tools.definitions.iter();
             tools
@@ -213,6 +283,9 @@ impl CodexAppServerAdapter {
         self.record_observed_thread_speed(thread_id, &result, requested_tier);
         self.unused_threads.borrow_mut().insert(thread_id.to_owned());
         self.thread_loaded(thread_id, &result);
+        if requested_tier != self.requested_tier() {
+            self.sync_thread_speed(thread_id).await;
+        }
         if let Some(tools) = app_tools {
             // A failed capability receipt must not lose a newly created session. The
             // next is_registered check selects the compatible prompt for that thread.
@@ -226,6 +299,7 @@ impl CodexAppServerAdapter {
 
     pub(super) async fn ensure_thread_loaded(&self, thread_id: &str, cwd: &str, enable_wake: bool) -> Res<String> {
         if self.loaded_threads.borrow().contains(thread_id) {
+            self.sync_thread_speed(thread_id).await;
             return Ok(thread_id.to_owned());
         }
         let request_generation = self.child_generation.get();
@@ -240,7 +314,15 @@ impl CodexAppServerAdapter {
         // config. Supply the running Bot's explicit choices again at resume.
         let settings = self.current_model_settings.borrow().clone();
         let previous = self.thread_observed_speed.borrow().get(thread_id).map(|speed| speed.service_tier);
-        let resume_tier = settings.service_tier.or_else(|| previous.filter(|tier| *tier != SpeedTier::Default).map(|_| SpeedTier::Default));
+        let requested_tier = self.requested_tier();
+        let resume_tier = if requested_tier.is_none() && previous.is_some_and(|tier| tier != SpeedTier::Default) {
+            // Replacing an older per-thread override must preserve a non-standard
+            // user default when the Bot switches back to following the CLI.
+            let defaults = tb_engine_kit::user_defaults::load_codex_user_defaults(&self.child_env).await;
+            Some(normalize_codex_service_tier(defaults.service_tier.map(Value::from).as_ref()).unwrap_or(SpeedTier::Default))
+        } else {
+            requested_tier
+        };
         let mut config = Map::clone(&*self.managed_search_config(cwd).await?);
         if enable_wake {
             config.insert(WAKE_ON_AGENT_MESSAGES.to_owned(), true.into());
@@ -270,10 +352,13 @@ impl CodexAppServerAdapter {
         if enable_wake {
             self.wake_enabled_threads.borrow_mut().insert(resumed.to_owned());
         }
-        self.record_observed_thread_speed(resumed, &result, settings.service_tier);
+        self.record_observed_thread_speed(resumed, &result, requested_tier);
         self.resumed_threads.borrow_mut().insert(resumed.to_owned());
         self.unused_threads.borrow_mut().remove(resumed);
         self.thread_loaded(resumed, &result);
+        if requested_tier != self.requested_tier() {
+            self.sync_thread_speed(resumed).await;
+        }
         Ok(resumed.to_owned())
     }
 

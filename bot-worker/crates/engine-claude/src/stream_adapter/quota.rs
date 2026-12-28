@@ -356,6 +356,12 @@ impl ClaudeStreamAdapter {
     /// CLI's own account check has returned, so a result may turn it off (extra_usage_disabled). A frame
     /// without the field leaves the earlier answer in place; `cooldown` is a temporary pause.
     pub(super) fn observe_fast_mode(&self, worker: &Worker, frame: &Value, turn_result: bool) {
+        if worker.skip_fast_mode_result.get() {
+            if turn_result {
+                worker.skip_fast_mode_result.set(false);
+            }
+            return;
+        }
         let Some(state) = frame.str_prop("fast_mode_state").filter(|state| matches!(*state, "on" | "off" | "cooldown")) else { return };
         let reason = frame.str_prop("fast_mode_disabled_reason").map(trim).filter(|reason| !reason.is_empty()).map(|reason| head16(reason, 160).to_owned());
         worker.observed_fast_mode_on.set(Some(state == "on"));
@@ -364,8 +370,8 @@ impl ClaudeStreamAdapter {
             "on" => None,
             _ => reason.clone(),
         };
-        // Only a process launched with the Fast opt-in answers for the account; without it the CLI says sdk_opt_in_required.
-        if worker.fast_mode != Some(true) || state == "cooldown" {
+        // Only an opted-in process answers for the account; otherwise it reports sdk_opt_in_required.
+        if worker.fast_mode.get() != Some(true) || state == "cooldown" {
             return;
         }
         let model = worker.observed_model.read().filter(|model| !model.is_empty());
@@ -389,16 +395,17 @@ impl ClaudeStreamAdapter {
                 ..ObservedSpeed::default()
             });
         };
-        let deferred = filled(worker.deferred_settings_key.borrow().as_deref()).is_some();
+        let deferred = worker.speed_setting_deferred.get() || filled(worker.deferred_settings_key.borrow().as_deref()).is_some();
         let busy = worker.pending_turn.borrow().is_some() || worker.continuation_turn.borrow().is_some() || worker.stop_fence.borrow().is_some();
         let on = worker.observed_fast_mode_on.get();
         let fast = |on| if on { SpeedTier::Fast } else { SpeedTier::Default };
-        let fallback = worker.fast_mode == Some(true) && on == Some(false);
+        let configured = worker.fast_mode.get();
+        let fallback = configured == Some(true) && on == Some(false);
         Some(ObservedSpeed {
             live: true,
             model: worker.observed_model.read().filter(|model| !model.is_empty()),
-            configured: Some(worker.fast_mode.map_or(SpeedTier::Follow, fast)),
-            effective: Some(fast(on.unwrap_or(worker.fast_mode == Some(true)))),
+            configured: Some(configured.map_or(SpeedTier::Follow, fast)),
+            effective: Some(fast(on.unwrap_or(configured == Some(true)))),
             effective_status: Some(match on {
                 _ if fallback => "fallback",
                 Some(true) => "active",

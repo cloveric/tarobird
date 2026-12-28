@@ -12,7 +12,7 @@ use tb_config::workspace_settings::workspace_settings;
 use tb_config::{ActiveTurns, DeepSeekRead};
 use tb_core::card_actions::{render_core_conversation_stop, stop_core_conversation, stop_core_run_for_message};
 use tb_core::shared::session_commands::release_conversation_sessions;
-use tb_core_api::{BridgeSetSpeed, CoreChannel, SendInput, SendOptions};
+use tb_core_api::{BridgeSetSpeed, ConversationScope, CoreChannel, SendInput, SendOptions};
 use tb_engine_api::SettingsCancellation;
 use tb_engine_codex::codex_picker_catalog::CatalogRequest;
 use tb_engine_deepseek::deepseek_source_settings::deepseek_source_settings;
@@ -216,21 +216,25 @@ impl Service {
         }
     }
 
-    /// The running engine of one conversation.
-    fn speed_session(&self, conversation_key: String) -> SpeedSessionBridge {
-        let chat_id = stable_core_numeric_id(&conversation_key);
+    /// Bot settings can also reach the running engine without selecting a conversation.
+    fn speed_session(&self, conversation_key: Option<String>) -> SpeedSessionBridge {
+        let scope = conversation_key.as_ref().map(|key| ConversationScope::new(stable_core_numeric_id(key), key.clone()));
         let (reader, writer) = (self.parts().bridge.clone(), self.parts().bridge.clone());
-        let read_key = conversation_key.clone();
+        let apply: tb_config::speed_settings::ApplySpeed = Rc::new(move |tier, cancel, expected_model| {
+            let bridge = writer.clone();
+            let input = BridgeSetSpeed { scope: scope.clone(), tier, cancel, expected_model };
+            Box::pin(async move { bridge.set_speed_state(input).await })
+        });
         SpeedSessionBridge {
-            get_speed_state: Some(Rc::new(move || {
-                let (bridge, key) = (reader.clone(), read_key.clone());
-                Box::pin(async move { bridge.get_speed_state(chat_id, &key).await })
-            })),
-            set_speed_state: Some(Rc::new(move |tier, cancel, expected_model| {
-                let bridge = writer.clone();
-                let input = BridgeSetSpeed { chat_id, conversation_key: conversation_key.clone(), tier, cancel, expected_model };
-                Box::pin(async move { bridge.set_speed_state(input).await })
-            })),
+            get_speed_state: conversation_key.map(|key| -> tb_config::speed_settings::GetSpeed {
+                let chat_id = stable_core_numeric_id(&key);
+                Rc::new(move || {
+                    let (bridge, key) = (reader.clone(), key.clone());
+                    Box::pin(async move { bridge.get_speed_state(chat_id, &key).await })
+                })
+            }),
+            set_speed_state: Some(apply.clone()),
+            apply_saved_speed: Some(apply),
         }
     }
 
@@ -275,16 +279,13 @@ impl Service {
         if write {
             self.channel.wait_for_pending_turn_startups(Some(meta)).await?;
         }
-        let session = input.str_prop("conversationId").map(|id| {
-            let conversation_key = build_core_conversation_key(id, None);
-            self.speed_session(conversation_key)
-        });
+        let session = input.str_prop("conversationId").map(|id| build_core_conversation_key(id, None));
         let request = SpeedRequest {
             state_dir: self.options.state_dir.clone(),
             engine: self.options.engine,
             active_turns: active,
             conversation_scoped: session.is_some(),
-            session_bridge: session.unwrap_or_default(),
+            session_bridge: self.speed_session(session),
             cancel: write.then(|| cancellation(meta)),
             patch: write.then_some(input),
             env: None,

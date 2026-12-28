@@ -59,8 +59,11 @@ impl SpeedChange<'_> {
         Ok(Some(left.unwrap_or(QUICK_COMMAND_TIMEOUT_MS).min(QUICK_COMMAND_TIMEOUT_MS)))
     }
 
-    fn is_busy(&self) -> bool {
-        self.worker.active_turn.borrow().is_some() || is_omp_state_busy(&self.worker.state())
+    // Dedicated Fast/Slow RPCs are independent of prompt streaming. Ultrafast
+    // uses a prompt whose command_output would mix into a running answer.
+    fn can_change_during_run(&self) -> bool {
+        let state = self.worker.state();
+        state.bool_prop("isCompacting") != Some(true)
     }
 
     fn is_available(&self) -> bool {
@@ -79,7 +82,7 @@ impl SpeedChange<'_> {
 
     fn begin_live_commit(&self) -> Res<Option<u64>> {
         let budget = self.command_budget()?;
-        if self.is_busy() {
+        if !self.can_change_during_run() {
             return Err(JsError::new("speed_session_busy"));
         }
         if !self.is_available() {
@@ -125,6 +128,9 @@ impl SpeedChange<'_> {
                     return Ok(Err(failed_with("speed_unsupported", "This OMP version does not offer the /ultrafast command.")));
                 }
                 self.refresh().await?;
+                if self.worker.active_turn.borrow().is_some() || is_omp_state_busy(&self.worker.state()) {
+                    return Ok(Err(failed("speed_session_busy")));
+                }
                 let applied = run_local_builtin_speed_command(self.worker, "/ultrafast on", self.begin_live_commit()?).await;
                 self.assert_active()?;
                 let output = match applied {
@@ -385,15 +391,12 @@ impl OmpRpcAdapter {
             return Ok(Ok(ObservedSpeed { live: false, configured: Some(tier), ..ObservedSpeed::default() }));
         };
         let mut change = SpeedChange { adapter: &self, session_id, worker: &worker, cancel, opening_model: None, commit: OnceCell::new() };
-        if change.is_busy() {
-            return Ok(Err(failed("speed_session_busy")));
-        }
         let refreshed = change.refresh().await;
         change.assert_active()?;
         if refreshed.is_err() {
             return Ok(Err(failed("speed_session_unavailable")));
         }
-        if change.is_busy() {
+        if !change.can_change_during_run() {
             return Ok(Err(failed("speed_session_busy")));
         }
         if !change.is_available() {

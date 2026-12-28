@@ -33,7 +33,10 @@ pub type ApplySpeed = Rc<dyn Fn(SpeedTier, Option<SettingsCancellation>, Option<
 #[derive(Clone, Default)]
 pub struct SpeedSessionBridge {
     pub get_speed_state: Option<GetSpeed>,
+    // OMP's session setter owns its own persistence and cancellation.
     pub set_speed_state: Option<ApplySpeed>,
+    // Bot-wide updates are applied only after the config file commit.
+    pub apply_saved_speed: Option<ApplySpeed>,
 }
 
 pub struct SpeedRequest {
@@ -218,6 +221,26 @@ async fn settings(sources: &ModelSources, request: SpeedRequest) -> Outcome<Valu
         }
         put_nonce(&mut config, "_clientSpeedRevision");
         write_settings_json_atomically(&file, &config, cancel.as_ref(), Some(&assert_fresh)).await?;
+        // Serialize live updates in the same order as durable writes. A disconnected
+        // client or an older CLI cannot undo a setting that has already committed.
+        let mut observed = observed;
+        if matches!(engine, Engine::Codex | Engine::Claude)
+            && let Some(set) = &bridge.apply_saved_speed
+        {
+            // "Follow" must resolve against the user's CLI defaults, not the old
+            // process flags (which can still force Fast).
+            let target = if engine == Engine::Codex {
+                match normalize_codex_service_tier(config.get("codexServiceTier")) {
+                    Some(explicit) => explicit,
+                    None => snapshot(&config, None)?.effective,
+                }
+            } else {
+                tier
+            };
+            if let Ok(Ok(state)) = set(target, None, None).await {
+                observed = Some(state);
+            }
+        }
         Ok(Ok(snapshot(&config, observed.as_ref())?.to_value()))
     };
     with_file_mutex(&target, change, options).await

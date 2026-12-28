@@ -58,6 +58,7 @@ fn does_not_save_a_cancelled_cold_session_tier_queued_behind_another_write() {
 #[derive(Default)]
 struct Behaviour {
     hold_state: RefCell<Option<Deferred<Rc<dyn Fn()>>>>,
+    streaming: Cell<bool>,
     suppress_fast_activation: Cell<bool>,
     suppress_ultrafast_command: Cell<bool>,
 }
@@ -102,7 +103,7 @@ impl Native {
     fn state(&self) -> Value {
         obj! {
             "sessionId": "omp_s1", "sessionFile": *self.session_file.borrow(), "model": self.model(), "thinkingLevel": "high",
-            "isStreaming": false, "isCompacting": false, "isSettled": true, "hasPendingAsyncWork": false,
+            "isStreaming": self.behaviour.streaming.get(), "isCompacting": false, "isSettled": !self.behaviour.streaming.get(), "hasPendingAsyncWork": false,
             "steeringMode": "one-at-a-time", "followUpMode": "one-at-a-time", "interruptMode": "immediate",
             "autoCompactionEnabled": true, "messageCount": 0, "pendingMessageCount": 0,
             "fastModeSupported" ?: self.fast_supported(), "fastModeEnabled": self.fast.get(), "fastModeActive": self.fast_active(),
@@ -306,6 +307,20 @@ fn applies_speed_tiers_before_and_during_a_session_and_keeps_conversations_apart
         assert_eq!(spawned.get(0).received_types()[log_before..], ["get_state", "get_state"]);
         let config = tb_js::json::parse(&std::fs::read_to_string(&config_path).unwrap()).unwrap();
         assert!(config.prop("ompServiceTier").is_none());
+
+        // Native speed RPCs can run while a prompt is streaming. A second prompt
+        // could take over that turn's command output, so it must still wait.
+        behaviour.streaming.set(true);
+        let start = spawned.get(0).received().len();
+        for tier in [Default, Flex, Priority] {
+            let changed = engine.set_speed_state(Some("sessA"), speed(tier, conv_a)).await.unwrap().unwrap();
+            assert_eq!((changed.effective, changed.busy), (Some(tier), Some(true)));
+        }
+        let busy = engine.set_speed_state(Some("sessA"), speed(Ultrafast, conv_a)).await.unwrap().unwrap_err();
+        assert_eq!(busy.error, "speed_session_busy");
+        assert!(!spawned.get(0).received_types()[start..].iter().any(|kind| kind == "prompt"));
+        assert_eq!(state(&engine, Some("sessB"), conv_b).await.unwrap().effective, Some(Default));
+        behaviour.streaming.set(false);
 
         // A local no-op looks like a successful Ultrafast switch in the state.
         behaviour.suppress_ultrafast_command.set(true);

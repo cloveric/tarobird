@@ -431,6 +431,8 @@ impl CodexAppServerAdapter {
     }
 
     pub(super) fn reset_child_state(&self) {
+        self.live_speed.set(None);
+        self.speed_changes.borrow_mut().clear();
         let interactive = std::mem::take(&mut *self.interactive_requests.borrow_mut());
         for active in interactive.values() {
             active.resolved.set(true);

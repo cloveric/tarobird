@@ -18,8 +18,8 @@ use async_trait::async_trait;
 use indexmap::IndexMap;
 use tb_engine_api::{
     AdapterResponse, ClearGoal, ContextUsage, EngineAdapter, EventSink, ExternalSession, HistoryChange, HistoryResult, HistoryState, HistoryStateInput,
-    InstructionMode, Method, ObservedSpeed, OpenSideInput, OpenTitleInput, QuotaOptions, QuotaResult, SetGoal, SideCapability, SideSession, SpeedTier,
-    SteerInput, StopBackground, StopBackgroundResult, ThreadGoalResponse, UpdateGoal, UserMessageInput, WatchGoal,
+    InstructionMode, Method, ObservedSpeed, OpenSideInput, OpenTitleInput, QuotaOptions, QuotaResult, SetGoal, SetSpeed, SideCapability, SideSession,
+    SpeedFailure, SpeedTier, SteerInput, StopBackground, StopBackgroundResult, ThreadGoalResponse, UpdateGoal, UserMessageInput, WatchGoal,
 };
 use tb_engine_kit::{ChildProcess, Env, SpawnFn, StdoutLineBuffer, spawn_engine_fn};
 use tb_js::promise::LocalFuture;
@@ -201,6 +201,9 @@ pub struct Inner {
     current_approval_mode: Cell<ApprovalMode>,
     current_model_settings: RefCell<ModelConfig>,
     thread_observed_speed: RefCell<HashMap<String, ThreadSpeed>>,
+    // Overrides only the thread tier, never the process's approval/model fingerprint.
+    live_speed: Cell<Option<SpeedTier>>,
+    speed_changes: RefCell<HashMap<String, Promise<()>>>,
     /// The model provider each thread was opened with.
     thread_provider: RefCell<HashMap<String, String>>,
     codex_supports_rpc_service_tier: Cell<bool>,
@@ -343,6 +346,8 @@ impl CodexAppServerAdapter {
             current_approval_mode: Cell::new(DEFAULT_APPROVAL_MODE),
             current_model_settings: RefCell::default(),
             thread_observed_speed: RefCell::default(),
+            live_speed: Cell::default(),
+            speed_changes: RefCell::default(),
             thread_provider: RefCell::default(),
             codex_supports_rpc_service_tier: Cell::new(true),
             child: RefCell::default(),
@@ -471,6 +476,7 @@ impl EngineAdapter for CodexAppServerAdapter {
                 | Method::OpenSideSession
                 | Method::OpenTitleSession
                 | Method::GetSpeedState
+                | Method::SetSpeedState
         )
     }
 
@@ -570,6 +576,10 @@ impl EngineAdapter for CodexAppServerAdapter {
 
     async fn get_speed_state(&self, session_id: Option<&str>, _conversation_key: Option<&str>) -> Res<Option<ObservedSpeed>> {
         Ok(self.speed_state(session_id))
+    }
+
+    async fn set_speed_state(&self, session_id: Option<&str>, input: SetSpeed) -> Res<Result<ObservedSpeed, SpeedFailure>> {
+        Ok(Ok(self.apply_speed(session_id, input.tier).await))
     }
 
     /// Ends once this adapter's own quota helpers have closed (as the other

@@ -247,8 +247,8 @@ impl ControlScope {
 
 #[derive(Clone)]
 pub struct BridgeSetSpeed {
-    pub chat_id: i64,
-    pub conversation_key: String,
+    /// The session to report back, if changing speed from a conversation.
+    pub scope: Option<ConversationScope>,
     pub tier: SpeedTier,
     pub cancel: Option<SettingsCancellation>,
     pub expected_model: Option<String>,

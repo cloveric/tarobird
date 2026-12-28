@@ -149,7 +149,7 @@ pub async fn handle_core_simple_command(input: &CommandInput, normalized: &mut N
     // /bg is dispatched pre-queue in the message handler (instance-scoped process
     // control must not be serialized behind the running turn), so it never reaches
     // here. The predicate/handler are exported for that path.
-    let Some((command, answer)) = answer_settings_command(state_dir, normalized, command_text, locale).await? else { return Ok(false) };
+    let Some((command, answer)) = answer_settings_command(input, normalized, command_text, locale).await? else { return Ok(false) };
     send_command_markdown(input, normalized, command, &answer).await?;
     Ok(true)
 }
@@ -163,7 +163,13 @@ fn render_own_setting_note(command: &str, own: Option<&str>, locale: Locale) -> 
 }
 
 /// The commands that read or change one setting and answer with a text.
-async fn answer_settings_command(state_dir: &str, normalized: &NormalizedBridgeMessage, text: &str, locale: Locale) -> Res<Option<(&'static str, String)>> {
+async fn answer_settings_command(
+    input: &CommandInput,
+    normalized: &NormalizedBridgeMessage,
+    text: &str,
+    locale: Locale,
+) -> Res<Option<(&'static str, String)>> {
+    let state_dir = input.state_dir.as_str();
     let config = || load_instance_config(state_dir);
     let answer = if let Some(model) = parse::parse_core_model_command(text) {
         let mut config = config().await;
@@ -202,7 +208,11 @@ async fn answer_settings_command(state_dir: &str, normalized: &NormalizedBridgeM
         if config.engine == Engine::Omp {
             return Ok(None);
         }
-        ("/fast", settings::handle_core_fast_command(state_dir, &config, &action, locale).await?)
+        let answer = settings::handle_core_fast_command(state_dir, &config, &action, locale).await?;
+        if matches!(config.engine, Engine::Codex | Engine::Claude) && !action.is_empty() && !action.eq_ignore_ascii_case("status") {
+            settings::apply_changed_speed(input, &config).await;
+        }
+        ("/fast", answer)
     } else if let Some(action) = parse::parse_core_stream_command(text) {
         ("/stream", settings::handle_core_stream_command(state_dir, &config().await, &action, locale).await?)
     } else if let Some(action) = parse::parse_core_timeout_command(text) {

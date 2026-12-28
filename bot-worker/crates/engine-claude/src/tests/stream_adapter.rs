@@ -294,3 +294,236 @@ fn destroying_the_adapter_ends_every_process_of_a_side_session() {
         }
     });
 }
+
+fn speed_change(engine: &Engine, session: &str, tier: SpeedTier) -> Promise<ObservedSpeed> {
+    let (adapter, session) = (engine.adapter.clone(), session.to_owned());
+    Promise::start(async move {
+        Ok(adapter.set_speed_state(Some(&session), SetSpeed { conversation_key: None, tier, cancel: None, expected_model: None }).await?.unwrap())
+    })
+}
+
+fn writes(engine: &Engine, child_index: usize) -> Vec<Value> {
+    engine
+        .children
+        .borrow()
+        .get(child_index)
+        .map(|(_, input)| input.borrow().lines().map(|line| serde_json::from_str(line).unwrap()).collect())
+        .unwrap_or_default()
+}
+
+async fn wait_for_control(engine: &Engine, child_index: usize, subtype: &str) -> Value {
+    for _ in 0..200 {
+        if let Some(frame) = writes(engine, child_index).into_iter().find(|frame| frame["request"]["subtype"] == subtype) {
+            return frame;
+        }
+        settle().await;
+    }
+    panic!("child {child_index} did not receive {subtype}");
+}
+
+fn emit_on(engine: &Engine, child_index: usize, frame: Value) {
+    let child = engine.children.borrow()[child_index].0.clone();
+    child.stdout().write(format!("{frame}\n").into_bytes());
+}
+
+fn reply(engine: &Engine, child_index: usize, command: &Value, response: Value) {
+    emit_on(
+        engine,
+        child_index,
+        json!({ "type": "control_response", "response": {
+            "request_id": command["request_id"], "subtype": "success", "response": response,
+        } }),
+    );
+}
+
+fn fast_flag(enabled: bool) -> Value {
+    json!({ "effective": { "fastMode": enabled }, "sources": [{ "source": "flagSettings", "settings": { "fastMode": enabled } }] })
+}
+
+fn fast_init(engine: &Engine, child: usize, session: &str, state: &str) {
+    emit_on(engine, child, json!({ "type": "system", "subtype": "init", "session_id": session, "model": "claude-opus-5-6", "fast_mode_state": state }));
+}
+
+fn fast_result(engine: &Engine, child: usize, session: &str, state: &str) {
+    emit_on(engine, child, json!({ "type": "result", "subtype": "success", "session_id": session, "result": "DONE", "fast_mode_state": state }));
+}
+
+#[test]
+fn live_speed_disables_fast_in_every_running_claude_session_and_reuses_each_process() {
+    let folder = std::env::temp_dir().join(format!("tarobot-claude-speed-{}", tb_js::hash::uuid()));
+    std::fs::create_dir(&folder).unwrap();
+    let config = folder.join("config.json");
+    std::fs::write(&config, r#"{"engine":"claude","claudeFastMode":true}"#).unwrap();
+    run_in_real_time(async {
+        let engine = engine(|options| options.config_path = Some(config.to_str().unwrap().to_owned()));
+        assert!(engine.adapter.supports(Method::SetSpeedState));
+        let first = engine.send(SESSION, text("first"));
+        engine.wait_for_messages(1).await;
+        fast_init(&engine, 0, "native-one", "on");
+        let second = engine.send("tarobot-902", text("second"));
+        for _ in 0..200 {
+            if writes(&engine, 1).iter().any(|frame| frame["type"] == "user") {
+                break;
+            }
+            settle().await;
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        }
+        assert_eq!(writes(&engine, 1)[0]["type"], "user");
+        fast_init(&engine, 1, "native-two", "on");
+        settle().await;
+
+        std::fs::write(&config, r#"{"engine":"claude","claudeFastMode":false}"#).unwrap();
+        let change = speed_change(&engine, "native-one", SpeedTier::Default);
+        for child in 0..2 {
+            let apply = wait_for_control(&engine, child, "apply_flag_settings").await;
+            assert_eq!(apply["request"]["settings"], json!({ "fastMode": false }));
+            reply(&engine, child, &apply, json!({}));
+            let readback = wait_for_control(&engine, child, "get_settings").await;
+            reply(&engine, child, &readback, fast_flag(false));
+        }
+
+        let state = change.await.unwrap();
+        assert_eq!(state.busy, Some(true));
+        assert_eq!(state.configured, Some(SpeedTier::Default));
+        assert_eq!(state.fast_mode_state_on, Some(false));
+        assert_eq!(state.reason_code, None);
+        let second_state = engine.adapter.get_speed_state(Some("native-two"), None).await.unwrap().unwrap();
+        assert_eq!(second_state, state);
+
+        fast_result(&engine, 0, "native-one", "on");
+        fast_result(&engine, 1, "native-two", "on");
+        assert_eq!(first.await.unwrap().text, "DONE");
+        assert_eq!(second.await.unwrap().text, "DONE");
+        let state = engine.adapter.get_speed_state(Some("native-one"), None).await.unwrap().unwrap();
+        assert_eq!(state.fast_mode_state_on, Some(false));
+        let next = engine.send("native-one", text("next"));
+        engine.wait_for_messages(2).await;
+        assert_eq!(engine.children.borrow().len(), 2);
+        for child in 0..2 {
+            let controls: Vec<_> = writes(&engine, child)
+                .into_iter()
+                .filter(|frame| frame["type"] == "control_request")
+                .map(|frame| frame["request"]["subtype"].as_str().unwrap().to_owned())
+                .collect();
+            assert_eq!(controls, ["apply_flag_settings", "get_settings"]);
+        }
+        fast_result(&engine, 0, "native-one", "off");
+        assert_eq!(next.await.unwrap().text, "DONE");
+        engine.adapter.destroy().await.unwrap();
+    });
+    std::fs::remove_dir_all(folder).unwrap();
+}
+
+#[test]
+fn live_speed_marks_claudes_current_state_unverified_without_matching_readback() {
+    run(async {
+        let engine = engine(|_| ());
+        let turn = engine.send(SESSION, text("first"));
+        engine.wait_for_messages(1).await;
+        fast_init(&engine, 0, "native-one", "on");
+        settle().await;
+
+        let change = speed_change(&engine, "native-one", SpeedTier::Default);
+        let apply = wait_for_control(&engine, 0, "apply_flag_settings").await;
+        reply(&engine, 0, &apply, json!({}));
+        let readback = wait_for_control(&engine, 0, "get_settings").await;
+        reply(&engine, 0, &readback, json!({ "effective": { "fastMode": false } }));
+        let state = change.await.unwrap();
+        assert_eq!(state.fast_mode_state_on, None);
+        assert_eq!(state.effective_status, Some("unverified"));
+        assert_eq!(state.reason_code.as_deref(), Some("worker_deferred"));
+        assert_eq!(state.busy, Some(true));
+
+        fast_result(&engine, 0, "native-one", "on");
+        assert_eq!(turn.await.unwrap().text, "DONE");
+        engine.adapter.destroy().await.unwrap();
+    });
+}
+
+#[test]
+fn live_speed_keeps_claudes_earlier_state_when_an_old_cli_rejects_the_control() {
+    run(async {
+        let engine = engine(|_| ());
+        let turn = engine.send(SESSION, text("first"));
+        engine.wait_for_messages(1).await;
+        fast_init(&engine, 0, "native-one", "on");
+        settle().await;
+
+        let change = speed_change(&engine, "native-one", SpeedTier::Default);
+        let apply = wait_for_control(&engine, 0, "apply_flag_settings").await;
+        emit_on(
+            &engine,
+            0,
+            json!({ "type": "control_response", "response": {
+                "request_id": apply["request_id"], "subtype": "error",
+                "error": "Unsupported control request subtype: apply_flag_settings",
+            } }),
+        );
+        let state = change.await.unwrap();
+        assert_eq!(state.fast_mode_state_on, Some(true));
+        assert_eq!(state.reason_code.as_deref(), Some("worker_deferred"));
+        assert_eq!(state.busy, Some(true));
+        assert_eq!(writes(&engine, 0).iter().filter(|frame| frame["type"] == "control_request").count(), 1);
+
+        fast_result(&engine, 0, "native-one", "on");
+        assert_eq!(turn.await.unwrap().text, "DONE");
+        engine.adapter.destroy().await.unwrap();
+    });
+}
+
+#[test]
+fn live_speed_waits_a_bounded_time_for_claudes_lost_acknowledgement() {
+    run(async {
+        let engine = engine(|_| ());
+        let turn = engine.send(SESSION, text("first"));
+        engine.wait_for_messages(1).await;
+        fast_init(&engine, 0, "native-one", "on");
+        settle().await;
+
+        let change = speed_change(&engine, "native-one", SpeedTier::Default);
+        let apply = wait_for_control(&engine, 0, "apply_flag_settings").await;
+        let state = change.await.unwrap();
+        assert_eq!(state.fast_mode_state_on, None);
+        assert_eq!(state.effective_status, Some("unverified"));
+        assert_eq!(state.reason_code.as_deref(), Some("worker_deferred"));
+        reply(&engine, 0, &apply, json!({}));
+        settle().await;
+        assert_eq!(writes(&engine, 0).iter().filter(|frame| frame["type"] == "control_request").count(), 1);
+
+        fast_result(&engine, 0, "native-one", "on");
+        assert_eq!(turn.await.unwrap().text, "DONE");
+        engine.adapter.destroy().await.unwrap();
+    });
+}
+
+#[test]
+fn live_speed_does_not_treat_claudes_fast_opt_in_as_an_active_tier() {
+    run(async {
+        let engine = engine(|_| ());
+        let turn = engine.send(SESSION, text("first"));
+        engine.wait_for_messages(1).await;
+        fast_init(&engine, 0, "native-one", "off");
+        settle().await;
+
+        let change = speed_change(&engine, "native-one", SpeedTier::Fast);
+        let apply = wait_for_control(&engine, 0, "apply_flag_settings").await;
+        assert_eq!(apply["request"]["settings"], json!({ "fastMode": true }));
+        reply(&engine, 0, &apply, json!({}));
+        let readback = wait_for_control(&engine, 0, "get_settings").await;
+        reply(&engine, 0, &readback, fast_flag(true));
+        let state = change.await.unwrap();
+        assert_eq!(state.configured, Some(SpeedTier::Fast));
+        assert_eq!(state.effective_status, Some("unverified"));
+        assert_eq!(state.fast_mode_state_on, None);
+
+        fast_result(&engine, 0, "native-one", "on");
+        assert_eq!(turn.await.unwrap().text, "DONE");
+        let state = engine.adapter.get_speed_state(Some("native-one"), None).await.unwrap().unwrap();
+        assert_eq!(state.fast_mode_state_on, None);
+        fast_init(&engine, 0, "native-one", "on");
+        settle().await;
+        let state = engine.adapter.get_speed_state(Some("native-one"), None).await.unwrap().unwrap();
+        assert_eq!(state.fast_mode_state_on, Some(true));
+        engine.adapter.destroy().await.unwrap();
+    });
+}

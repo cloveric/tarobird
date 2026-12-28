@@ -142,3 +142,39 @@ async fn enable_codex(state_dir: &str, wanted: &str, confirmed: bool, locale: Lo
         Ok(_) => host_t!(locale, "Codex Fast Mode 已开启。支持的模型会更快，但会消耗更多 credits。"),
     })
 }
+
+/// A slash command can race a settings panel on another device. Re-read the
+/// committed value under the same lock and apply only a real change.
+pub(crate) async fn apply_changed_speed(input: &crate::commands::CommandInput, before: &InstanceConfig) {
+    use tb_config::instance_config::{ReadOptions, config_path, instance_config, read_validated_config_file};
+    use tb_core_api::BridgeSetSpeed;
+    use tb_engine_api::SpeedTier;
+    use tb_state::file_mutex::{FileMutexOptions, with_file_mutex};
+
+    let path = config_path(&input.state_dir);
+    let (engine, codex, claude) = (before.engine, before.codex_service_tier, before.claude_fast_mode);
+    let bridge = input.bridge.clone();
+    let apply = {
+        let path = path.clone();
+        move || async move {
+            let saved = instance_config(&read_validated_config_file(&path, ReadOptions::default()).await?);
+            if saved.engine != engine {
+                return Ok(());
+            }
+            let tier = match engine {
+                Engine::Codex if saved.codex_service_tier != codex => saved.codex_service_tier.unwrap_or(SpeedTier::Default),
+                Engine::Claude if saved.claude_fast_mode != claude => {
+                    if saved.claude_fast_mode == Some(true) {
+                        SpeedTier::Fast
+                    } else {
+                        SpeedTier::Default
+                    }
+                }
+                _ => return Ok(()),
+            };
+            let _ = bridge.set_speed_state(BridgeSetSpeed { scope: None, tier, cancel: None, expected_model: None }).await?;
+            Ok(())
+        }
+    };
+    let _ = with_file_mutex(&path, apply, FileMutexOptions::default()).await;
+}

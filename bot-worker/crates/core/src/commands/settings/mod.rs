@@ -17,7 +17,7 @@ use super::outside;
 
 pub(super) use effort::handle_core_effort_command;
 pub(super) use engine::{handle_core_engine_command, handle_core_yolo_command};
-pub(super) use fast::handle_core_fast_command;
+pub(super) use fast::{apply_changed_speed, handle_core_fast_command};
 pub(super) use model::handle_core_model_command;
 pub(super) use running::{handle_core_steer_command, handle_core_stream_command, handle_core_timeout_command};
 

@@ -565,8 +565,11 @@ impl CoreBridge for EngineBridge {
         if !self.adapter().supports(Method::SetSpeedState) {
             return Ok(Err(SpeedFailure { error: "speed_unsupported", detail: None }));
         }
-        let session = self.sessions().get_existing_session(&scope_of(input.chat_id, &input.conversation_key)).await.unwrap_or(None);
-        let change = SetSpeed { conversation_key: Some(input.conversation_key), tier: input.tier, cancel: input.cancel, expected_model: input.expected_model };
+        let (session, conversation_key) = match input.scope {
+            Some(scope) => (self.sessions().get_existing_session(&scope).await.unwrap_or(None), scope.conversation_key),
+            None => (None, None),
+        };
+        let change = SetSpeed { conversation_key, tier: input.tier, cancel: input.cancel, expected_model: input.expected_model };
         self.adapter().set_speed_state(session.as_deref(), change).await
     }
 

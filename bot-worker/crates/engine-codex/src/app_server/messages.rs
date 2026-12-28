@@ -151,6 +151,16 @@ impl CodexAppServerAdapter {
             "account/rateLimits/updated" => self.quota_cache.invalidate(),
             "serverRequest/resolved" => self.server_request_resolved(params),
             "thread/tokenUsage/updated" => self.token_usage_updated(thread_id, direct_turn_id, params),
+            "thread/settings/updated" => {
+                let raw = params.and_then(|params| params.prop("threadSettings")).and_then(|settings| settings.prop("serviceTier"));
+                let tier = match raw {
+                    Some(Value::Null) => Some(tb_engine_api::SpeedTier::Default),
+                    _ => tb_protocol::speed::normalize_codex_service_tier(raw),
+                };
+                if let (Some(id), Some(tier)) = (thread_id, tier) {
+                    self.confirm_thread_speed(id, tier);
+                }
+            }
             "thread/closed" | "thread/archived" | "thread/deleted" | "thread/reverted" => {
                 if let Some(thread_id) = thread_id {
                     self.thread_gone(thread_id, method == "thread/reverted");
@@ -304,6 +314,7 @@ impl CodexAppServerAdapter {
     fn thread_gone(&self, thread_id: &str, reverted: bool) {
         self.revoke_artifact_owners(Some(thread_id), true);
         if !reverted {
+            self.speed_changes.borrow_mut().remove(thread_id);
             let owners: Vec<Rc<ArtifactOwner>> = self.artifact_owners.borrow().values().cloned().collect();
             for owner in owners {
                 let ended = owner.child_work.borrow_mut().children.get_mut(thread_id).is_some_and(|child| std::mem::take(&mut child.live));

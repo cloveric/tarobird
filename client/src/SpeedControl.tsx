@@ -139,18 +139,21 @@ export function speedTierLabel(tier: SpeedTierId, tiers?: readonly SpeedTierOpti
   }
 }
 
-/** Claude answers whether Fast applies only on a running turn, so a saved tier it has not confirmed is pending. */
-function isPendingClaudeTier(data: SpeedSettings): boolean {
-  return data.engine === "claude" && data.effectiveStatus === "unverified" && Boolean(data.effective) && data.effective !== "default";
+/** A saved choice and the last native observation can differ on older workers. */
+function pendingSpeedLabel(data: SpeedSettings): string | undefined {
+  if (data.reasonCode === "worker_deferred") return speedTierLabel(data.configured || data.effective, data.tiers);
+  if (data.engine === "claude" && data.effectiveStatus === "unverified" && data.effective && data.effective !== "default") {
+    return speedTierLabel(data.effective, data.tiers);
+  }
+  return undefined;
 }
 
 export function speedTriggerSummary(data: SpeedSettings | undefined): { label: string; tone: "off" | "active" | "lower" | "fallback" | "pending" } {
   if (!data) return { label: t("速度"), tone: "off" };
+  const pending = pendingSpeedLabel(data);
+  if (pending) return { label: t("{0} 待确认", pending), tone: "pending" };
   if (data.effectiveStatus === "fallback") {
     return { label: t("已回退"), tone: "fallback" };
-  }
-  if (isPendingClaudeTier(data)) {
-    return { label: t("{0} 待确认", speedTierLabel(data.effective, data.tiers)), tone: "pending" };
   }
   if (data.effectiveStatus === "active" || (data.effectiveStatus === "unverified" && data.effective && data.effective !== "default")) {
     const label = speedTierLabel(data.effective, data.tiers);
@@ -214,7 +217,7 @@ function localizedSpeedReason(data: SpeedSettings): string | undefined {
     case "cooldown":
       return formatReasonWithNativeCode(t("加速档位正在冷却中，暂时回退到标准速度。"), data.reason);
     case "worker_deferred":
-      return t("新速度设置已保存，将在当前运行或后台任务结束后生效。");
+      return t("已保存。当前会话尚未确认切换，仍可能沿用原速度。");
     case "no_live_session":
       return t("设置已保存，尚无运行中会话确认；下一轮任务开始时由引擎确认是否生效。");
     case "session_fallback":
@@ -238,6 +241,15 @@ function costDisclosureCopy(engine: SpeedSettings["engine"], option: SpeedTierOp
     return t("原生说明：{0}。启用 {1} 会消耗更多额度或 credits，仅对支持的模型生效；可随时切换回标准速度。", option.description, option.label);
   }
   return t("启用 {0} 会消耗更多额度或 credits，仅对支持的模型生效；可随时切换回标准速度。", option.label);
+}
+
+function speedStatusLabel(data: SpeedSettings, configured: string, effective: string): string {
+  if (data.reasonCode === "worker_deferred" || data.effectiveStatus === "unverified") {
+    return t("已配置：{0}（待引擎确认）", configured);
+  }
+  if (data.effectiveStatus === "fallback") return t("当前生效：标准（已选 {0} 未激活）", configured);
+  if (data.engine === "codex" && data.activeTurns > 0) return t("下一轮：{0}", effective);
+  return data.effectiveStatus === "active" ? t("当前生效：{0}", effective) : t("当前生效：标准（默认）");
 }
 
 function isTierOptionSelected(data: SpeedSettings, option: SpeedTierOption): boolean {
@@ -315,7 +327,8 @@ function SpeedPanelContent({
     onSave(data.revision, tierId);
   }
 
-  const provenanceLabel = !data
+  const deferred = data?.reasonCode === "worker_deferred";
+  const provenanceLabel = !data || deferred
     ? undefined
     : data.liveObserved
       ? t("已从运行中会话确认")
@@ -334,13 +347,7 @@ function SpeedPanelContent({
     {data && <div className={`speed-status-box is-${data.effectiveStatus}`} role="status">
       <div className="speed-status-row">
         <span className="speed-status-label">
-          {data.effectiveStatus === "active"
-            ? t("当前生效：{0}", activeTierLabel)
-            : data.effectiveStatus === "fallback"
-              ? t("当前生效：标准（已选 {0} 未激活）", configuredLabel)
-              : data.effectiveStatus === "unverified"
-                ? t("已配置：{0}（待引擎确认）", configuredLabel)
-                : t("当前生效：标准（默认）")}
+          {speedStatusLabel(data, configuredLabel, activeTierLabel)}
         </span>
         {provenanceLabel && <span className="speed-provenance">{provenanceLabel}</span>}
       </div>
@@ -409,7 +416,7 @@ function SpeedPanelContent({
     {data && <p className="quick-setting-scope">
       {data.scope === "conversation"
         ? t("作用域：当前对话（OMP 会话）· 不影响其他对话，独立于模型与思考强度。")
-        : t("作用域：{0}（所有对话共用）· 下次任务生效，独立于模型与思考强度，不改本机全局配置。", bot.name)}
+        : t("{0} 的所有对话共用。已发出的请求不受影响，不改本机全局配置。", bot.name)}
       {data.activeTurns > 0 ? ` ${t("此 Bot 有 {0} 个执行中的任务。", data.activeTurns)}` : ""}
     </p>}
   </div>;
@@ -461,8 +468,9 @@ export function ComposerSpeedButton({
 
   useEffect(() => {
     if (saved && data) {
-      setNotice(isPendingClaudeTier(data)
-        ? t("速度模式已保存为 {0}，待引擎确认是否生效", speedTierLabel(data.effective, data.tiers))
+      const pending = pendingSpeedLabel(data);
+      setNotice(pending
+        ? t("速度模式已保存为 {0}，待引擎确认是否生效", pending)
         : t("速度模式已更新为 {0}", speedTierLabel(data.effective, data.tiers)));
     }
   }, [saved, data]);

@@ -10,6 +10,7 @@ mod quota;
 mod review;
 mod send;
 mod side;
+mod speed;
 mod stop;
 mod tasks;
 #[cfg(test)]
@@ -27,7 +28,8 @@ use indexmap::IndexMap;
 use tb_engine_api::{
     AdapterResponse, ContextUsage, Engine, EngineAdapter, EngineTask, HistoryChange, HistoryResult, HistoryState, HistoryStateInput, InstructionMode,
     IsolatedAnswerInput, IsolatedAnswerResult, Method, NativeInputAction, NativeInputCapability, NativeInputControlResult, ObservedSpeed, OpenSideInput,
-    QuotaOptions, QuotaResult, RestartOptions, RestartOutcome, SideCapability, SideSession, SteerInput, TaskControlResult, TaskSnapshot, UserMessageInput,
+    QuotaOptions, QuotaResult, RestartOptions, RestartOutcome, SetSpeed, SideCapability, SideSession, SpeedFailure, SteerInput, TaskControlResult,
+    TaskSnapshot, UserMessageInput,
 };
 use tb_engine_kit::adapter_account_quota::{AdapterQuotaCache, QuotaCacheOptions};
 use tb_engine_kit::engine_session_restart::EngineSessionRestarts;
@@ -291,6 +293,7 @@ impl EngineAdapter for ClaudeStreamAdapter {
                 | Method::RestartSession
                 | Method::ListRestartTasks
                 | Method::GetSpeedState
+                | Method::SetSpeedState
         )
     }
 
@@ -416,6 +419,11 @@ impl EngineAdapter for ClaudeStreamAdapter {
 
     async fn get_speed_state(&self, session_id: Option<&str>, _conversation_key: Option<&str>) -> Res<Option<ObservedSpeed>> {
         Ok(self.speed_state(session_id))
+    }
+
+    async fn set_speed_state(&self, session_id: Option<&str>, input: SetSpeed) -> Res<Result<ObservedSpeed, SpeedFailure>> {
+        let session_id = session_id.map(str::to_owned);
+        self.detached(|this| async move { Ok(this.change_speed_state(session_id.as_deref(), input).await) }).await
     }
 
     async fn destroy(&self) -> Res {

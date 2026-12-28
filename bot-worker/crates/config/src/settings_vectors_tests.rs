@@ -224,6 +224,9 @@ impl Tools {
                 });
                 get
             }),
+            // These recordings predate Bot-wide live updates. Their setter
+            // implements only the OMP conversation contract.
+            apply_saved_speed: None,
             set_speed_state: part("set").map(|answer| {
                 let set: ApplySpeed = Rc::new(move |tier, cancel, model| {
                     used.borrow_mut().push(json!([tier.as_str(), cancel.is_some(), model]));

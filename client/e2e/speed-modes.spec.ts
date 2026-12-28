@@ -687,3 +687,34 @@ test("inherited Fast without a CLI catalog stays Fast pending confirmation", asy
     await f.dispose();
   }
 });
+
+test("phone shows a saved Standard selection instead of a lit Fast badge while the old session catches up", async ({ page }) => {
+  await page.setViewportSize({ width: 320, height: 568 });
+  let live: EngineObservedSpeedState | null = null;
+  const f = await setupSpeedFixture(page, async () => live);
+  try {
+    await selectConversation(page, f.codexChat.title);
+    const trigger = page.locator(".host-workspace:not([hidden]) .phone-speed-trigger");
+    await trigger.click();
+    const panel = page.getByRole("dialog", { name: "速度模式", exact: true });
+    await panel.locator('[data-tier="priority"]').click();
+    live = { live: true, model: "gpt-6.2-sol", configured: "priority", effective: "priority", effectiveStatus: "active" };
+    await panel.getByRole("button", { name: "确认启用 Fast" }).click();
+    await expect(panel).toContainText("当前生效：Fast");
+    live = { ...live, reasonCode: "worker_deferred" };
+    await panel.locator('[data-tier="default"]').click();
+    await expect(panel).toContainText("已配置：标准（待引擎确认）");
+    await expect(panel.locator('[data-tier="default"]')).toHaveAttribute("aria-pressed", "true");
+    await panel.getByRole("button", { name: "关闭速度模式" }).click();
+    await expect(trigger).toHaveAccessibleName("速度模式：标准 待确认");
+    await expect(trigger).toHaveClass(/is-pending/);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth)).toBe(true);
+    live = { live: true, model: "gpt-6.2-sol", configured: "default", effective: "default", effectiveStatus: "off" };
+    await trigger.click();
+    await expect(panel).toContainText("当前生效：标准（默认）");
+    await panel.getByRole("button", { name: "关闭速度模式" }).click();
+    await expect(trigger).toHaveAccessibleName("速度模式：标准");
+  } finally {
+    await f.dispose();
+  }
+});

@@ -396,7 +396,7 @@ fn slow_session(answer: &Deferred<Option<ObservedSpeed>>) -> (SpeedSessionBridge
         let answer: Promise<_> = answer.promise();
         Box::pin(answer) as _
     };
-    (SpeedSessionBridge { get_speed_state: Some(Rc::new(get)), set_speed_state: None }, asked)
+    (SpeedSessionBridge { get_speed_state: Some(Rc::new(get)), ..SpeedSessionBridge::default() }, asked)
 }
 
 fn commits() -> (Rc<Cell<usize>>, Rc<dyn Fn() -> Box<dyn FnOnce()>>) {
@@ -536,5 +536,52 @@ fn shares_the_file_with_the_original() {
         assert_eq!(config["keep"], json!({ "b": 1, "a": 2 }));
         assert_eq!(root.names(), ["config.json"]);
         eprintln!("the port changed the file {rounds} times meanwhile");
+    });
+}
+
+#[test]
+fn speed_save_commits_before_live_apply_and_rejects_stale_writers() {
+    local(async {
+        for engine in [Engine::Codex, Engine::Claude] {
+            let root = bot(json!({"engine":engine.as_str(),"codexServiceTier":"priority","claudeFastMode":true}));
+            let sources = sources();
+            let applied = Rc::new(Cell::new(0));
+            let counter = applied.clone();
+            let file = root.join("config.json");
+            let bridge = SpeedSessionBridge {
+                apply_saved_speed: Some(Rc::new(move |tier, cancel, model| {
+                    let saved = tb_js::json::parse(&std::fs::read_to_string(&file).unwrap()).unwrap();
+                    assert!(saved.prop("_clientSpeedRevision").is_some());
+                    if engine == Engine::Codex {
+                        assert_eq!(saved["codexServiceTier"], "default");
+                    } else {
+                        assert_eq!(saved["claudeFastMode"], false);
+                    }
+                    assert_eq!(tier, SpeedTier::Default);
+                    assert!(cancel.is_none() && model.is_none());
+                    counter.set(counter.get() + 1);
+                    Box::pin(async move {
+                        Ok(Ok(ObservedSpeed {
+                            live: true,
+                            configured: Some(tier),
+                            effective: Some(tier),
+                            effective_status: Some("off"),
+                            fast_mode_state_on: Some(false),
+                            ..ObservedSpeed::default()
+                        }))
+                    })
+                })),
+                ..SpeedSessionBridge::default()
+            };
+            let request = |patch| SpeedRequest { engine, active_turns: Rc::new(|| 1), ..speed(&root, patch, bridge.clone(), None) };
+            let before = settings(speed_settings(&sources, request(None)).await);
+            let patch = json!({"revision":before["revision"],"tier":"default"});
+            let result = settings(speed_settings(&sources, request(Some(patch.clone()))).await);
+            assert_eq!(result["effective"], "default");
+            assert_eq!(result["activeTurns"], 1);
+            assert_eq!(result["liveObserved"], true);
+            assert_eq!(speed_settings(&sources, request(Some(patch))).await.unwrap(), refused("speed_conflict"));
+            assert_eq!(applied.get(), 1);
+        }
     });
 }

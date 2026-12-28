@@ -57,7 +57,7 @@ pub(crate) struct Snapshot {
     engine: &'static str,
     pub model: String,
     configured: SpeedTier,
-    effective: SpeedTier,
+    pub effective: SpeedTier,
     effective_status: &'static str,
     pub reason: Option<String>,
     pub reason_code: Option<String>,
@@ -247,7 +247,9 @@ pub(crate) fn codex_snapshot(input: &Input, discovered: Option<&DiscoveredModels
             observed.model.as_deref().is_none_or(|model| model.is_empty() || active_model.is_empty() || model.to_lowercase() == active_model.to_lowercase());
         observed.live
             && same_model
-            && (observed.configured.unwrap_or(SpeedTier::Follow) == configured || observed.reason_code.as_deref() == Some(WORKER_DEFERRED))
+            && (observed.configured.unwrap_or(SpeedTier::Follow) == configured
+                || (configured == SpeedTier::Follow && observed.configured == Some(cli_default))
+                || observed.reason_code.as_deref() == Some(WORKER_DEFERRED))
     });
     let outcome = if let Some(live) = live {
         let effective = live.effective.unwrap_or(SpeedTier::Default);
@@ -373,6 +375,12 @@ pub(crate) fn claude_snapshot(input: &Input, discovered: Option<&DiscoveredModel
     let live = observed.filter(|observed| {
         observed.live && same_model && (observed.configured == Some(configured) || observed.reason_code.as_deref() == Some(WORKER_DEFERRED))
     });
+    if live.is_some_and(|state| state.reason_code.as_deref() == Some(WORKER_DEFERRED) && state.effective_status == Some("unverified"))
+        && observed_state.is_none()
+    {
+        let outcome = Outcome::new(configured, "unverified").because(Some(WORKER_DEFERRED), None);
+        return snapshot(outcome, false, tiers);
+    }
     if let Some((live, state_on)) = live.zip(observed_state) {
         let running = if state_on { Outcome::new(SpeedTier::Fast, "active") } else { Outcome::new(SpeedTier::Default, "off") };
         let outcome = if live.reason_code.as_deref() == Some(WORKER_DEFERRED) {

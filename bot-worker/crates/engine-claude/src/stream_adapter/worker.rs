@@ -83,10 +83,9 @@ impl ClaudeStreamAdapter {
         let chrome_integration = options.chrome;
         let fast_mode = options.fast_mode;
         let options_key = format!(
-            "{}:{}:{permission_mode}:{chrome_integration}:{}",
+            "{}:{}:{permission_mode}:{chrome_integration}",
             options.effort.as_deref().unwrap_or_default(),
-            options.model.as_deref().unwrap_or_default(),
-            fast_mode.map(|fast| fast.to_string()).unwrap_or_default(),
+            options.model.as_deref().unwrap_or_default()
         );
         let mut session_id = session_id.to_owned();
         if let Some(existing) = self.worker(&session_id) {
@@ -98,6 +97,8 @@ impl ClaudeStreamAdapter {
             if existing.instructions == combined_key
                 && existing.approval_mode == approval_mode
                 && existing.engine_options_key == options_key
+                && existing.fast_mode.get() == fast_mode
+                && !existing.speed_setting_deferred.get()
                 && same_tools
                 && same_workspaces
             {
@@ -133,7 +134,7 @@ impl ClaudeStreamAdapter {
                         "Claude session has {count} background task{plural} still running, so its approval mode cannot be changed yet. Retry once {retry}, or send /reset to start a fresh session."
                     );
                 }
-                let deferred_key = format!("{}:{options_key}", combined_key.as_deref().unwrap_or_default());
+                let deferred_key = format!("{}:{options_key}:{fast_mode:?}", combined_key.as_deref().unwrap_or_default());
                 let known = existing.deferred_settings_key.borrow_mut().replace(deferred_key.clone());
                 if known.as_ref() != Some(&deferred_key) {
                     warn!(
@@ -290,7 +291,9 @@ impl ClaudeStreamAdapter {
                 approval_mode,
                 engine_options_key: options_key,
                 chrome_integration,
-                fast_mode,
+                fast_mode: Cell::new(fast_mode),
+                speed_setting_deferred: Cell::new(false),
+                skip_fast_mode_result: Cell::new(false),
                 observed_model: RefCell::default(),
                 observed_fast_mode_on: Cell::new(None),
                 observed_fast_mode_disabled_reason: RefCell::default(),

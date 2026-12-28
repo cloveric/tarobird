@@ -584,3 +584,118 @@ fn terminal_cleanup_continues_past_an_error_and_skips_other_turns() {
         assert!(turn.await.is_err());
     });
 }
+
+fn speed(tier: tb_engine_api::SpeedTier) -> tb_engine_api::SetSpeed {
+    tb_engine_api::SetSpeed { tier, conversation_key: None, cancel: None, expected_model: None }
+}
+
+#[test]
+fn live_speed_reaches_goals_and_foreground_turns_without_interrupt_or_repricing() {
+    use tb_engine_api::SpeedTier::{Default, Priority};
+    run(async {
+        let peer = Peer::default();
+        peer.answers("thread/resume", json!({"thread":{"id":"chat"}, "model":"test", "modelProvider":"openai", "serviceTier":"priority"}));
+        let engine = adapter(&peer);
+        let turn = send(&engine, "chat", says("work"));
+        peer.asked("turn/start", 1).await;
+        peer.answers("thread/resume", json!({"thread":{"id":"goal"}, "serviceTier":"priority"}));
+        engine.ensure_thread_loaded("goal", "/srv/fixture", false).await.unwrap();
+        engine.pretend_goal("goal");
+        peer.answers("thread/resume", json!({"thread":{"id":"idle"}, "serviceTier":"priority"}));
+        engine.ensure_thread_loaded("idle", "/srv/fixture", false).await.unwrap();
+        let state = engine.set_speed_state(Some("chat"), speed(Default)).await.unwrap().unwrap();
+        assert_eq!((state.configured, state.effective, state.reason_code), (Some(Default), Some(Default), None));
+        assert_eq!(engine.speed_state(Some("goal")).unwrap().effective, Some(Default));
+        assert_eq!(engine.pending_turns.borrow()["chat"].pricing.tier.as_deref(), Some("priority"));
+        assert_eq!(engine.turn_pricing("chat", None).tier.as_deref(), Some("default"));
+        let mut params = peer.requests("thread/settings/update");
+        params.sort_by_key(|m| m["params"]["threadId"].to_string());
+        assert_eq!(params.len(), 2);
+        for (request, id) in params.iter().zip(["chat", "goal"]) {
+            assert_eq!(request["params"], json!({"threadId":id,"serviceTier":"default"}));
+        }
+        assert_eq!(engine.speed_state(Some("idle")).unwrap().reason_code.as_deref(), Some("worker_deferred"));
+        engine.ensure_thread_loaded("idle", "/srv/fixture", false).await.unwrap();
+        assert_eq!(engine.speed_state(Some("idle")).unwrap().effective, Some(Default));
+        assert_eq!(peer.requests("thread/settings/update").len(), 3);
+        engine.set_speed_state(None, speed(Priority)).await.unwrap().unwrap();
+        assert_eq!(engine.speed_state(Some("goal")).unwrap().effective, Some(Priority));
+        peer.notifies("thread/settings/updated", json!({"threadId":"chat","threadSettings":{"serviceTier":"default"}}));
+        settle().await;
+        assert_eq!(engine.speed_state(Some("chat")).unwrap().effective, Some(Priority));
+        assert_eq!(peer.starts(), 1);
+        assert_eq!(peer.kills(), 0);
+        assert_eq!(peer.requests("turn/start").len(), 1);
+        assert!(peer.requests("turn/interrupt").is_empty());
+        assert!(!turn.is_settled());
+        drop(engine.shut_down(None, None));
+        assert!(turn.await.is_err());
+    });
+}
+
+#[test]
+fn live_speed_on_old_cli_preserves_the_turn_and_marks_a_deferred_change() {
+    use tb_engine_api::SpeedTier::{Default, Priority};
+    run(async {
+        let peer = Peer::default();
+        peer.refuses("thread/settings/update", "Method not found");
+        peer.answers("thread/resume", json!({"thread":{"id":"one"},"serviceTier":"priority"}));
+        let engine = adapter(&peer);
+        let turn = send(&engine, "one", says("work"));
+        peer.asked("turn/start", 1).await;
+        let result = engine.set_speed_state(Some("one"), speed(Default)).await.unwrap().unwrap();
+        assert_eq!((result.effective, result.reason_code.as_deref()), (Some(Priority), Some("worker_deferred")));
+        peer.holds("thread/settings/update");
+        engine.set_speed_state(Some("one"), speed(Default)).await.unwrap().unwrap();
+        assert_eq!(peer.requests("thread/settings/update").len(), 2);
+        assert_eq!(peer.kills(), 0);
+        peer.notifies("thread/settings/updated", json!({"threadId":"one","threadSettings":{"serviceTier":null}}));
+        settle().await;
+        assert_eq!(engine.speed_state(Some("one")).unwrap().effective, Some(Default));
+        assert_eq!(peer.requests("turn/start").len(), 1);
+        assert!(!turn.is_settled());
+        drop(engine.shut_down(None, None));
+        assert!(turn.await.is_err());
+    });
+}
+
+#[test]
+fn speed_changed_while_resuming_is_applied_before_the_first_turn() {
+    use tb_engine_api::SpeedTier::Default;
+    run(async {
+        let peer = Peer::default();
+        peer.holds("thread/resume");
+        peer.answers("thread/resume", json!({"thread":{"id":"one"},"serviceTier":"priority"}));
+        let engine = adapter(&peer);
+        let turn = send(&engine, "one", says("work"));
+        peer.asked("thread/resume", 1).await;
+        engine.set_speed_state(None, speed(Default)).await.unwrap().unwrap();
+        peer.release();
+        peer.asked("turn/start", 1).await;
+        assert_eq!(peer.requests("thread/settings/update").len(), 1);
+        assert_eq!(engine.pending_turns.borrow()["one"].pricing.tier.as_deref(), Some("default"));
+        drop(engine.shut_down(None, None));
+        assert!(turn.await.is_err());
+    });
+}
+
+#[test]
+fn resuming_after_follow_preserves_a_non_standard_cli_default() {
+    run(async {
+        let peer = Peer::default();
+        let config = Config::new(r#"{"engine":"codex"}"#);
+        std::fs::write(config.0.join("config.toml"), r#"service_tier = "priority""#).unwrap();
+        let mut env = tb_engine_kit::Env::default();
+        env.set("CODEX_HOME", config.0.to_string_lossy().to_string());
+        let engine = adapter_with(&peer, CodexAppServerOptions { child_env: Some(env), ..config.options() });
+        engine
+            .thread_observed_speed
+            .borrow_mut()
+            .insert("one".into(), super::ThreadSpeed { model: None, service_tier: tb_engine_api::SpeedTier::Priority, requested: None });
+        let turn = send(&engine, "one", says("again"));
+        peer.asked("turn/start", 1).await;
+        assert_eq!(peer.requests("thread/resume")[0]["params"]["serviceTier"], "priority");
+        drop(engine.shut_down(None, None));
+        assert!(turn.await.is_err());
+    });
+}
