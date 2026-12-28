@@ -234,3 +234,7 @@ export function runPlan(entry: RunEntry): Array<{ content: string; status: strin
   const todos = input.todos ?? input.entries ?? input.plan;
   return Array.isArray(todos) ? todos.flatMap(todo => todo && typeof todo.content === "string" && typeof todo.status === "string" ? [{ content: todo.content, status: todo.status }] : []) : [];
 }
+
+export function goalObjective(banner?: { text?: string }) {
+  return banner?.text?.replace(/^(?:🎯\s*)?(?:\*\*(?:目标|目標|Goal)[:：]\*\*\s*)?/u, "").trim();
+}

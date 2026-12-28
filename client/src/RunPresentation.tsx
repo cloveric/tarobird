@@ -1,5 +1,6 @@
 import { renderCodexWebCitations } from "../../src/runtime/codex-web-citations.js";
 import { writeClipboardText } from "./clipboard-write.js";
+import { DockedGoalContext } from "./GoalToggle.js";
 import { TurnStopContext } from "./use-turn-stop.js";
 import { DiffViewerTrigger } from "./DiffViewerTrigger.js";
 import { Fragment, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
@@ -20,7 +21,7 @@ import { AttachmentFile } from "./Content.js";
 import { exportAttachment } from "./attachment-export.js";
 import { RuntimeHostActiveContext } from "./RuntimeHost.js";
 import { STOP_CONFIRMATION_MS, stopOutcome, type StopWait } from "./run-stop.js";
-import { entryStatus, formatRunDuration, runDiff, runEntryTitle, runKind, runOutcomeLabel, runPhaseLabel, runProgressBanner, runStopNoticeText, runSources, runExitCode, runPlan, runScopeLabel, runScopeParent, runProse, runInput, runWaitEngine, codexAgentReports, codexAgentStatus } from "./run-presentation.js";
+import { entryStatus, formatRunDuration, runDiff, runEntryTitle, runKind, runOutcomeLabel, runPhaseLabel, runProgressBanner, runStopNoticeText, runSources, runExitCode, runPlan, runScopeLabel, runScopeParent, goalObjective, runProse, runInput, runWaitEngine, codexAgentReports, codexAgentStatus } from "./run-presentation.js";
 import { backgroundTaskNotice } from "../../src/client-protocol/background-task.js";
 import { scopedTaskLabelSchema } from "../../src/client-protocol/engine-tasks.js";
 import { BackgroundTaskReference, type BackgroundSource } from "./BackgroundTaskReference.js";
@@ -136,8 +137,10 @@ export function RunPresentation({ run, block, message, connection, backgroundSou
   // from a user's prompt, a reply's markdown or a quoted emoji.
   const allProse = runProse(block);
   const banner = !scoped && !compact ? allProse.find(entry => entry.id === "run_goal_banner") : undefined;
-  const goal = banner?.text?.replace(/^(?:🎯\s*)?(?:\*\*(?:目标|目標|Goal)[:：]\*\*\s*)?/u, "").trim();
-  const prose = goal ? allProse.filter(entry => entry !== banner) : allProse;
+  const docked = useContext(DockedGoalContext);
+  const inDock = !!banner && docked?.messageId === message.id && docked.runId === run.id;
+  const goal = inDock ? undefined : goalObjective(banner);
+  const prose = inDock || goal ? allProse.filter(entry => entry !== banner) : allProse;
   const [expandedGoal, setExpandedGoal] = useState<string>();
   const folded = !!goal && expandedGoal !== key;
   const toggleGoal = () => {
@@ -189,7 +192,7 @@ export function RunPresentation({ run, block, message, connection, backgroundSou
     </button>
     {readers}
   </>;
-  const stopButton = !scoped && active && !interrupted && <button type="button" className="run-stop" disabled={disconnected || waiting} onClick={() => void stop()}>
+  const stopButton = !inDock && !scoped && active && !interrupted && <button type="button" className="run-stop" disabled={disconnected || waiting} onClick={() => void stop()}>
     <svg width="14" height="14" viewBox="0 0 14 14" aria-hidden="true"><rect x="2.5" y="2.5" width="9" height="9" rx="2" fill="currentColor"/></svg>
     {waiting ? t("等待停止确认") : waitingInKimiQueue ? t("停止等待") : waitingForBackground || waitingForNativeInput ? t("取消等待") : t("停止")}
   </button>;
@@ -223,7 +226,7 @@ export function RunPresentation({ run, block, message, connection, backgroundSou
       : run.current?.status === "waiting" ? t("会话进度已保留，即将自动重试。可随时停止。")
         : t("正在续接原会话，已完成的工作仍然保留。可随时停止。")}</p>}
     {!folded && thinking && <ThinkingPreview live={ticking && phase === "thinking"} text={(thinking.truncated ? "…" : "") + runReportExcerpt(thinking.text, true).replace(/^…/, thinking.truncated ? "" : "…")}/>}
-    {!folded && planPreview && <RunPlanPanel
+    {!inDock && !folded && planPreview && <RunPlanPanel
       runId={run.id}
       items={planPreview.items}
       total={planPreview.total}

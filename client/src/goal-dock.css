@@ -1,0 +1,27 @@
+.goal-dock-bar{display:grid;grid-template-columns:minmax(0,1fr) auto auto;align-items:stretch}
+.goal-dock .goal-mark{width:18px;height:18px}
+.goal-dock .run-plan-dock-header{min-width:0;gap:6px;padding:4px 8px}
+.goal-dock .run-plan-heading{align-items:center}
+.goal-dock.is-expanded .run-plan-dock-body{padding-bottom:12px;max-height:min(264px,34dvh)}
+.goal-dock .run-plan-title{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:calc(100% - 21px)}
+.goal-dock .run-plan-count{white-space:nowrap}
+.goal-dock-stop{display:flex;align-items:center;justify-content:center;gap:5px;background:transparent;border:0;color:var(--muted);padding:0 11px;font-size:12px;cursor:pointer}
+.goal-dock-stop:hover:not(:disabled){color:var(--red);background:var(--hover)}
+.goal-dock-pending{display:flex;align-items:center;justify-content:center;padding:0 3px;border:0;background:transparent;cursor:pointer}
+.goal-dock-pending:hover{background:var(--hover)}
+.goal-dock-pending:focus-visible,.goal-dock-stop:focus-visible{outline:2px solid var(--focus);outline-offset:-2px}
+.goal-dock-stop:disabled{cursor:default}
+.goal-dock-notice{grid-column:1/-1;font-size:12px;color:var(--muted);padding:2px 10px 7px}
+.goal-dock-objective,.goal-dock-queue{padding:4px 7px;font-size:13px;line-height:1.55;white-space:pre-wrap;overflow-wrap:anywhere;color:var(--text);user-select:text}
+.goal-dock-queue{border-top:1px solid var(--border);margin-top:5px;padding-top:8px;font-size:12px}
+.goal-dock-queue strong,.goal-dock-queue span,.goal-dock-queue li::marker{color:var(--muted)}
+.goal-dock-queue ol{padding-inline-start:21px;margin:3px 0 0}
+.goal-dock-queue li+li{margin-top:4px}
+@media(max-width:760px),(pointer:coarse){
+  .goal-dock .run-plan-dock-header,.goal-dock-stop{min-height:44px}
+  .goal-dock .run-plan-dock-header{gap:4px}
+  .goal-dock .run-plan-heading{gap:3px}
+  .goal-dock-stop{padding:0 8px;min-width:44px}
+  .goal-dock .run-plan-count{padding:1px 5px}
+  .goal-dock.is-expanded .run-plan-dock-body{max-height:min(248px,32dvh)}
+}

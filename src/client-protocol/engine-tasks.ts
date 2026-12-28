@@ -117,6 +117,10 @@ export const engineTaskSnapshotSchema = z.object({
   swarm: swarmSnapshotSchema.optional(),
 }).strict();
 export const engineTaskControlResultSchema = z.object({ outcome: z.enum(["accepted", "rejected", "unknown"]), reason: z.enum(["unsupported", "stale", "not_ready", "uncertain"]).optional() }).strict();
+// Separate from conversation stop so an older host cannot widen the target.
+export const goalStopSchema = z.object({ botId: id, runId: id }).strict();
+export const goalStopResultSchema = z.object({ stopped: z.boolean() }).strict();
+export const goalStopRoute = (conversationId: string) => `/api/conversations/${id.parse(conversationId)}/goal/stop`;
 export const engineTaskStopSchema = z.object({ botId: id, taskId: id, requestId: id }).strict();
 export const engineSessionRecoverySchema = z.object({ botId: id, token: id, requestId: id }).strict();
 export type SwarmMemberState = z.infer<typeof swarmMemberStateSchema>;

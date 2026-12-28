@@ -28,7 +28,7 @@ function presentPlanItem(item: RunPlanItem): PresentedPlanItem {
   return { content: item.content, visualStatus: item.status };
 }
 
-function summarizeRunPlan({
+export function summarizeRunPlan({
   items,
   total: totalProp,
   completed: completedProp,

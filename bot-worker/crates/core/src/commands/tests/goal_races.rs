@@ -91,6 +91,10 @@ struct SlowCard(Option<Deferred<()>>, Deferred<()>);
 
 #[async_trait(?Send)]
 impl RunCardController for SlowCard {
+    fn matches_goal(&self, run_id: &str) -> bool {
+        run_id == "current"
+    }
+
     fn apply(&self, _event: EngineStreamEvent) -> Promise<()> {
         Promise::resolved(())
     }
@@ -224,6 +228,36 @@ fn a_goal_resumes_while_the_card_of_the_last_one_is_still_being_written() {
         assert!(Rc::ptr_eq(&f.active().unwrap(), &resumed));
         second.resolve(goal(GoalStatus::Complete));
         until(|| f.active().is_none()).await;
+    });
+}
+
+#[test]
+fn a_goal_stop_cannot_reach_an_attached_turn_even_before_its_card_is_visible() {
+    use crate::card_actions::stop_core_goal;
+    local(async {
+        let f = Fixture::new();
+        let runtime = &f.input.runtime;
+        let finish = Deferred::<ThreadGoalResponse>::new();
+        let answer = finish.clone();
+        f.native.watch.replace(Rc::new(move |(_, input)| {
+            let answer = answer.promise();
+            announce(&input);
+            Box::pin(answer)
+        }));
+        f.command("/goal resume").await.unwrap();
+        let holder = f.active().unwrap().abort_controller.clone();
+        let turn = Rc::new(ActiveRun::default());
+        holder.attach_concurrent_turn(&turn);
+        assert!(!stop_core_goal(runtime, "another", "current"));
+        assert!(!stop_core_goal(runtime, KEY, "previous"));
+        assert!(!holder.signal().is_aborted());
+        assert!(stop_core_goal(runtime, KEY, "current"));
+        assert!(holder.signal().is_aborted());
+        assert!(!stop_core_goal(runtime, KEY, "current"));
+        finish.resolve(goal(GoalStatus::Paused));
+        until(|| f.active().is_some_and(|active| Rc::ptr_eq(&active, &turn))).await;
+        assert!(!stop_core_goal(runtime, KEY, "current"));
+        assert!(!turn.abort_controller.signal().is_aborted());
     });
 }
 

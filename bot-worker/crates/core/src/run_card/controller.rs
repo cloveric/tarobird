@@ -813,6 +813,13 @@ impl RunCardController for RunCardHandle {
         .await
     }
 
+    fn matches_goal(&self, run_id: &str) -> bool {
+        let live = self.0.live.borrow();
+        matches!(live.state.status, RunStatus::Running | RunStatus::Delivering)
+            && live.state.goal_objective.as_ref().is_some_and(|text| !text.trim().is_empty())
+            && live.state.native_run.as_ref().is_some_and(|run| run.id == run_id && run.ended_at.is_none() && run.phase != RecordPhase::Stopping)
+    }
+
     fn set_goal_objective(&self, objective: &str) {
         {
             let mut live = self.0.live.borrow_mut();

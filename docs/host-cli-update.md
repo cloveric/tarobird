@@ -26,6 +26,18 @@ already enabled, recovery restores its login-autostart setting without starting
 it. Unknown or changed selections are left for explicit operator recovery, and
 an enable failure is reported instead of claiming that autostart was restored.
 
+## Stopping one running goal
+
+The goal bar above the composer and the standalone Host share one operation.
+Use `tarobot tasks stop-goal CONVERSATION --bot BOT --run RUN --yes` with
+the current goal card’s `nativeRun.id`. Confirm the conversation, Bot, and
+current run before stopping. The command targets that live goal only.
+An engine can also interrupt its own background work. A stale or finished
+goal returns `stopped: false`. An older Host or worker can reject the request.
+Check the current card before retrying. There is no automatic retry or fallback
+to stopping the conversation. Ordinary replies and queued messages keep their
+own controls.
+
 ## Rust Bot worker
 
 Use the new CLI for the first transition. Keep the working installation

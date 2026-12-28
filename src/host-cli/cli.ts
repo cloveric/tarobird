@@ -233,6 +233,7 @@ export const HOST_CLI_HELP = `TaroBird — 同一台主机，桌面与命令行�
     只补充指定当前任务；结果未确认时用原编号和原内容核对，不会排成下一轮。
     拒绝、未采纳或结果未确认时退出码为 1，原回执仍输出为 JSON；Bot 常规协作补充请用 messages send。
   tasks list CONVERSATION --bot BOT    查看原生子代理与后台任务
+  tasks stop-goal CONVERSATION --bot BOT --run RUN --yes    仅停止这次运行中的目标
   tasks stop CONVERSATION --bot BOT --task ID [--request-id ID]
     仅停止指定任务；子步骤可能被所属代理重试，要结束整项工作请停止父代理。
   tasks recover CONVERSATION --bot BOT --token TOKEN --yes [--request-id ID]
@@ -458,7 +459,7 @@ export async function runHostCli(argv: string[]): Promise<void> {
     widgets: ["html-file", "report-file", "title", "summary", "request-id", "enabled", "revision"],
     messages: sub === "mesh" ? ["enabled"] : ["ids", "before", "through", "yes", "to", "source-bot", "text-file", "file", "new-conversation", "message", "timeout", "out", "request-id", "from", "bot", "context-message", "cross-host", "delivery", "follow-up-to", "enabled", ...(sub === "send" ? ["host", "engine", "model"] : sub === "pair" ? ["host"] : [])],
     queue: ["bot", "message", "before", "last", "text", "text-file", "revision", "request-id"],
-    tasks: ["bot", "task", "token", "yes", "request-id"],
+    tasks: ["bot", "run", "task", "token", "yes", "request-id"],
     attachments: ["conversation", "ids", "sort", "offset", "yes"],
     steer: ["bot", "target", "text", "request-id", "mode", "message"],
     side: ["bot", "text", "text-file", "file", "timeout", "request-id"],
@@ -1193,7 +1194,7 @@ export async function runHostCli(argv: string[]): Promise<void> {
       else { const notice = steeringCommandNotice(sub, result); if (notice) console.error(notice); }
       return;
     }
-    if (command === "tasks") { await output(await runTasksCommand(management.client, sub, argument, { bot: v.bot, task: v.task, token: v.token, yes: v.yes, "request-id": v["request-id"] }, id => console.error(`任务操作编号：${id}。结果未确认时使用原编号核对，不会自动重发。`))); return; }
+    if (command === "tasks") { await output(await runTasksCommand(management.client, sub, argument, { bot: v.bot, run: v.run, task: v.task, token: v.token, yes: v.yes, "request-id": v["request-id"] }, id => console.error(`任务操作编号：${id}。结果未确认时使用原编号核对，不会自动重发。`))); return; }
     if (command === "side") {
       const abort = new AbortController(), stop = () => abort.abort(); process.once("SIGINT", stop); process.once("SIGTERM", stop);
       try { await output(await runSideCommand(management.client, sub, argument, { bot: v.bot, text: v.text, "text-file": v["text-file"], file: v.file, timeout: v.timeout, "request-id": v["request-id"] }, abort.signal)); }

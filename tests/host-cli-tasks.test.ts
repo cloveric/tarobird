@@ -14,6 +14,15 @@ describe("headless native task controls", () => {
     expect(await runTasksCommand({ request }, "detail", "chat", { bot: "bot", task: "agysub_123456" })).toEqual({ supported: true, detail: null });
     expect(request).toHaveBeenCalledExactlyOnceWith("/api/conversations/chat/tasks/agysub_123456?botId=bot");
   });
+  it("requires an explicit goal and confirmation and never falls back to a room stop", async () => {
+    const request = mockRequest(async () => ({ stopped: false }));
+    const opts = { bot: "bot", run: "current", yes: true };
+    await expect(runTasksCommand({ request }, "stop-goal", "chat", { ...opts, yes: false })).rejects.toThrow("--yes");
+    await expect(runTasksCommand({ request }, "stop-goal", "chat", { ...opts, run: undefined })).rejects.toThrow();
+    await expect(runTasksCommand({ request }, "stop", "chat", opts)).rejects.toThrow("--run");
+    expect(await runTasksCommand({ request }, "stop-goal", "chat", opts)).toEqual({ stopped: false });
+    expect(request).toHaveBeenCalledExactlyOnceWith("/api/conversations/chat/goal/stop", "POST", { botId: "bot", runId: "current" });
+  });
   it("stops exactly one handle and returns its native receipt", async () => {
     const request = mockRequest(async () => ({ outcome: "accepted" })), receipts: string[] = [];
     expect(await runTasksCommand({ request }, "stop", "chat", { bot: "bot", task: "opaque_task", "request-id": "operation" }, id => receipts.push(id))).toEqual({ outcome: "accepted" });

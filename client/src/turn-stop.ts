@@ -1,6 +1,7 @@
 import type { Message } from "../../src/client-protocol/index.js";
 import { anyRun, isRunActive, nativeRun } from "../../src/client-protocol/run.js";
 import { isTranscriptionMessage } from "../../src/client-protocol/voice-presentation.js";
+import type { GoalTarget } from "./GoalToggle.js";
 import type { Bot } from "./connection.js";
 import { isAgentBusRecord } from "./agent-bus-record.js";
 import type { EngineTaskSnapshot } from "../../src/client-protocol/engine-tasks.js";
@@ -23,13 +24,23 @@ export function engineForegroundStopAffectsBackground(engine: Bot["engine"] | un
   return engine === "claude" || engine === "deepseek";
 }
 
-export function turnStopImpact(messages: Message[], bots: Pick<Bot, "id" | "engine">[], conversationId: string, botId?: string) {
+export function turnStopImpact(messages: Message[], bots: Pick<Bot, "id" | "engine">[], conversationId: string, botId?: string, goal?: GoalTarget) {
   const rows = messages.filter(message => message.conversationId === conversationId && message.authorType === "bot" && (!botId || message.authorId === botId) && message.status !== "deleted" && message.status !== "error");
   const foreground = rows.filter(message => !isAgentBusRecord(message) && !isTranscriptionMessage(message) && (message.blocks.some(block => block.type === "card" && nativeRun(block) && isRunActive(nativeRun(block)!.phase))
     || !message.blocks.some(block => block.type === "card" && anyRun(block)) && ["pending", "streaming"].includes(message.status)));
   const risk = foreground.some(message => bots.some(bot => bot.id === message.authorId && engineForegroundStopAffectsBackground(bot.engine))
     && (message.blocks.some(block => block.type === "card" && nativeRun(block)?.current?.name === "background_review_wait" && nativeRun(block)?.current?.status === "waiting")
       || rows.some(other => other.authorId === message.authorId && other.blocks.some(block => block.type === "card" && block.extra?.scopedRun && anyRun(block) && isRunActive(anyRun(block)!.phase)))));
+  // A goal confirmation follows its own message across unrelated parallel
+  // turns. Keep the full set above for background-impact warnings.
+  if (goal) {
+    const active = foreground.some(message => message.id === goal.messageId && message.status === "streaming"
+      && message.blocks.some(block => {
+        const run = block.type === "card" && nativeRun(block);
+        return run && run.id === goal.runId && isRunActive(run.phase) && run.phase !== "stopping" && run.endedAt == null;
+      }));
+    return { risk, identity: active ? JSON.stringify([goal.messageId, goal.runId]) : "[]" };
+  }
   const identity = JSON.stringify(foreground.map(message => [message.id, ...message.blocks.flatMap(block => block.type === "card" ? nativeRun(block)?.id ?? [] : [])]).sort((a, b) => a[0]!.localeCompare(b[0]!)));
   return { risk, identity };
 }

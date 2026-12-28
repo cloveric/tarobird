@@ -1,10 +1,16 @@
 import { randomUUID } from "node:crypto";
 import { idSchema } from "../client-protocol/index.js";
-import { engineSessionRecoverySchema, engineTaskDetailResponseSchema, engineTaskSnapshotSchema, engineTaskStopSchema, engineTaskControlResultSchema } from "../client-protocol/engine-tasks.js";
+import { goalStopRoute, goalStopSchema, goalStopResultSchema, engineSessionRecoverySchema, engineTaskDetailResponseSchema, engineTaskSnapshotSchema, engineTaskStopSchema, engineTaskControlResultSchema } from "../client-protocol/engine-tasks.js";
 import type { LocalHostClient } from "./client.js";
 
-export async function runTasksCommand(client: Pick<LocalHostClient, "request">, command: string | undefined, conversation: string | undefined, options: { bot?: string; task?: string; token?: string; yes?: boolean; "request-id"?: string }, receipt?: (id: string) => void) {
+export async function runTasksCommand(client: Pick<LocalHostClient, "request">, command: string | undefined, conversation: string | undefined, options: { bot?: string; run?: string; task?: string; token?: string; yes?: boolean; "request-id"?: string }, receipt?: (id: string) => void) {
   const conversationId = idSchema.parse(conversation), botId = idSchema.parse(options.bot), route = `/api/conversations/${conversationId}/tasks`;
+  if (command === "stop-goal") {
+    if (options.task !== undefined || options.token !== undefined || options["request-id"] !== undefined || !options.yes) throw new Error("请核对目标，使用 tasks stop-goal CONVERSATION --bot BOT --run RUN --yes。");
+    const input = goalStopSchema.parse({ botId, runId: options.run });
+    return goalStopResultSchema.parse(await client.request(goalStopRoute(conversationId), "POST", input));
+  }
+  if (options.run !== undefined) throw new Error("--run 仅用于 tasks stop-goal。");
   if (command === "list") {
     if (options.task !== undefined || options.token !== undefined || options.yes || options["request-id"] !== undefined) throw new Error("tasks list 只接受 --bot。");
     // `swarmTasks=1&taskDetails=1`: opt into Swarm and extended task-detail metadata; older Hosts ignore unknown params.

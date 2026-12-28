@@ -161,6 +161,8 @@ pub struct ActiveRun {
     pub preparing_media: Cell<bool>,
     pub split_run_card: RefCell<Option<SplitRunCard>>,
     pub mark_steer: RefCell<Option<MarkSteer>>,
+    /// Recheck the current card synchronously. A continuation gets a new run ID.
+    pub matches_goal: RefCell<Option<Rc<dyn Fn(&str) -> bool>>>,
 }
 
 /// `ManagedCardHandle`: a sent card that is updated in place, one update after

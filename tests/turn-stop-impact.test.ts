@@ -90,3 +90,14 @@ it("triggers stop-impact confirmation for DeepSeek bots with active background s
   expect(turnStopImpact([message("ds-wait", "deepseek", false, "working", true)], bots, "chat").risk).toBe(true);
   expect(turnStopImpact([message("ds-front", "deepseek"), message("ds-sub-done", "deepseek", true, "done")], bots, "chat").risk).toBe(false);
 });
+
+it("keeps a DeepSeek goal confirmation across other replies, but not a replacement or ended goal", () => {
+  const first = message("goal", "deepseek"), other = message("other", "deepseek");
+  const check = (...rows: Message[]) => turnStopImpact(rows, bots, "chat", "deepseek", { messageId: "goal", runId: "goal" });
+  expect(check(first).identity).not.toBe("[]");
+  expect(check(other, first).identity).toBe(check(first).identity);
+  expect(check(first, message("work", "deepseek", true)).risk).toBe(true);
+  expect(check({ ...other, id: first.id }).identity).toBe("[]");
+  expect(check({ ...first, status: "complete" }).identity).toBe("[]");
+  expect(check(message("goal", "deepseek", false, "stopping")).identity).toBe("[]");
+});

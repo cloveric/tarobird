@@ -127,13 +127,19 @@ fn a_stop_during_the_delivery_does_not_end_the_run_early() {
     paused(async {
         let (fake, abort) = (Fake::new(), AbortController::new());
         let card = create(&fake, |input| input.abort_signal = Some(abort.signal())).await;
+        card.set_goal_objective("Show the report");
         card.begin_delivery("Files are being delivered").await.unwrap();
+        let id = fake.last().run.unwrap().summary.id;
+        assert!(card.matches_goal(&id));
+        assert!(!card.matches_goal("another-run"));
         assert_eq!(phase(&fake.last()), "delivering");
         abort.abort();
         advance(200).await;
         assert_eq!(phase(&fake.last()), "stopping");
+        assert!(!card.matches_goal(&id));
         assert!(fake.last().run.unwrap().summary.ended_at.is_none());
         card.interrupt(None).await.unwrap();
+        assert!(!card.matches_goal(&id));
         assert_eq!(phase(&fake.last()), "stopped");
     });
 }

@@ -1,4 +1,6 @@
 {
+  "目标状态已变化，请核对后再试。": "The goal changed. Check its status before trying again.",
+  "请更新主机以单独停止目标。": "Update the host to stop just the goal.",
   "无法验证已安装的文件，请重新导入原插件包。": "The installed file could not be verified. Import the original package again.",
   "已保存权限。": "Permissions saved.",
   "管理权限": "Manage permissions",
@@ -9908,6 +9910,6 @@
   "点侧栏图标上方的箭头可缩小或展开。选 1 到 {0} 个留下，仅影响这台设备。": "Tap the arrow above the side rail icons to reduce or restore them. Choose 1 to {0} to keep. Applies to this device only.",
   "【图片 #{0} {1}】": "【Image #{0} {1}】",
   "松开以在此处引用图片": "Drop to reference images here",
-  "目标进行中": "Goal in progress",
+  "目标进行中": "Active goal",
   "展开目标": "Expand goal"
 }

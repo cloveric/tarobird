@@ -146,6 +146,23 @@ pub async fn stop_core_conversation(
     StopResult { active, dropped_burst, cancelled_questions, background_stopped: background.stopped, background_summary: background.summary }
 }
 
+/// A goal control must never fall back to a room stop. A pursuit may already
+/// have an attached ordinary turn whose first card has not reached the Hub.
+pub fn stop_core_goal(runtime: &ServiceRuntime, conversation_key: &str, run_id: &str) -> bool {
+    let Some(active) = runtime.active_runs.get(conversation_key) else { return false };
+    let controller = &active.abort_controller;
+    if controller.signal().is_aborted() || !active.matches_goal.borrow().as_ref().is_some_and(|matches| matches(run_id)) {
+        return false;
+    }
+    if controller.is_goal() {
+        controller.abort_goal();
+    } else {
+        // Engines with a native /goal run it inside an ordinary engine turn.
+        controller.abort_with(app_user_stop_reason());
+    }
+    true
+}
+
 /// Stops only the run executing one queued input, never another turn of the
 /// same conversation that may have started after it. Returns whether something
 /// was stopped.

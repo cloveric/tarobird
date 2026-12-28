@@ -47,6 +47,7 @@ schema! {
     fn speed_read_input() = z::strict([("conversationId", id_schema().optional())]);
     fn bus_stop_input() =
         z::strict([("runId", id_schema()), ("messageId", id_schema()), ("onlyIfProcessing", z::boolean().optional())]);
+    fn goal_stop_input() = z::strict([("conversationId", id_schema()), ("runId", id_schema())]);
     fn stop_input() =
         z::strict([("conversationId", id_schema()), ("userId", id_schema().optional()), ("messageId", id_schema().optional())]);
     fn release_input() = z::strict([("conversationIds", z::array(id_schema()))]);
@@ -131,6 +132,12 @@ impl Service {
                 Ok(json!({ "ok": true, "live": live }))
             }
             "route.alert" => bail!("route_alert_target_not_configured"),
+            "goal.stop" => {
+                let input = goal_stop_input().parse(&raw)?;
+                let key = build_core_conversation_key(input.str_prop("conversationId").unwrap_or_default(), None);
+                let stopped = tb_core::card_actions::stop_core_goal(&self.runtime, &key, input.str_prop("runId").unwrap_or_default());
+                Ok(json!({ "stopped": stopped }))
+            }
             "stop" => self.stop(&raw).await,
             "sessions.release" => {
                 let input = release_input().parse(&raw)?;

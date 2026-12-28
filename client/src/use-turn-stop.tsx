@@ -2,37 +2,44 @@ import { createContext, useCallback, useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import type { Message } from "../../src/client-protocol/index.js";
 import { affectedBackgroundTasks, engineForegroundStopAffectsBackground, stopScopeUnverified, turnStopImpact } from "./turn-stop.js";
-import { engineTaskSnapshotSchema } from "../../src/client-protocol/engine-tasks.js";
+import { engineTaskSnapshotSchema, goalStopResultSchema, goalStopRoute } from "../../src/client-protocol/engine-tasks.js";
 import { queueRequest } from "./prompt-queue-request.js";
 import type { HubConnection } from "./connection.js";
 import { CreationDialog } from "./CreationDialog.js";
 import "./explanation-list.css";
+import type { GoalTarget } from "./GoalToggle.js";
 import { t } from "./i18n.js";
 
-type Request = (conversationId: string, botId?: string, beforeSend?: () => void) => Promise<boolean>;
-export const TurnStopContext = createContext<Request | undefined>(undefined);
+export class GoalStopConflict extends Error {}
+export type TurnStopRequest = (conversationId: string, botId?: string, beforeSend?: () => void, goal?: GoalTarget) => Promise<boolean>;
+export const TurnStopContext = createContext<TurnStopRequest | undefined>(undefined);
 
 /** One Workspace owns the confirmation; it cannot outlive its host or chat. */
 export function useTurnStop(connection: HubConnection, conversationId: string, messages: Message[], visible: boolean) {
   const scope = useRef({ connection, conversationId, visible });
   if (scope.current.connection !== connection || scope.current.conversationId !== conversationId || scope.current.visible !== visible) scope.current = { connection, conversationId, visible };
   const alive = useRef(true), flight = useRef<{ scope: typeof scope.current; token: symbol } | undefined>(undefined);
-  type Pending = { conversationId: string; botId?: string; identity: string; tasks: { id: string; label: string }[]; unverified: boolean; scope: typeof scope.current; resolve: (value: boolean) => void };
+  type Pending = { conversationId: string; botId?: string; goal?: GoalTarget; identity: string; tasks: { id: string; label: string }[]; unverified: boolean; scope: typeof scope.current; resolve: (value: boolean) => void };
   const [pending, setPending] = useState<Pending>();
   const owner = useRef<Pending | undefined>(undefined), opener = useRef<HTMLElement | null>(null);
   const latest = useRef({ conversationId, messages, visible }); latest.current = { conversationId, messages, visible };
   const cancel = () => { const value = owner.current; owner.current = undefined; setPending(undefined); value?.resolve(false); };
   useEffect(() => { alive.current = true; return () => { alive.current = false; owner.current?.resolve(false); owner.current = undefined; }; }, []);
   useEffect(() => {
-    if (pending && (pending.scope !== scope.current || !visible || pending.conversationId !== conversationId || turnStopImpact(messages, connection.state.bots, conversationId, pending.botId).identity !== pending.identity)) cancel();
+    if (pending && (pending.scope !== scope.current || !visible || pending.conversationId !== conversationId || turnStopImpact(messages, connection.state.bots, conversationId, pending.botId, pending.goal).identity !== pending.identity)) cancel();
   }, [pending, messages, visible, conversationId, connection]);
-  const request = useCallback<Request>(async (target, botId, beforeSend) => {
+  const request = useCallback<TurnStopRequest>(async (target, botId, beforeSend, goal) => {
     const snapshot = scope.current;
     if (!alive.current || !latest.current.visible || latest.current.conversationId !== target || owner.current || flight.current?.scope === snapshot) return false;
     const token = Symbol(); flight.current = { scope: snapshot, token };
     const currentScope = () => alive.current && scope.current === snapshot;
     try {
-      const impact = turnStopImpact(latest.current.messages, connection.state.bots, target, botId);
+      const impact = turnStopImpact(latest.current.messages, connection.state.bots, target, botId, goal);
+      const changed = () => {
+        if (goal && currentScope()) throw new GoalStopConflict();
+        return false;
+      };
+      if (goal && impact.identity === "[]") throw new GoalStopConflict();
       // Native tasks need not have a saved scoped card. Read them only for an
       // explicit stop, without adding polling or delaying other engines.
       const targets = connection.state.engineTasksAvailable ? connection.state.bots.filter(bot => engineForegroundStopAffectsBackground(bot.engine) && (!botId || bot.id === botId)
@@ -44,23 +51,37 @@ export function useTurnStop(connection: HubConnection, conversationId: string, m
           return { tasks: affectedBackgroundTasks(result).map(task => ({ id: `${bot.id}:${task.id}`, label: targets.length > 1 ? `${bot.name} · ${task.label}` : task.label })), unverified: stopScopeUnverified(result) };
         } catch { return { tasks: [], unverified: true }; }
       })).finally(() => lookup?.dispose());
-      if (!currentScope() || turnStopImpact(latest.current.messages, connection.state.bots, target, botId).identity !== impact.identity) return false;
+      if (!currentScope() || turnStopImpact(latest.current.messages, connection.state.bots, target, botId, goal).identity !== impact.identity) return changed();
       const tasks = details.flatMap(detail => detail.tasks), unverified = details.some(detail => detail.unverified);
       const confirmImpact = impact.risk || tasks.length > 0 || unverified;
       if (confirmImpact) {
         opener.current = document.activeElement as HTMLElement;
         const accepted = await new Promise<boolean>(resolve => {
-          const value = { conversationId: target, botId, identity: impact.identity, tasks, unverified, scope: snapshot, resolve };
+          const value = { conversationId: target, botId, goal, identity: impact.identity, tasks, unverified, scope: snapshot, resolve };
           owner.current = value; setPending(value);
         });
         if (!accepted || !currentScope()) return false;
       }
-      if (confirmImpact || targets.length) {
+      if (goal || confirmImpact || targets.length) {
         // The user may have spent time deciding. Recheck the durable cache so a
         // confirmation cannot stop a newer reply which replaced the original.
         const current = await connection.cache.messages(target);
-        if (!currentScope() || turnStopImpact(current, connection.state.bots, target, botId).identity !== impact.identity
-          || turnStopImpact(latest.current.messages, connection.state.bots, target, botId).identity !== impact.identity) return false;
+        if (!currentScope() || turnStopImpact(current, connection.state.bots, target, botId, goal).identity !== impact.identity
+          || turnStopImpact(latest.current.messages, connection.state.bots, target, botId, goal).identity !== impact.identity) return changed();
+      }
+      if (goal) {
+        // Never use turn.stop for a goal. The worker can already have attached
+        // another input even if its card is not visible to the client yet.
+        if (!botId) throw new GoalStopConflict();
+        const request = queueRequest([], 12_000);
+        try {
+          beforeSend?.();
+          const result = await request.wait(connection.http(goalStopRoute(target), {
+            method: "POST", body: JSON.stringify({ botId, runId: goal.runId }), signal: request.signal,
+          }));
+          if (!goalStopResultSchema.parse(result).stopped) throw new GoalStopConflict();
+          return true;
+        } finally { request.dispose(); }
       }
       beforeSend?.();
       await connection.send({ v: 1, type: "turn.stop", conversationId: target, ...(botId ? { botId } : {}) });

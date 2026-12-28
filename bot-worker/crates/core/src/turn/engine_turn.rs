@@ -176,6 +176,9 @@ impl Turn {
         let active = self.input.runtime.active_runs.get(&self.normalized.conversation_key);
         if let Some(active) = active.filter(|active| active.abort_controller.signal().same(&self.signal)) {
             active.has_run_card.set(run_card.is_some());
+            if let Some(card) = &run_card {
+                crate::run_card::bind_goal_stop(&active, card);
+            }
             active.split_run_card.replace(run_card.as_ref().map(split_run_card));
             active.mark_steer.replace(run_card.clone().map(|run_card| -> tb_core_api::MarkSteer {
                 Rc::new(move |input| {

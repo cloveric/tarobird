@@ -757,6 +757,37 @@ describe("Hub real transport", () => {
     expect((await send()).status).toBe(200); await new Promise(resolve => setTimeout(resolve, 200));
     expect(bot.frames.filter(frame => frame.type === "instance.call")).toEqual([]);
   });
+  it("goal stop checks membership and addresses exactly one run without conversation cancellation", async () => {
+    const secret = randomBytes(32).toString("base64url");
+    for (const id of ["alpha", "foreign"]) await hub.store.db.run("INSERT INTO bots(id,name,secret_hash) VALUES(?,?,?)", [id, id, hashSecret(secret)]);
+    const chat = await hub.store.createConversation("owner", ["alpha"], "Goal", "goal");
+    const hidden = await hub.store.createConversation("owner", ["alpha"], "Hidden", "hidden");
+    await hub.store.db.run("DELETE FROM conversation_members WHERE conversation_id=? AND member_type='user'", [hidden.id]);
+    const bot = await Peer.connect(hub.instanceUrl.replace("http", "ws") + "/instance"); sockets.push(bot.ws);
+    bot.send({ type: "instance.hello", botId: "alpha", secret, engine: "codex", model: "", effort: "", capabilities: ["goal.stop.v1"] });
+    await bot.next("instance.ready");
+    await paired();
+    const { token, bots } = await connect();
+    expect(bots).toContainEqual(expect.objectContaining({ id: "alpha", goalStop: true }));
+    const send = (conversationId: string, botId = "alpha", runId = "goal_1") => fetch(`${hub.url}/api/conversations/${conversationId}/goal/stop`, {
+      method: "POST", headers: { Authorization: `Bearer ${token}` }, body: JSON.stringify({ botId, runId }),
+    });
+    expect((await send(hidden.id)).status).toBe(403);
+    expect((await send(chat.id, "foreign")).status).toBe(403);
+    expect((await send(chat.id, "alpha", "")).status).toBe(400);
+    const stopping = send(chat.id);
+    const call = await bot.next("instance.call");
+    expect(call).toMatchObject({ method: "goal.stop", params: { conversationId: chat.id, runId: "goal_1" } });
+    bot.send({ type: "instance.result", id: call.id, result: { stopped: false } });
+    expect(await (await stopping).json()).toEqual({ stopped: false });
+    expect(bot.frames.some(frame => frame.type === "instance.call")).toBe(false);
+
+    const older = await Peer.connect(hub.instanceUrl.replace("http", "ws") + "/instance"); sockets.push(older.ws);
+    older.send({ type: "instance.hello", botId: "alpha", secret, engine: "codex", model: "", effort: "" });
+    await older.next("instance.ready");
+    expect((await send(chat.id)).status).toBe(409);
+    expect(older.frames.some(frame => frame.type === "instance.call")).toBe(false);
+  });
   it.each([true, false])("native task controls authorize the exact conversation and negotiate worker support (%s)", async capable => {
     const secret = randomBytes(32).toString("base64url");
     for (const id of ["alpha", "foreign"]) await hub.store.db.run("INSERT INTO bots(id,name,secret_hash) VALUES(?,?,?)", [id, id, hashSecret(secret)]);

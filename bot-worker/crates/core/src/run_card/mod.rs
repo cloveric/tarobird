@@ -116,6 +116,9 @@ pub trait RunCardController {
     /// True when a partial answer was kept (`"partial"`), false for `"error"`.
     async fn fail(&self, text: &str) -> Res<bool>;
     async fn interrupt(&self, text: Option<&str>) -> Res;
+    fn matches_goal(&self, run_id: &str) -> bool {
+        false
+    }
     fn set_goal_objective(&self, objective: &str) {}
     /// Whether the input was withdrawn; otherwise it was not admitted.
     async fn discard(&self, withdrawn: bool) -> Res {
@@ -151,6 +154,11 @@ pub struct RunCardInput {
 }
 
 pub type RunCard = Rc<dyn RunCardController>;
+
+pub(crate) fn bind_goal_stop(active: &tb_core_api::ActiveRun, card: &RunCard) {
+    let card = Rc::downgrade(card);
+    active.matches_goal.replace(Some(Rc::new(move |id| card.upgrade().is_some_and(|card| card.matches_goal(id)))));
+}
 
 /// The run card as the card of the turn that started a sub-agent.
 pub struct ForegroundCard(pub RunCard);

@@ -34,7 +34,7 @@ pub use approval::{ApprovalTextCommand, ApprovalTextOutcome, handle_core_approva
 pub use approval_timeouts::{APPROVAL_BRIDGE_FETCH_TIMEOUT_MS, CORE_APPROVAL_TIMEOUT_MS};
 pub use stop::{
     AbortedConversation, BackgroundStop, StopResult, abort_core_conversation, drop_pending_core_attachment_burst, render_core_conversation_stop,
-    render_core_dropped_burst_notice, stop_core_conversation, stop_core_run_for_message,
+    render_core_dropped_burst_notice, stop_core_conversation, stop_core_goal, stop_core_run_for_message,
 };
 pub use tb_core_api::{ApprovalInput, RequestApproval};
 

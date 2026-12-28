@@ -372,6 +372,10 @@ test("long queues scroll inside their drawer without overflowing ADHD or ordinar
             await page.getByRole("button", { name: "旧版 Agent Bus", exact: true }).click();
           }
           const bus = page.getByRole("complementary", { name: "Agent Bus 设置与运行", exact: true });
+          // Leaving the empty workflow editor may prompt before switching to Agent Bus.
+          const guard = page.getByRole("dialog", { name: "有未保存的工作流修改", exact: true });
+          await expect(guard.or(bus).first()).toBeVisible();
+          if (await guard.isVisible()) await guard.getByRole("button", { name: "放弃修改", exact: true }).click();
           await expect(bus).toBeVisible();
           await bus.getByRole("button", { name: "收起 Agent Bus", exact: true }).click();
           await expect(bus).toBeHidden();

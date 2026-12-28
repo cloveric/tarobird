@@ -115,7 +115,12 @@ export function useSteeringCapability(connection: HubConnection, conversationId:
   return status === "online" && active && supported?.scope === scope ? { supported: supported.value, attachmentMode: supported.attachmentMode, sendBehavior: supported.sendBehavior, nativeInput: supported.nativeInput, targetId: supported.targetId, idle: supported.idle } : { supported: false };
 }
 
-export function PromptQueue({ steerTargetId, connection, conversationId, botId, phone, active, available, online, cacheRevision, messageCount, locate }: {
+export function queuePreview(message: Message) {
+  return textOnly(message) || blocksText(message.blocks) || t("附件消息");
+}
+
+export function PromptQueue({ onSnapshot, steerTargetId, connection, conversationId, botId, phone, active, available, online, cacheRevision, messageCount, locate }: {
+  onSnapshot?: (snapshot: PromptQueueSnapshot | undefined, open: () => void) => void;
   steerTargetId?: string; connection: HubConnection; conversationId: string; botId: string; phone: boolean; active: boolean; available: boolean; online: boolean; cacheRevision: number;
   /** How many messages the conversation shows: it changes when one arrives or leaves, which is when the queue changes. */
   messageCount: number;
@@ -285,14 +290,19 @@ export function PromptQueue({ steerTargetId, connection, conversationId, botId, 
     resolve: (source, target) => dropPosition(source, target.id, target.after),
     commit: (messageId, beforeId, revision) => mutate({ type: "move", messageId, beforeId }, revision),
   });
+  const openQueue = useCallback(() => { setOpen(true); void load(true); }, [load]);
+  const docked = !!onSnapshot && active && available && online && snapshot?.supported && waiting.length > 0;
+  useLayoutEffect(() => {
+    onSnapshot?.(docked ? snapshot : undefined, openQueue);
+  }, [onSnapshot, docked, snapshot, openQueue]);
   const nextReady = waiting.find(item => !item.paused);
-  const preview = (item: typeof items[number]) => textOnly(item.message) || blocksText(item.message.blocks) || t("附件消息");
+  const preview = (item: typeof items[number]) => queuePreview(item.message);
   // Unsupported/old hosts expose no dead controls. An open view may remain long
   // enough to explain a live capability change or retain the user's edit.
   if (!active || !available || !open && !edit && !pending && (!snapshot?.supported || !waiting.length)) return null;
   const refreshButton = <button type="button" className="icon-button prompt-queue-refresh" disabled={!online || busy || loading} aria-label={t("刷新待执行消息")} onClick={() => void load(true)}><RefreshCw size={16}/></button>;
-  return <div className="prompt-queue" data-state={!online ? "offline" : waiting.length > 0 && !nextReady ? "paused" : undefined} ref={root}>
-    <button ref={trigger} type="button" className="prompt-queue-trigger" aria-label={t("管理待执行消息，共 {0} 条", waiting.length)} aria-haspopup="dialog" onClick={() => { setOpen(true); void load(true); }}><ListOrdered size={15}/><span className="prompt-queue-total">{t("待执行 {0}", waiting.length)}</span><span className="prompt-queue-compact-total" aria-hidden="true">{t("待执行")}<b className="prompt-queue-count">{waiting.length}</b></span>{waiting[0] && <small className="prompt-queue-next"><span className="prompt-queue-preview-full">{nextReady ? t("下一条：{0}", preview(nextReady).replace(/\s+/g, " ")) : t("全部已暂停")}</span><span className="prompt-queue-preview-compact" aria-hidden="true">{nextReady ? preview(nextReady).replace(/\s+/g, " ") : t("全部已暂停")}</span></small>}{!online && <small>{t("离线")}</small>}<ChevronRight size={14}/></button>
+  return <div className="prompt-queue" style={docked ? { display: "contents" } : undefined} data-state={!online ? "offline" : waiting.length > 0 && !nextReady ? "paused" : undefined} ref={root}>
+    {!docked && <button ref={trigger} type="button" className="prompt-queue-trigger" aria-label={t("管理待执行消息，共 {0} 条", waiting.length)} aria-haspopup="dialog" onClick={openQueue}><ListOrdered size={15}/><span className="prompt-queue-total">{t("待执行 {0}", waiting.length)}</span><span className="prompt-queue-compact-total" aria-hidden="true">{t("待执行")}<b className="prompt-queue-count">{waiting.length}</b></span>{waiting[0] && <small className="prompt-queue-next"><span className="prompt-queue-preview-full">{nextReady ? t("下一条：{0}", preview(nextReady).replace(/\s+/g, " ")) : t("全部已暂停")}</span><span className="prompt-queue-preview-compact" aria-hidden="true">{nextReady ? preview(nextReady).replace(/\s+/g, " ") : t("全部已暂停")}</span></small>}{!online && <small>{t("离线")}</small>}<ChevronRight size={14}/></button>}
     {open && <CreationDialog title={t("待执行消息")} closeLabel={t("关闭待执行消息")} className="prompt-queue-panel" headerActions={phone ? refreshButton : undefined} back={phone || document.documentElement.dataset.windowChrome === "windows-overlay"} showHost={false} returnFocus={trigger} close={() => { setOpen(false); setCancellation(undefined); }}>
       <div className="prompt-queue-intro">
         {!phone && <p className="prompt-queue-help">{t("尚未开始执行的消息，可调整执行顺序。")}</p>}

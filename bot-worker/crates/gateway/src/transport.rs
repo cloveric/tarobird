@@ -649,6 +649,7 @@ impl GatewayTransport {
         let engine = status.str_prop("engine").unwrap_or_default();
         let mut capabilities: Vec<&str> = vec![
             instance::DEFERRED_DELIVERY_CAPABILITY,
+            "goal.stop.v1",
             group_workspaces::GROUP_WORKSPACES_CAPABILITY,
             teamwork_stop::TEAMWORK_STOP_CAPABILITY,
             teamwork_progress::TEAMWORK_INPUT_STATUS_CAPABILITY,
