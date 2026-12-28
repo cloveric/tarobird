@@ -19,8 +19,12 @@ import {
  * tolerates the same failures on an optional listener and retries it later;
  * `EADDRINUSE` is different and selects another candidate port below. */
 const ADDRESS_UNAVAILABLE = new Set(["EADDRNOTAVAIL", "ENODEV", "ENETUNREACH", "EAFNOSUPPORT"]);
-export async function freeDesktopPort(addresses = ["127.0.0.1"], excludePorts?: ReadonlySet<number>): Promise<number> {
-  const randomCandidate = addresses.some(address => !isLoopback(address));
+export async function freeDesktopPort(
+  addresses = ["127.0.0.1"],
+  excludePorts?: ReadonlySet<number>,
+  options?: { explicitRange?: boolean },
+): Promise<number> {
+  const randomCandidate = Boolean(options?.explicitRange) || addresses.some(address => !isLoopback(address));
   // A port free on loopback may be occupied on Wi-Fi or a VPN. Hold every
   // probe until the same candidate has been checked on all intended addresses.
   for (let attempt = 0; attempt < 16; attempt++) {

@@ -28,13 +28,24 @@ export function desktopTailscaleAddresses(interfaces = networkInterfaces()): str
 }
 export type DesktopTlsLeaf = "server" | "tailscale-manual";
 
-/** Private CA stays in the host directory. Only its public DER is shared by QR;
- * clients trust it for this route and still verify the signed Hub identity. */
-export async function desktopTls(directory: string, addresses: string[], leaf: DesktopTlsLeaf = "server") {
+export function desktopTlsFiles(directory: string, leaf: DesktopTlsLeaf = "server"): { cert: string; key: string } {
   if (leaf !== "server" && leaf !== "tailscale-manual") {
     throw new Error(`Invalid desktop TLS leaf: ${String(leaf)}`);
   }
-  const root = path.join(directory, "desktop-tls"); await mkdir(root, { recursive: true, mode: 0o700 });
+  const root = path.join(directory, "desktop-tls");
+  return { cert: path.join(root, `${leaf}.pem`), key: path.join(root, `${leaf}-key.pem`) };
+}
+
+export function isDesktopManagedTlsCert(directory: string, certPath: string): boolean {
+  return certPath === desktopTlsFiles(directory, "server").cert
+    || certPath === desktopTlsFiles(directory, "tailscale-manual").cert;
+}
+
+/** Private CA stays in the host directory. Only its public DER is shared by QR;
+ * clients trust it for this route and still verify the signed Hub identity. */
+export async function desktopTls(directory: string, addresses: string[], leaf: DesktopTlsLeaf = "server") {
+  const { cert, key } = desktopTlsFiles(directory, leaf);
+  const root = path.dirname(cert); await mkdir(root, { recursive: true, mode: 0o700 });
   const file = path.join(root, "authority.json");
   let authority = await readFile(file, "utf8").then((v) => authoritySchema.parse(JSON.parse(v)), (e: NodeJS.ErrnoException) => { if (e.code === "ENOENT") return undefined; throw e; });
   const now = Date.now();
@@ -45,7 +56,6 @@ export async function desktopTls(directory: string, addresses: string[], leaf: D
     authority = { certificate: certificate.toString("pem"), privateKey: Buffer.from(await crypto.subtle.exportKey("pkcs8", keys.privateKey)).toString("base64") };
     await writeFile(file, JSON.stringify(authority), { mode: 0o600, flag: "wx" });
   }
-  const cert = path.join(root, `${leaf}.pem`), key = path.join(root, `${leaf}-key.pem`);
   const certificateAuthority = new X509Certificate(authority.certificate).raw.toString("base64");
   const normalizedAddresses = [...new Set(addresses.map((v) => {
     const stripped = v.trim().replace(/^\[|\]$/g, "");

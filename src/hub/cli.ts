@@ -4,6 +4,7 @@ import { guardHostDirectory, acquireHostAdmission } from "../host-cli/windows-st
 import { requireInitialized } from "../host-cli/setup.js";
 import { monitorServiceCrashes } from "../runtime/service-lifecycle-log.js";
 import { refreshDesktopHostNetworks } from "./desktop.js";
+import { isDesktopManagedTlsCert } from "./desktop-tls.js";
 import { RouteMonitor } from "./route-monitor.js";
 import { randomBytes } from "node:crypto";
 import { mkdir, readFile, rm, stat, writeFile } from "node:fs/promises";
@@ -146,7 +147,7 @@ export async function runHubCli(argv: string[]): Promise<void> {
       lease: routeId => relay.screenUdpLease(routeId),
       failure: routeId => relay.screenUdpFailure(routeId),
       preferRelay: routeId => relay.hasScreenUdpFallback(routeId),
-    }, managedBots: { entrypoint: fileURLToPath(new URL("../index.js", import.meta.url)), env: hostProcessEnvironment() }, stateDir: directory, exposure: config.exposure, host: args.values.host ?? config.host, port: mainPort, origins: config.origins, maxFileBytes: config.maxFileBytes, push: config.push, instancePort: config.instancePort, edgePort, tlsListeners: await Promise.all(config.tlsListeners.map(async (listener) => ({ ...listener, managed: listener.tls.cert === path.join(directory, "desktop-tls/server.pem"), tls: await loadHubTls(listener.tls) }))), googleDocs: () => openGoogleDocs(directory), googleCalendar: hostKey => openGoogleCalendar(directory, hostKey), clientDir: config.clientDir ?? path.join(packageRoot, "client", "dist"), pluginArtifactsDir: path.join(packageRoot, "dist", "plugins"), ...(config.tls ? { tls: await loadHubTls(config.tls) } : {}), onWarning: (code) => console.error(`[${new Date().toISOString()}] Hub: ${code}`) }).catch(async (error: unknown) => { await lock.release(); throw error; });
+    }, managedBots: { entrypoint: fileURLToPath(new URL("../index.js", import.meta.url)), env: hostProcessEnvironment() }, stateDir: directory, exposure: config.exposure, host: args.values.host ?? config.host, port: mainPort, origins: config.origins, maxFileBytes: config.maxFileBytes, push: config.push, instancePort: config.instancePort, edgePort, tlsListeners: await Promise.all(config.tlsListeners.map(async (listener) => ({ ...listener, managed: isDesktopManagedTlsCert(directory, listener.tls.cert), tls: await loadHubTls(listener.tls) }))), googleDocs: () => openGoogleDocs(directory), googleCalendar: hostKey => openGoogleCalendar(directory, hostKey), clientDir: config.clientDir ?? path.join(packageRoot, "client", "dist"), pluginArtifactsDir: path.join(packageRoot, "dist", "plugins"), ...(config.tls ? { tls: await loadHubTls(config.tls) } : {}), onWarning: (code) => console.error(`[${new Date().toISOString()}] Hub: ${code}`) }).catch(async (error: unknown) => { await lock.release(); throw error; });
     retainAdmission = true;
     const stopCrashMonitor = monitorServiceCrashes(directory, "hub", "hub");
     let networkRefresh: Promise<void> | undefined, managedRefresh: Promise<void> | undefined, refreshingStopped = false;
