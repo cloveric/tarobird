@@ -15,6 +15,7 @@ import { platformName, PlatformIcon } from "./SettingsParts.js";
 import { routeSelfCheckConflictMessage } from "./route-self-check.js";
 import type { NetworkReviewChanges } from "./network-review-changes.js";
 import type { Route } from "./storage.js";
+import { TailscaleAddressField } from "./TailscaleAddressField.js";
 import { useDesktopHostAccess } from "./useDesktopHostAccess.js";
 import { WindowsFirewallNotice, windowsFirewallNeedsAttention } from "./WindowsFirewallNotice.js";
 import { t } from "./i18n.js";
@@ -141,6 +142,7 @@ export function NetworkJoinDialog({ attempt, network, source, authority, localHo
     <div className="network-join-method" role="group" aria-label={t("选择连接方式")}>{(["network", "tailscale"] as const).map(value =>
       <button key={value} type="button" aria-pressed={access.method === value} disabled={locked} onClick={() => access.chooseMethod(value)}>{methodName(value)}</button>)}</div>
     <p>{access.method === "network" ? t("电脑和手机在同一 Wi-Fi 或局域网时用这一项。") : t("各设备先安装并连接 Tailscale，加入同一个 Tailscale 网络。不在同一处也能用。")}</p>
+    <TailscaleAddressField access={access} disabled={locked}/>
     <p>{t("开启的是加密连接，仍然只有已授权的设备能访问。")}</p>
     {(access.routes.length > 1 || chooseAddress) && <label className="pairing-adapter-select">{access.method === "tailscale" ? t("选择 Tailscale 地址") : t("选择电脑所在网络")}
       <select disabled={locked} value={access.selected} onChange={event => access.setSelected(Number(event.target.value))}>

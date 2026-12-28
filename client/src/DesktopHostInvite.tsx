@@ -7,6 +7,7 @@ import type { Route } from "./storage.js";
 import { ConnectionInviteCode } from "./ConnectionInviteCode.js";
 import { WindowsFirewallNotice } from "./WindowsFirewallNotice.js";
 import { describeNetworkCandidate } from "./network-address-label.js";
+import { TailscaleAddressField } from "./TailscaleAddressField.js";
 import { connectionPairingPayload } from "./pairing-link.js";
 import { isPortConflict, routeSelfCheckConflictMessage } from "./route-self-check.js";
 import { HostBusyDialog } from "./HostBusyDialog.js";
@@ -95,6 +96,7 @@ export function DesktopHostInvite({
     {error && <p className="error-text" role="alert">{error}</p>}
     <HostBusyDialog access={access}/>
   </section>;
+  const errorAtField = !changePort && !routes.length && method === "tailscale" && access.tailscaleAddressNeeded;
   const canChangePort = requestPortChange && method === "tailscale" && (access.portConflict
     || routeConflicts.some(item => item.name === "Tailscale" && isPortConflict(item.reason)));
   return <section className="desktop-host-invite">
@@ -104,6 +106,7 @@ export function DesktopHostInvite({
     {method === "network" ? <p className="desktop-host-lead">{purpose === "network" ? t("适用于电脑和手机在同一 Wi-Fi 或局域网。人在外面时，请选「Tailscale 异地连接」或配置 VPS 中转。") : t("让新手机、平板或电脑连接同一 Wi-Fi 或局域网，点击下方按钮生成二维码。")}</p> : <>
       <ol className="tailscale-instructions"><li>{t("各设备安装并连接 Tailscale，加入同一个 Tailscale 网络。")}</li><li>{purpose === "pairing" ? t("点击下方按钮，自动检测这台电脑的 Tailscale 地址并生成连接码。") : t("点击下方按钮，检测并共享这台电脑的 Tailscale 地址。")}</li>{purpose === "pairing" && <li>{t("手机打开 TaroBird 扫码，再回到电脑确认手机显示的配对码。")}</li>}</ol>
       <p className="muted">{t("无需另租 VPS。电脑需保持开机联网，两端 Tailscale 需保持连接；网络访问规则须允许手机访问主机。")}</p>
+      <TailscaleAddressField access={access} disabled={disabled} error={errorAtField ? error : undefined}/>
     </>}
     </>}
     {/* One list of what the button does, most disruptive first, instead of
@@ -139,7 +142,7 @@ export function DesktopHostInvite({
     {!compact && purpose === "pairing" && (method === "tailscale" ? <p className="settings-note">{t("手机已经配对过？在手机「连接线路」中点击「扫码更新地址」，若尚未自动同步地址，可扫描这里的码添加线路，无需重新配对。")}</p> : <p className="muted">{t("局域网二维码不支持手机流量直连。外出使用请选择「Tailscale 异地连接」，或在「连接线路」中配置 VPS 中转。")}</p>)}
     {routeConflicts.map(conflict => <p key={conflict.url} className="settings-warning" role="alert">{routeSelfCheckConflictMessage(conflict)}</p>)}
     {unavailableRouteCount > 0 && <p className="settings-note" role="status">{t("{0} 个地址暂未就绪，已显示可用地址。", unavailableRouteCount)}</p>}
-    {error && <p className="error-text" role="alert">{error}</p>}
+    {error && !errorAtField && <p className="error-text" role="alert">{error}</p>}
     {canChangePort && <button type="button" disabled={access.operationBusy || disabled} onClick={requestPortChange}>{t("更换端口并重新生成二维码")}</button>}
     <HostBusyDialog access={access}/>
   </section>;

@@ -7,6 +7,7 @@ import type { Route } from "../../src/client-protocol/routes.js";
 import { t } from "./i18n.js";
 
 const PREFERRED_ADDRESS_STORAGE_PREFIX = "tarobird.pairingPreferredAddress.v1:";
+const TYPED_TAILSCALE_STORAGE_PREFIX = "tarobird.typedTailscaleAddress.v1:";
 
 export function adapterKindLabel(kind: NetworkAdapterKind): string {
   switch (kind) {
@@ -69,4 +70,16 @@ export function savePreferredPairingAddress(hubKey: string, urlOrAddress: string
   } catch {
     // Private browsing or storage quota must not block route selection.
   }
+}
+
+/** The Tailscale address the owner typed for this computer, so that a changed one
+ * can be corrected instead of typed again. The host keeps its own copy. */
+export function loadTypedTailscaleAddress(hubKey: string): string {
+  try { return hubKey && localStorage.getItem(`${TYPED_TAILSCALE_STORAGE_PREFIX}${hubKey}`) || ""; } catch { return ""; }
+}
+export function saveTypedTailscaleAddress(hubKey: string, address: string): void {
+  try {
+    if (address) localStorage.setItem(`${TYPED_TAILSCALE_STORAGE_PREFIX}${hubKey}`, address);
+    else localStorage.removeItem(`${TYPED_TAILSCALE_STORAGE_PREFIX}${hubKey}`);
+  } catch { /* Only a convenience for the next visit. */ }
 }

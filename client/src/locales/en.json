@@ -9911,5 +9911,11 @@
   "【图片 #{0} {1}】": "【Image #{0} {1}】",
   "松开以在此处引用图片": "Drop to reference images here",
   "目标进行中": "Active goal",
-  "展开目标": "Expand goal"
+  "展开目标": "Expand goal",
+  "请填写这台电脑的 Tailscale 地址，例如 100.64.0.1。": "Enter this computer's Tailscale address, for example 100.64.0.1.",
+  "没有检测到 Tailscale。请打开并连接 Tailscale 后重试，或填写这台电脑的 Tailscale 地址。": "Tailscale was not found. Open and connect Tailscale, then try again, or enter this computer's Tailscale address.",
+  "未能用 {0} 建立 Tailscale 连接，请重试。": "Could not set up a Tailscale connection at {0}. Try again.",
+  "这台电脑的 Tailscale 地址": "This computer's Tailscale address",
+  "用的是 Surge 等软件自带的 Tailscale？填写它分配给这台电脑的地址，并在该软件里允许其他设备访问本机（Surge 的选项叫 allow-peer-access，需 Mac 版 6.11 或更新）。": "Using the Tailscale built into an app such as Surge? Enter the address it gave this computer, and let other devices reach this computer in that app (in Surge the option is allow-peer-access, on Mac 6.11 or later).",
+  "例如 100.64.0.1": "For example 100.64.0.1"
 }

@@ -33,7 +33,8 @@ export const HOST_ROUTE_CONFIRMATIONS = 2;
 export type HostRouteMode = "lan" | "tailscale";
 const MODES = ["lan", "tailscale"] as const;
 /** A desktop-managed TLS listener as currently configured in this Hub. */
-export type ManagedListener = { host: string; port: number; listening: boolean; authority?: string; interfaceKey?: string };
+/** `dialAddress`: `host` is a typed Tailscale address, served from here. */
+export type ManagedListener = { host: string; port: number; listening: boolean; authority?: string; interfaceKey?: string; dialAddress?: string };
 
 export const desktopNetworkFile = (directory: string, mode: HostRouteMode): string => path.join(directory, mode === "lan" ? "desktop-network-enabled.json" : "desktop-tailscale-enabled.json");
 export async function desktopNetworkOptIn(directory: string): Promise<Record<HostRouteMode, boolean>> {
@@ -328,7 +329,13 @@ export class HostRoutes {
       });
     const probe = this.options.selfCheckRoute ?? selfCheckNetworkRoute;
     const timeoutMs = Math.min(Math.max(options.timeoutMs ?? DEFAULT_ROUTE_SELF_CHECK_TIMEOUT_MS, 200), 5_000);
+    const listeners = this.options.listeners().filter(listener => listener.listening);
+    const dialAddress = (route: Route) => {
+      const served = listeners.filter(listener => managedOrigin(listener.host, listener.port) === route.url);
+      return served.length && served.every(listener => listener.dialAddress) ? { dialAddress: served[0]!.dialAddress } : {};
+    };
     const results = await Promise.all(targets.map(route => probe({
+      ...dialAddress(route),
       url: route.url,
       name: route.name,
       certificateAuthority: route.certificateAuthority,

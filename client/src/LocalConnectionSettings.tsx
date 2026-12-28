@@ -7,6 +7,7 @@ import { isDirectRoute, type Route } from "../../src/client-protocol/routes.js";
 import type { HubConnection } from "./connection.js";
 import { HubHttpError } from "./http-error.js";
 import { HostBusyDialog } from "./HostBusyDialog.js";
+import { TailscaleAddressField } from "./TailscaleAddressField.js";
 import { useDesktopHostAccess } from "./useDesktopHostAccess.js";
 import { routeSelfCheckConflictMessage } from "./route-self-check.js";
 import { WindowsFirewallNotice } from "./WindowsFirewallNotice.js";
@@ -206,6 +207,7 @@ export function LocalConnectionSettings({ connection, busyChange, method }: { co
         : failed ? <><p role="alert">{t("未能读取本机入口状态，请重试。")}</p><button type="button" onClick={refresh}>{t("重新读取")}</button></>
         : <>
           {!listening && <p className="muted local-access-restart">{t("首次开启或更新地址可能短暂重启主机；若有 Bot 正在工作，会先让你选择。")}</p>}
+          {!listening && <TailscaleAddressField access={access}/>}
           {listening && !access.error && !needsSelection ? <button type="button" disabled={busy} onClick={refresh}>{t("刷新状态")}</button> : <button type="button" className="primary" disabled={busy} onClick={() => void access.prepare()}>
             {access.operationBusy && <BusyMark size={16}/>}{access.operationBusy ? t("正在准备连接…") : needsSelection ? t("选择连接地址") : access.error || view?.local[mode].enabled ? t("重新准备线路") : access.method === "tailscale" ? t("开启 Tailscale 访问") : t("开启局域网访问")}
           </button>}

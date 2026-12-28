@@ -7,6 +7,11 @@
 .pairing-network-choice button[aria-pressed="true"] { color: var(--accent); border-color: var(--accent); background: var(--accent-soft); }
 .tailscale-instructions { padding-left: 22px; line-height: 1.65; }
 .tailscale-instructions li + li { margin-top: 6px; }
+.tailscale-typed-address { display: grid; gap: 6px; margin: 12px 0; font-size: 13px; }
+.tailscale-typed-address label { font-weight: 600; }
+.tailscale-typed-address input { width: 100%; min-height: 44px; box-sizing: border-box; font-variant-numeric: tabular-nums; }
+.tailscale-typed-address p { margin: 0; font-size: 12px; line-height: 1.6; }
+.tailscale-typed-address p:not(.error-text) { color: var(--muted); }
 .desktop-host-lead { font-weight: 550; }
 .desktop-host-notes { color: var(--muted); font-size: 13px; line-height: 1.6; }
 .desktop-host-notes > p { margin: 0 0 4px; }

@@ -76,6 +76,8 @@ pub fn operation_error(exit: Option<i32>, stderr: &[u8]) -> String {
         "control_response_invalid"
     } else if text.contains("EBUSY") || text.contains("EADDRINUSE") {
         "resource_busy"
+    } else if text.contains("desktop_host_no_tailscale") {
+        "tailscale_not_found"
     } else if text.contains("desktop_host_tailscale_serve_conflict") {
         "tailscale_serve_conflict"
     } else if text.contains("desktop_host_tls_foreign_cert") {
@@ -133,6 +135,7 @@ mod tests {
             ("invalid_hub_control", "control_response_invalid"),
             ("EBUSY private path", "resource_busy"),
             ("EADDRINUSE private address", "resource_busy"),
+            ("desktop_host_no_tailscale", "tailscale_not_found"),
             ("desktop_host_tailscale_serve_conflict", "tailscale_serve_conflict"),
             ("desktop_host_tls_foreign_cert", "tls_foreign_cert"),
             ("desktop_host_tls_ca_mismatch", "tls_ca_mismatch"),

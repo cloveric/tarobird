@@ -111,6 +111,7 @@ import { HOST_BALANCE_PREFERENCES_PATH } from "../client-protocol/host-balancer.
 import { readHostBalanceResources } from "./host-balance-resources.js";
 import { hostNameSchema } from "../client-protocol/host-profile.js";
 import { PrivateNetwork } from "./private-network.js";
+import { tailscaleAddressOf } from "./desktop-tls.js";
 import { certificateAuthorityFromChain, lanInterfaceKey, HostRoutes, type HostRoutesOptions, type ManagedListener } from "./host-routes.js";
 import { HOST_ROUTES_PATH, HOST_LAN_SELECTION_PATH, HOST_ROUTE_FIREWALL_PATH, HOST_ROUTE_SELF_CHECK_PATH, managedLanSelectionSchema } from "../client-protocol/host-routes.js";
 import { HOST_CLOUDFLARE_PATH, HOST_CLOUDFLARE_QUICK_PATH, cloudflareQuickActionProofText, cloudflareQuickActionSchema, cloudflareUpdateProofText, cloudflareUpdateSchema } from "../client-protocol/cloudflare.js";
@@ -252,6 +253,14 @@ function gatewayWorkbenchMetadata<T extends { workbench?: WorkbenchContext }>(me
 type BotConnection = { goalStop: boolean; /** Reported at hello; undefined for a worker that predates the report. */ titleSummary?: boolean; openCodeModelProbe: boolean; groupWorkspaces: boolean; teamworkStop: boolean; teamworkInputStatus: boolean; codexPicker: boolean; deepseekSettings: boolean; deepseekShortPrepare: boolean; modelRefresh: boolean; externalRouteAlertUnconfigured: boolean; canvasAgent: boolean; pluginAgent: boolean; audioRecording: boolean; isolatedAnswer: boolean; botSteer: boolean; steeringWorkbench: boolean; engineQuota: boolean; engineQuotaAccountMatch: boolean; contextUsage: boolean; history: boolean; claudeHistoryPreview: boolean; boundHistoryPreview: boolean; designOpen: boolean; nativeInput: boolean; nativeReviewInput: boolean; engineTasks: boolean; engineTaskDetails: boolean; piSession: boolean; speedSettings: boolean; ws: WebSocket; botId: string; queueCapable: boolean; queueSteer: boolean; queuePull: boolean; queueAdvertised: boolean; botMessages: boolean; agentBus: boolean; groupDiscussion: boolean; remoteGroupDiscussion: boolean; groupHandoffs: boolean; groupProjectTasks: boolean; groupRoomMemberIdentity: boolean; voicePolicy: boolean; widgetPolicy: boolean; replayQueue: boolean; deferredDeliveries?: Set<string>; ready: boolean };
 type QueueTakeResult = { payload: { message: Message } & Record<string, unknown>; peerProjectTask?: true; reviewResume?: true };
 type Rpc = { resolve: (value: Json) => void; reject: (error: Error) => void; timer: ReturnType<typeof setTimeout>; ws: WebSocket };
+/** Caller label for peers of a userspace Tailscale; see `socketSource`. */
+const TAILNET_SOURCE = "tailnet:shared";
+/** Only a typed Tailscale address is served by a managed loopback listener; the
+ * leaf it serves names it. */
+function tailnetAddress(listener: HubTlsListener): string | undefined {
+  const { cert } = listener.tls;
+  return listener.managed && isLoopback(listener.host) && (typeof cert === "string" || Buffer.isBuffer(cert)) ? tailscaleAddressOf(cert) : undefined;
+}
 export interface HubTlsListener { exposure?: ListenerExposure; host: string; port: number; tls: TlsOptions; managed?: boolean }
 export interface HubServerOptions { /** Replaces the WeChat service and its timing in isolated tests. */ weixin?: Pick<HubWeixinOptions, "client" | "pause">; pluginArtifactsDir?: string; officialPluginCatalog?: OfficialPluginCatalogOptions; voiceSettings?: HubVoiceSettings; asrSetup?: QwenAsrSetup; /** Internal lease duration override for isolated tests. */ drainLeaseMs?: number; /** Max silence before a foreground client socket stops suppressing pushes. */ foregroundTimeoutMs?: number; pushSender?: PushSender; /** Loopback integration tests only. */ pushTestOrigin?: string; relayCertMonitor?: Omit<RelayCertMonitorOptions, "db" | "stateDir" | "hubPublicKey" | "getHostName" | "getSharedRoutes" | "onAlertsChanged" | "onAlertTriggered" | "onAudit" | "onWarning">; relaySources?: RelaySources; screenUdpRelay?: ConstructorParameters<typeof HubRemoteScreen>[4]; exposure?: ListenerExposure; maxFileBytes?: number; managedBots?: BotManagerOptions; hostResourcesSampler?: () => Promise<OsProcessSample[]>; hostResourcesBotPids?: () => Map<string, number>; hostResourcesTurnPids?: (botId: string) => ReadonlyMap<string, readonly number[]> | undefined; hostResourcesKillPid?: (pid: number) => Promise<void>; hostResourcesStopBotTurn?: (botId: string, conversationId: string, userId: string) => Promise<boolean>; hostResourcesDesktopAppPid?: number | (() => number | undefined); hostResourcesSampleCacheTtlMs?: number; hostResourcesNow?: () => number; hostTerminalSpawner?: (options: { cwd: string; cols: number; rows: number }) => Promise<TerminalProcessHandle>; hostTerminalDefaultWorkspace?: string; /** Isolated tests never start the real `gh`. */ githubCli?: Pick<GithubCli, "repositories" | "work">; hostTerminalIdleTimeoutMs?: number; stateDir: string; host?: string; port?: number; tls?: TlsOptions; instancePort?: number; edgePort?: number; tlsListeners?: HubTlsListener[]; push?: PushConfig; origins?: string[]; clientDir?: string; googleDocs?: () => Promise<GoogleDocs>; googleCalendar?: (hostKey: string) => Promise<GoogleCalendar>; /** Isolated tests never read a real calendar link. */ calendarLink?: CalendarLinkReader; onWarning?: (code: string) => void; networkExchange?: typeof exchangeNetworkPeer; selfCheckRoute?: HostRoutesOptions["selfCheckRoute"] }
 export class HubServer {
@@ -302,7 +311,7 @@ export class HubServer {
   private readonly networkAbort = new AbortController();
   private networkTick?: Promise<void>;
   private readonly networkSources = new Map<string, { remaining: number; updatedAt: number; until: number }>();
-  private readonly listeners: { server: Server; host: string; port: number; tls: boolean; instance: boolean; edgeProxy?: boolean; managed?: boolean; retired?: boolean; authority?: string }[] = [];
+  private readonly listeners: { server: Server; host: string; port: number; tls: boolean; instance: boolean; edgeProxy?: boolean; managed?: boolean; retired?: boolean; authority?: string; tailnet?: string }[] = [];
   private readonly listenerStarts = new Map<Server, Promise<void>>();
   readonly remoteScreen: HubRemoteScreen;
   private readonly screenSockets: RemoteScreenSockets;
@@ -973,7 +982,7 @@ export class HubServer {
     // privileges are enforced by listener boundary, never by HTTP headers.
     this.edgeHttp = createServer();
     this.attachListener(this.edgeHttp, "127.0.0.1", options.edgePort ?? 0, false, false, "private", false, undefined, true);
-    for (const listener of options.tlsListeners ?? []) this.attachListener(createTlsServer(listener.tls), listener.host, listener.port, true, false, listener.exposure, listener.managed, listener.managed ? certificateAuthorityFromChain(listener.tls.cert) : undefined);
+    for (const listener of options.tlsListeners ?? []) this.attachListener(createTlsServer(listener.tls), listener.host, listener.port, true, false, listener.exposure, listener.managed, listener.managed ? certificateAuthorityFromChain(listener.tls.cert) : undefined, false, tailnetAddress(listener));
     this.titles = new ConversationTitles(store,
       (id, input) => this.callBot(id, "conversation.summarizeTitle", input, 20_000),
       conversation => this.broadcastConversation(conversation, c => c.conversationIds.has(conversation.id)));
@@ -1012,13 +1021,13 @@ export class HubServer {
       void this.sweep().catch(() => options.onWarning?.("hub_sweep_failed")).finally(() => { checking = false; });
     }, 500); sweep.unref(); this.disposers.push(() => clearInterval(sweep));
   }
-  private attachListener(server: Server, host: string, port: number, tls: boolean, instance: boolean, exposure?: ListenerExposure, managed = false, authority?: string, edgeProxy = false): void {
+  private attachListener(server: Server, host: string, port: number, tls: boolean, instance: boolean, exposure?: ListenerExposure, managed = false, authority?: string, edgeProxy = false, tailnet?: string): void {
     assertSafeBind(host, tls, exposure);
     // Keep idle HTTP/1.1 connections warm to match client connection pools (60 s)
     // and avoid repeating full double-TLS relay handshakes after brief pauses.
     server.keepAliveTimeout = 65_000;
     server.headersTimeout = 70_000;
-    this.listeners.push({ server, host, port, tls, instance, ...(edgeProxy ? { edgeProxy: true } : {}), managed, ...(authority ? { authority } : {}) });
+    this.listeners.push({ server, host, port, tls, instance, ...(edgeProxy ? { edgeProxy: true } : {}), managed, ...(authority ? { authority } : {}), ...(tailnet ? { tailnet } : {}) });
     server.on("connection", (socket) => {
       try { socket.setNoDelay?.(true); } catch { /* closed */ }
       try { socket.setKeepAlive?.(true, 15_000); } catch { /* closed */ }
@@ -1038,7 +1047,7 @@ export class HubServer {
     });
     server.on("upgrade", (req, socket, head) => {
       if (!this.stopping && this.originAllowed(req) && this.screenSockets.handles(req.url ?? "")) {
-        const source = this.relaySources.source(req.socket);
+        const source = this.socketSource(req);
         this.screenSockets.upgrade(req, socket, head, instance && !tls, isLocalNetworkAddress(req.socket.remoteAddress ?? ""), this.screenRouteFromSource(source), /^relay:([^:]+):/.exec(source)?.[1]); return;
       }
       // Instance sockets are strictly fenced to listeners with `instance === true`.
@@ -1050,7 +1059,7 @@ export class HubServer {
   }
   private screenRouteFromSource(source: string): ScreenTcpRouteKind {
     if (source.startsWith("relay:")) return "tcp_vps_relay";
-    if (isTailscaleAddress(source)) return "tcp_tailscale";
+    if (isTailscaleAddress(source) || source === TAILNET_SOURCE) return "tcp_tailscale";
     if (isLocalNetworkAddress(source) || isLoopback(source)) return "tcp_lan_direct";
     return "tcp_default";
   }
@@ -1104,9 +1113,9 @@ export class HubServer {
       if (this.stopping) return;
       let listener = this.listeners.find(value => value.managed && !value.retired && key(value) === key(spec));
       if (!listener) {
-        const server = createTlsServer(spec.tls); this.attachListener(server, spec.host, spec.port, true, false, spec.exposure, true, certificateAuthorityFromChain(spec.tls.cert));
+        const server = createTlsServer(spec.tls); this.attachListener(server, spec.host, spec.port, true, false, spec.exposure, true, certificateAuthorityFromChain(spec.tls.cert), false, tailnetAddress({ ...spec, managed: true }));
         listener = this.listeners.at(-1)!;
-      } else { (listener.server as import("node:https").Server).setSecureContext(spec.tls); listener.authority = certificateAuthorityFromChain(spec.tls.cert); }
+      } else { (listener.server as import("node:https").Server).setSecureContext(spec.tls); listener.authority = certificateAuthorityFromChain(spec.tls.cert); listener.tailnet = tailnetAddress({ ...spec, managed: true }); }
       await this.bindListener(listener);
     }
   }
@@ -1114,7 +1123,7 @@ export class HubServer {
    * `bindListener` tolerates an unavailable address, so configured ≠ reachable. */
   managedListeners(): ManagedListener[] {
     return this.listeners.filter(listener => listener.managed && !listener.retired)
-      .map(listener => ({ host: listener.host, port: listener.port, listening: listener.server.listening, interfaceKey: lanInterfaceKey(listener.host), ...(listener.authority ? { authority: listener.authority } : {}) }));
+      .map(listener => ({ host: listener.tailnet ?? listener.host, ...(listener.tailnet ? { dialAddress: listener.host } : {}), port: listener.port, listening: listener.server.listening, interfaceKey: lanInterfaceKey(listener.host), ...(listener.authority ? { authority: listener.authority } : {}) }));
   }
   /** Local maintenance only, after listener refresh releases the desktop mutex.
    * Database work only; shutdown drains it with other accepted tasks. */
@@ -1328,7 +1337,13 @@ export class HubServer {
       }
       return "edge-proxy:shared";
     }
-    return this.relaySources.source(req.socket);
+    return this.socketSource(req);
+  }
+  /** A userspace Tailscale hands over every peer from 127.0.0.1. Those are remote
+   * callers: they share one bucket of their own and never the local one. */
+  private socketSource(req: IncomingMessage): string {
+    const source = this.relaySources.source(req.socket), { localAddress, localPort } = req.socket;
+    return isLoopback(source) && this.listeners.some(listener => listener.tailnet && listener.host === localAddress && listener.port === localPort) ? TAILNET_SOURCE : source;
   }
   private send(ws: WebSocket, value: unknown): Promise<void> {
     const work = writeFrame(ws, value, this.fragmentSockets.has(ws));

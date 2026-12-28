@@ -19,6 +19,18 @@ export function desktopLanAddresses(): string[] {
   // later candidates from either desktop pairing or CLI --address selection.
   return [...new Set(Object.values(networkInterfaces()).flat().filter((v) => v && !v.internal && v.family === "IPv4" && /^(10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)/.test(v.address)).map((v) => v!.address))];
 }
+/** The private-CA leaves this Host manages. `server` names every address found on
+ * a network interface. `tailnet` names only the Tailscale address its owner typed
+ * for a Tailscale without such an interface (see `typedTailscaleAddress`). */
+export type DesktopLeaf = "server" | "tailnet";
+export function desktopCertificate(directory: string, leaf: DesktopLeaf): string { return path.join(directory, "desktop-tls", `${leaf}.pem`); }
+/** The Tailscale IPv4 address a leaf (or chain) was issued for, if any. */
+export function tailscaleAddressOf(certificate: Buffer | string): string | undefined {
+  try {
+    const names = new X509Certificate(certificate).subjectAltName ?? "";
+    return [...names.matchAll(/IP Address:([0-9.]+)/g)].map(match => match[1]!).find(isTailscaleAddress);
+  } catch { return undefined; }
+}
 export function desktopTailscaleAddresses(interfaces = networkInterfaces()): string[] {
   // CGNAT IPv4 alone can belong to an ISP or another VPN. macOS uses utun names,
   // so recognize its Tailscale interface by the accompanying private IPv6 prefix.
@@ -26,9 +38,11 @@ export function desktopTailscaleAddresses(interfaces = networkInterfaces()): str
   return [...new Set(candidates.filter(v => !v.internal && isTailscaleAddress(v.address)).map(v => v.address))]
     .sort((a, b) => Number(a.includes(":")) - Number(b.includes(":")) || a.localeCompare(b)).slice(0, 4);
 }
+/** Whether a network interface of this computer has this address right now. */
+export function holdsAddress(address: string): boolean { return Object.values(networkInterfaces()).some(held => held?.some(item => item.address === address)); }
 /** Private CA stays in the host directory. Only its public DER is shared by QR;
  * clients trust it for this route and still verify the signed Hub identity. */
-export async function desktopTls(directory: string, addresses: string[]) {
+export async function desktopTls(directory: string, addresses: string[], leaf: DesktopLeaf = "server") {
   const root = path.join(directory, "desktop-tls"); await mkdir(root, { recursive: true, mode: 0o700 });
   const file = path.join(root, "authority.json");
   let authority = await readFile(file, "utf8").then((v) => authoritySchema.parse(JSON.parse(v)), (e: NodeJS.ErrnoException) => { if (e.code === "ENOENT") return undefined; throw e; });
@@ -40,7 +54,7 @@ export async function desktopTls(directory: string, addresses: string[]) {
     authority = { certificate: certificate.toString("pem"), privateKey: Buffer.from(await crypto.subtle.exportKey("pkcs8", keys.privateKey)).toString("base64") };
     await writeFile(file, JSON.stringify(authority), { mode: 0o600, flag: "wx" });
   }
-  const cert = path.join(root, "server.pem"), key = path.join(root, "server-key.pem");
+  const cert = desktopCertificate(directory, leaf), key = path.join(root, `${leaf}-key.pem`);
   const certificateAuthority = new X509Certificate(authority.certificate).raw.toString("base64");
   const normalizedAddresses = [...new Set(addresses.map(v => v.trim().replace(/^\[|\]$/g, "")).filter(Boolean))];
   try {

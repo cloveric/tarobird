@@ -16,6 +16,7 @@ import { timeoutSignal } from "./abort-signals.js";
 import { isPortConflict, parseDesktopHostTlsConflict, routeSelfCheckConflictMessage } from "./route-self-check.js";
 import { networkCanonical } from "../../src/client-protocol/private-network.js";
 import {
+  isTailscaleIpAddress,
   networkCandidateMetaSchema,
   selectPrimaryPairingRoute,
   windowsFirewallStatusSchema,
@@ -23,7 +24,7 @@ import {
   type WindowsFirewallStatus,
 } from "../../src/client-protocol/network-candidates.js";
 import { routesSchema } from "../../src/client-protocol/routes.js";
-import { loadPreferredPairingAddress, savePreferredPairingAddress } from "./network-address-label.js";
+import { loadPreferredPairingAddress, loadTypedTailscaleAddress, routeHostname, savePreferredPairingAddress, saveTypedTailscaleAddress } from "./network-address-label.js";
 import { workingBotCount } from "./local-host-run.js";
 import { t } from "./i18n.js";
 
@@ -72,6 +73,10 @@ export function useDesktopHostAccess({
   const [candidates, setCandidates] = useState<NetworkCandidateMeta[]>([]);
   const [windowsFirewall, setWindowsFirewall] = useState<WindowsFirewallStatus>();
   const [portConflict, setPortConflict] = useState(false);
+  // Only a Tailscale that adds no network interface needs its address typed, so
+  // the field is offered once nothing was found, or when it was used before.
+  const [tailscaleAddress, setTailscaleAddress] = useState(() => loadTypedTailscaleAddress(hubKey));
+  const [tailscaleAddressNeeded, setTailscaleAddressNeeded] = useState(!!tailscaleAddress);
   const [routeConflicts, setRouteConflicts] = useState<HostRouteSelfCheckEntry[]>([]);
   const [unavailableRouteCount, setUnavailableRouteCount] = useState(0);
   const [publishedRoute, setPublishedRoute] = useState("");
@@ -150,6 +155,8 @@ export function useDesktopHostAccess({
     setRoutes([]); setCandidates([]); setWindowsFirewall(undefined); setRouteConflicts([]);
     setSelected(-1); setUnavailableRouteCount(0); setError(""); setPublicationFailed(false); setBusy(false);
     setBlocked(undefined); setWaiting(false); setPortConflict(false);
+    const typed = loadTypedTailscaleAddress(hubKey);
+    setTailscaleAddress(typed); setTailscaleAddressNeeded(!!typed);
     preparing.current = false;
     return () => { ++operation.current; };
   }, [hubKey]);
@@ -158,6 +165,9 @@ export function useDesktopHostAccess({
    * choice in the question above may ask for it. `after` delays the restart. */
   async function prepare(work: "ask" | "interrupt" = "ask", after?: Promise<unknown>) {
     if (preparing.current || operationBusy || disabled) return;
+    const changePort = changeTailscalePort && purpose === "pairing" && method === "tailscale";
+    const typed = method === "tailscale" && !changePort ? tailscaleAddress.trim() : "";
+    if (typed && (typed.includes(":") || !isTailscaleIpAddress(typed))) { setError(t("请填写这台电脑的 Tailscale 地址，例如 100.64.0.1。")); return; }
     preparing.current = true; const current = ++operation.current;
     if (work === "interrupt") { setBlocked(undefined); setWaiting(false); }
     setBusy(true); setPortConflict(false); setError(""); setPublicationFailed(false); setRoutes([]); setCandidates([]); setWindowsFirewall(undefined); setRouteConflicts([]);
@@ -168,8 +178,7 @@ export function useDesktopHostAccess({
       const local = await invoke<{ running: boolean; publicKey?: string }>("desktop_host", { action: "status" });
       if (current !== operation.current) return;
       if (!local.running || local.publicKey !== hubKey) throw new Error("not_local_host");
-      const changePort = changeTailscalePort && purpose === "pairing" && method === "tailscale";
-      const device = { ...(work === "ask" ? { ifBusy: "report" } : {}), ...(changePort ? { reallocatePort: true } : {}) };
+      const device = { ...(work === "ask" ? { ifBusy: "report" } : {}), ...(changePort ? { reallocatePort: true } : {}), ...(typed ? { tailscaleAddress: typed } : {}) };
       const result = await invoke<{
         running: boolean;
         publicKey: string;
@@ -179,7 +188,7 @@ export function useDesktopHostAccess({
         unavailableRouteCount?: number;
         routeConflicts?: unknown[];
         busy?: unknown;
-      }>("desktop_host", { action: method, ...(work === "ask" || changePort ? { device } : {}) });
+      }>("desktop_host", { action: method, ...(Object.keys(device).length ? { device } : {}) });
       if (current !== operation.current) return;
       const running = hostBusy(result.busy);
       setBlocked(running);
@@ -210,6 +219,11 @@ export function useDesktopHostAccess({
       setUnavailableRouteCount(omitted);
 
       if (method === "tailscale") {
+        if (typed) {
+          // A detected interface wins over the typed address and replaces it.
+          const used = readyRoutes.some(route => routeHostname(route.url) === typed) ? typed : "";
+          setTailscaleAddress(used); setTailscaleAddressNeeded(!!used); saveTypedTailscaleAddress(hubKey, used);
+        }
         setSelected(0);
       } else if (parsedCandidates.length === 0 && (readyRoutes.length > 1 || omitted > 0)) {
         // Older host runtime without adapter classification/ranking metadata:
@@ -226,6 +240,11 @@ export function useDesktopHostAccess({
       setBlocked(undefined); setWaiting(false);
       if (cause instanceof Error && ["not_local_host", "invalid_host"].includes(cause.message)) {
         setError(t("请先启动当前电脑上的主机，并确认正在为这台主机添加设备。"));
+        return;
+      }
+      if (method === "tailscale" && cause instanceof Error && /\btailscale_not_found\b|\bdesktop_host_no_tailscale\b/.test(cause.message)) {
+        setTailscaleAddressNeeded(true);
+        setError(t("没有检测到 Tailscale。请打开并连接 Tailscale 后重试，或填写这台电脑的 Tailscale 地址。"));
         return;
       }
       let conflictEntry: { reason: HostRouteSelfCheckEntry["reason"]; port?: number } | undefined;
@@ -249,7 +268,7 @@ export function useDesktopHostAccess({
         setPortConflict(recoverable);
         setError(routeSelfCheckConflictMessage(conflictEntry, recoverable));
       } else {
-        setError(method === "tailscale"
+        setError(typed ? t("未能用 {0} 建立 Tailscale 连接，请重试。", typed) : method === "tailscale"
           ? t("未能建立 Tailscale 连接。请确认电脑已安装并连接 Tailscale，然后重试。")
           : t("未能建立局域网连接。请确认电脑已连接 Wi-Fi 或有线网络，然后重试。"));
       }
@@ -301,6 +320,9 @@ export function useDesktopHostAccess({
     busy,
     publishingRoute,
     operationBusy,
+    tailscaleAddress,
+    setTailscaleAddress: (value: string) => { setTailscaleAddress(value); setError(""); },
+    tailscaleAddressNeeded,
     error,
     prepare,
     blocked,

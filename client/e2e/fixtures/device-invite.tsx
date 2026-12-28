@@ -49,7 +49,7 @@ const root = createRoot(document.getElementById("root")!);
 let localKey = "", certificateAuthority = "", clipboard = "";
 let preparedAddresses = ["192.168.10.20"], preparedTailscaleAddresses = ["100.64.0.1"], unavailableRouteCount = 0;
 let hostBusy = false;
-let preparedRouteConflicts: HostRouteSelfCheckEntry[] = [], preparedFailError = "";
+let preparedRouteConflicts: HostRouteSelfCheckEntry[] = [], preparedFailError = "", noTailscaleInterface = false;
 
 // `?platform=ios|android` stands in for a phone shell with a mocked Photos
 // plugin. Nothing is written to a real photo library.
@@ -70,11 +70,13 @@ mockIPC(async (command, args) => {
   if (command !== "desktop_host") throw Error("unexpected_command");
   const action = String((args as { action?: unknown } | undefined)?.action); log.ipc.push(action);
   if (action === "status") return { running: true, publicKey: localKey };
-  const device = (args as { device?: { reallocatePort?: boolean; ifBusy?: string } }).device;
+  const device = (args as { device?: { reallocatePort?: boolean; ifBusy?: string; tailscaleAddress?: string } }).device;
   log.devices.push(device);
   if (hostBusy && device?.ifBusy === "report") return { busy: { bots: 1 } };
   if (preparedFailError) throw Error(preparedFailError);
-  const addresses = action === "tailscale" ? preparedTailscaleAddresses : preparedAddresses;
+  // The exact text the native shell reports when the Host finds no interface.
+  if (action === "tailscale" && noTailscaleInterface && !device?.tailscaleAddress) throw Error("desktop_host_operation_failed|exit=1|reason=tailscale_not_found");
+  const addresses = action !== "tailscale" ? preparedAddresses : noTailscaleInterface ? [device!.tailscaleAddress!] : preparedTailscaleAddresses;
   return {
     running: true,
     publicKey: localKey,
@@ -160,12 +162,13 @@ async function decodeAll(): Promise<string[]> {
 
 Object.assign(window, { inviteFixture: {
   configure(ca: string) { certificateAuthority = ca; },
-  preparation(addresses: string[], omitted = 0, options?: { routeConflicts?: HostRouteSelfCheckEntry[]; failError?: string; tailscaleAddresses?: string[] }) {
+  preparation(addresses: string[], omitted = 0, options?: { routeConflicts?: HostRouteSelfCheckEntry[]; failError?: string; tailscaleAddresses?: string[]; noTailscaleInterface?: boolean }) {
     preparedAddresses = addresses;
     unavailableRouteCount = omitted;
     preparedRouteConflicts = options?.routeConflicts ?? [];
     preparedFailError = options?.failError ?? "";
     preparedTailscaleAddresses = options?.tailscaleAddresses ?? ["100.64.0.1"];
+    noTailscaleInterface = !!options?.noTailscaleInterface;
   },
   add(label: string, spec: HostSpec) { hosts.set(label, fake(label, spec)); },
   show, decodeAll, setLocale,

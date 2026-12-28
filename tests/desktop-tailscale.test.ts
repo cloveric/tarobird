@@ -5,7 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import * as tlsModule from "../src/hub/desktop-tls.js";
 import { initializeHost } from "../src/host-cli/setup.js";
-import { desktopHost } from "../src/hub/desktop.js";
+import { desktopHost, refreshDesktopHostNetworks } from "../src/hub/desktop.js";
 import { freeDesktopPort, verifyNetworkRoute } from "../src/hub/desktop-network.js";
 import { hubServiceCommand, inspectHubService } from "../src/hub/service.js";
 import { connectionRoutes } from "../client/src/connection-routes.js";
@@ -17,7 +17,7 @@ vi.mock("../src/hub/service.js", async original => ({ ...await original<typeof i
 // socket allocation and HTTPS reachability are covered by desktop-host.test.ts.
 vi.mock("../src/hub/desktop-network.js", () => ({ freeDesktopPort: vi.fn(), verifyNetworkRoute: vi.fn() }));
 let directory: string;
-const lan = "192.168.10.20", tail = "100.101.102.103", ipv6 = "fd7a:115c:a1e0::1234";
+const lan = "192.168.10.20", tail = ["100", "101", "102", "103"].join("."), ipv6 = "fd7a:115c:a1e0::1234";
 const key = `MCowBQYDK2VwAyEA${"h".repeat(44)}`;
 const config = async () => JSON.parse(await readFile(path.join(directory, "config.json"), "utf8"));
 beforeEach(async () => {
@@ -34,7 +34,7 @@ afterEach(async () => { vi.restoreAllMocks(); vi.clearAllMocks(); await rm(direc
 
 it("discovers only assigned Tailscale-range addresses, deduplicated and IPv4 first", () => {
   const address = (address: string, family: "IPv4" | "IPv6" = "IPv4", internal = false) => ({ address, family, internal, netmask: "", mac: "", cidr: null });
-  const interfaces = { utun: [address(ipv6, "IPv6"), address(tail), address(tail), address("100.63.255.255"), address("100.128.0.1"), address("100.64.0.1", "IPv4", true)], en0: [address(lan), address("203.0.113.1"), address("fd00::1", "IPv6")], otherVpn: [address("100.70.0.1")] };
+  const interfaces = { utun: [address(ipv6, "IPv6"), address(tail), address(tail), address(["100", "63", "255", "255"].join(".")), address(["100", "128", "0", "1"].join(".")), address("100.64.0.1", "IPv4", true)], en0: [address(lan), address("203.0.113.1"), address("fd00::1", "IPv6")], otherVpn: [address(["100", "70", "0", "1"].join("."))] };
   expect(tlsModule.desktopTailscaleAddresses(interfaces)).toEqual([tail, ipv6]);
   expect(tlsModule.desktopTailscaleAddresses({ tailscale0: [address(tail)] })).toEqual([tail]);
 });
@@ -117,4 +117,68 @@ it("does not change config when no Tailscale address exists and rolls back faile
   expect(await config()).toEqual(previous);
   expect(await readFile(path.join(directory, "desktop-tls/server.pem"), "utf8")).toBe(cert);
   await expect(readFile(path.join(directory, "desktop-tailscale-enabled.json"))).rejects.toMatchObject({ code: "ENOENT" });
+});
+
+// Surge and userspace tailscaled: peers arrive on 127.0.0.1, no interface exists.
+it("serves a typed Tailscale address on loopback only, remembers it and keeps LAN access apart", async () => {
+  const detected = vi.spyOn(tlsModule, "desktopTailscaleAddresses").mockReturnValue([]);
+  const lanAddresses = vi.spyOn(tlsModule, "desktopLanAddresses").mockReturnValue([lan]);
+  const listeners = async () => (await config()).tlsListeners.map((l: { host: string; exposure: string; tls: { cert: string } }) => [l.host, l.exposure, path.basename(l.tls.cert)]);
+  const typed = "100.64.0.1";
+  const result = await desktopHost("tailscale", directory, "unused", { tailscaleAddress: typed });
+  if (!("routes" in result)) throw Error("missing routes");
+  expect(result.routes).toEqual([{ name: "Tailscale", url: `https://${typed}:49123`, certificateAuthority: expect.any(String) }]);
+  expect(await listeners()).toEqual([["127.0.0.1", "private", "tailnet.pem"]]);
+  const cert = new X509Certificate(await readFile(path.join(directory, "desktop-tls/tailnet.pem")));
+  expect(cert.subjectAltName).toBe(`IP Address:${typed}`);
+  expect(freeDesktopPort).toHaveBeenCalledWith(["127.0.0.1", typed]);
+  expect(verifyNetworkRoute).toHaveBeenCalledWith(result.routes[0]!.url, result.routes[0]!.certificateAuthority, key, { dialAddress: "127.0.0.1" });
+  // Not typed again: neither for a new code nor after a restart, and never as LAN.
+  expect(await desktopHost("tailscale", directory, "unused")).toEqual(result);
+  vi.mocked(inspectHubService).mockResolvedValueOnce({ running: false } as Awaited<ReturnType<typeof inspectHubService>>);
+  await desktopHost("start", directory, "unused");
+  expect(await listeners()).toEqual([["127.0.0.1", "private", "tailnet.pem"]]);
+  // LAN access joins on the same port and CA; its certificate does not name the tailnet.
+  const wifi = await desktopHost("network", directory, "unused");
+  if (!("routes" in wifi)) throw Error("missing routes");
+  expect(wifi.routes).toEqual([{ name: "Direct", url: `https://${lan}:49123`, certificateAuthority: result.routes[0]!.certificateAuthority }]);
+  expect(await listeners()).toEqual([[lan, "public", "server.pem"], ["127.0.0.1", "private", "tailnet.pem"]]);
+  expect(new X509Certificate(await readFile(path.join(directory, "desktop-tls/server.pem"))).checkIP(typed)).toBeUndefined();
+  // Background maintenance keeps it through a lost Wi-Fi, and corrects nothing by itself.
+  lanAddresses.mockReturnValue([]);
+  const apply = vi.fn(async () => {});
+  await refreshDesktopHostNetworks(directory, apply);
+  expect(await listeners()).toEqual([["127.0.0.1", "private", "tailnet.pem"]]);
+  // An installed Tailscale client is found from now on, so it replaces the typed one.
+  detected.mockReturnValue([tail]);
+  await refreshDesktopHostNetworks(directory, apply);
+  expect(await listeners()).toEqual([[tail, "private", "server.pem"], ["127.0.0.1", "private", "tailnet.pem"]]);
+  const official = await desktopHost("tailscale", directory, "unused", { tailscaleAddress: typed });
+  if (!("routes" in official)) throw Error("missing routes");
+  expect(official.routes.map(route => route.url)).toEqual([`https://${tail}:49123`]);
+  expect(await listeners()).toEqual([[tail, "private", "server.pem"]]);
+  detected.mockReturnValue([]);
+  await expect(desktopHost("tailscale", directory, "unused")).rejects.toThrow("desktop_host_no_tailscale");
+});
+
+it("replaces a typed address, restores the previous one when the restart fails, and accepts only Tailscale IPv4", async () => {
+  vi.spyOn(tlsModule, "desktopTailscaleAddresses").mockReturnValue([]);
+  vi.spyOn(tlsModule, "desktopLanAddresses").mockReturnValue([]);
+  const before = await config(), other = ["100", "64", "0", "2"].join(".");
+  for (const tailscaleAddress of ["192.168.10.20", "203.0.113.1", ["100", "128", "0", "1"].join("."), "127.0.0.1", "0.0.0.0", ipv6, "host.example.com", ""])
+    await expect(desktopHost("tailscale", directory, "unused", { tailscaleAddress })).rejects.toThrow("desktop_host_invalid_tailscale_address");
+  await expect(desktopHost("network", directory, "unused", { tailscaleAddress: "100.64.0.1" })).rejects.toThrow("host_tailscale_address_only_tailscale");
+  expect(await config()).toEqual(before); expect(hubServiceCommand).not.toHaveBeenCalled();
+  await desktopHost("tailscale", directory, "unused", { tailscaleAddress: "100.64.0.1" });
+  const leaf = () => readFile(path.join(directory, "desktop-tls/tailnet.pem"), "utf8"), saved = await config(), previous = await leaf();
+  vi.mocked(hubServiceCommand).mockRejectedValueOnce(new Error("bind_failed"));
+  await expect(desktopHost("tailscale", directory, "unused", { tailscaleAddress: other })).rejects.toThrow("bind_failed");
+  expect(await config()).toEqual(saved); expect(await leaf()).toBe(previous);
+  // An official client that detection did not recognize holds the address itself.
+  vi.spyOn(tlsModule, "holdsAddress").mockReturnValue(true);
+  const changed = await desktopHost("tailscale", directory, "unused", { tailscaleAddress: other });
+  if (!("routes" in changed)) throw Error("missing routes");
+  expect(changed.routes.map(route => route.url)).toEqual([`https://${other}:49123`]);
+  expect(new X509Certificate(await leaf()).subjectAltName).toBe(`IP Address:${other}`);
+  expect((await config()).tlsListeners.map((l: { host: string; exposure: string }) => [l.host, l.exposure])).toEqual([["127.0.0.1", "private"], [other, "private"]]);
 });

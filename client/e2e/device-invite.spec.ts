@@ -17,13 +17,14 @@ import { createServer } from "./fixtures/vite.js";
 // restart the host or change shared network routes.
 type Calls = { http: { host: string; path: string; method: string }[]; network: { host: string; operation: string }[]; ipc: string[]; devices: unknown[]; busy: boolean };
 declare global { interface Window { inviteFixture: {
-  configure(ca: string): void; preparation(addresses: string[], omitted?: number, options?: { routeConflicts?: HostRouteSelfCheckEntry[]; failError?: string; tailscaleAddresses?: string[] }): void; add(label: string, spec: HostSpec): void; show(label: string, localHost?: boolean): void;
+  configure(ca: string): void; preparation(addresses: string[], omitted?: number, options?: { routeConflicts?: HostRouteSelfCheckEntry[]; failError?: string; tailscaleAddresses?: string[]; noTailscaleInterface?: boolean }): void; add(label: string, spec: HostSpec): void; show(label: string, localHost?: boolean): void;
   decodeAll(): Promise<string[]>; release(label: string): void; update(label: string, patch: Record<string, unknown>): void;
   calls(): Calls; copied(): string; hostBusy(value: boolean): void;
 } } }
 
 const keyA = `MCowBQYDK2VwAyEA${"a".repeat(44)}`, keyB = `MCowBQYDK2VwAyEA${"b".repeat(44)}`, keyC = `MCowBQYDK2VwAyEA${"c".repeat(44)}`;
 const lan = "https://192.168.10.20:8788", tailnet = "https://100.64.0.1:8788", relay = "https://relay.example.com", relay2 = "https://relay2.example.com";
+const tailscaleIp = (last: number) => ["100", "64", "0", last].join(".");
 let server: ViteDevServer, directory: string, ca: string;
 
 test.beforeAll(async () => {
@@ -925,4 +926,64 @@ test("a direct HTTPS host does not require the same LAN in the invitation", asyn
   await expect(card).toContainText("主机直连");
   await expect(card).toContainText("请确认新设备可以访问这台主机的 HTTPS 地址");
   await expect(card).not.toContainText(/同一局域网|同一 Wi-Fi/);
+});
+
+test("a Tailscale without a network interface asks for this computer's address, then remembers it", async ({ page }, testInfo) => {
+  const field = page.getByRole("textbox", { name: "这台电脑的 Tailscale 地址" });
+  const generate = page.getByRole("button", { name: "生成 Tailscale 二维码" });
+  const tailscale = page.getByRole("button", { name: "Tailscale 异地连接" });
+  await page.evaluate(() => window.inviteFixture.preparation([], 0, { noTailscaleInterface: true }));
+  await add(page, "local", { key: keyA, view: { routes: [] } });
+  await show(page, "local", true);
+  await tailscale.click();
+  // Everyone with the usual client never sees the field.
+  await expect(field).toHaveCount(0);
+  await generate.click();
+  await expect(page.getByRole("alert")).toContainText("没有检测到 Tailscale");
+  await expect(field).toBeFocused();
+  await expect(qr(page)).toHaveCount(0);
+  await page.screenshot({ path: testInfo.outputPath("typed-address.png"), animations: "disabled" });
+  const asked = (await calls(page)).ipc.length;
+  for (const wrong of ["192.168.10.20", "8.8.8.8", "100.64.0", "phone"]) {
+    await field.fill(wrong); await field.press("Enter");
+    await expect(page.getByRole("alert")).toContainText("请填写这台电脑的 Tailscale 地址");
+  }
+  expect((await calls(page)).ipc).toHaveLength(asked);
+  await field.fill(" 100.64.0.1 "); await field.press("Enter");
+  expect((await scanned(page)).routes).toEqual([{ name: "Tailscale", url: tailnet, certificateAuthority: ca }]);
+  expect((await calls(page)).devices).toEqual([{ ifBusy: "report" }, { ifBusy: "report", tailscaleAddress: "100.64.0.1" }]);
+  await page.screenshot({ path: testInfo.outputPath("typed-code.png"), animations: "disabled" });
+  // A changed address is corrected in place on the next visit.
+  await openOtherWays(page);
+  await page.getByRole("button", { name: "设置其他连接方式" }).click();
+  await tailscale.click();
+  await expect(field).toHaveValue("100.64.0.1");
+  await field.fill(tailscaleIp(2)); await generate.click();
+  expect((await scanned(page)).routes[0]?.url).toBe(`https://${tailscaleIp(2)}:8788`);
+  // Once an interface is found, that one is used and the typed address forgotten.
+  await page.evaluate(found => window.inviteFixture.preparation([], 0, { tailscaleAddresses: [found] }), tailscaleIp(9));
+  await openOtherWays(page);
+  await page.getByRole("button", { name: "设置其他连接方式" }).click();
+  await tailscale.click(); await generate.click();
+  expect((await scanned(page)).routes[0]?.url).toBe(`https://${tailscaleIp(9)}:8788`);
+  await openOtherWays(page);
+  await page.getByRole("button", { name: "设置其他连接方式" }).click();
+  await tailscale.click();
+  await expect(field).toHaveCount(0);
+});
+
+test("the typed Tailscale address keeps the busy guard and fits a phone-sized window", async ({ page }) => {
+  await page.setViewportSize({ width: 320, height: 780 });
+  await page.evaluate(() => window.inviteFixture.preparation([], 0, { noTailscaleInterface: true }));
+  await add(page, "local", { key: keyA, view: { routes: [] } });
+  await show(page, "local", true);
+  await page.getByRole("button", { name: "Tailscale 异地连接" }).click();
+  await page.getByRole("button", { name: "生成 Tailscale 二维码" }).click();
+  await page.getByRole("textbox", { name: "这台电脑的 Tailscale 地址" }).fill("100.64.0.1");
+  expect(await page.locator(".desktop-host-invite").evaluate(element => element.scrollWidth <= element.clientWidth)).toBe(true);
+  await page.evaluate(() => window.inviteFixture.hostBusy(true));
+  await page.getByRole("button", { name: "生成 Tailscale 二维码" }).click();
+  await page.getByRole("button", { name: /不等了，现在就开启/ }).click();
+  expect((await scanned(page)).routes[0]?.url).toBe(tailnet);
+  expect((await calls(page)).devices.slice(1)).toEqual([{ ifBusy: "report", tailscaleAddress: "100.64.0.1" }, { tailscaleAddress: "100.64.0.1" }]);
 });

@@ -101,6 +101,9 @@ export interface RouteSelfCheckOptions {
   expectedLeafSha256?: string;
   /** Bounded timeout in milliseconds (default 2500 ms, capped at 5000 ms). */
   timeoutMs?: number;
+  /** Dial this address instead of the one in `url`, which the certificate must
+   * still name. For an address that no interface of this computer holds. */
+  dialAddress?: string;
   /** Optional Tailscale Serve port inspector override (for tests). */
   inspectTailscaleServe?: (options?: { timeoutMs?: number; signal?: AbortSignal }) => Promise<TailscaleServeStatusResult>;
 }
@@ -335,6 +338,7 @@ export async function selfCheckNetworkRoute(options: RouteSelfCheckOptions): Pro
         };
         const remaining = Math.max(100, deadline - Date.now());
         const request = https.get(origin + "/health", {
+          ...(options.dialAddress ? { hostname: options.dialAddress, headers: { Host: parsed.host }, checkServerIdentity: (_host: string, peer: tls.PeerCertificate) => tls.checkServerIdentity(bareHost, peer) } : {}),
           ...(expectedCa ? { ca: expectedCa.toString() } : {}),
           rejectUnauthorized: true,
           agent: false,
@@ -384,7 +388,7 @@ export async function selfCheckNetworkRoute(options: RouteSelfCheckOptions): Pro
       if (isPlaintextOrWrongProtocolError(error)) return makeSelfCheckResult(origin, name, port, "unexpected_service");
       if (isTlsCertificateError(error)) {
         const inspectTimeoutMs = Math.min(Math.max(deadline - Date.now(), 500), 1_500);
-        const peer = await inspectPeerCertificate(bareHost, port, inspectTimeoutMs, tlsAbort.signal);
+        const peer = await inspectPeerCertificate(options.dialAddress ?? bareHost, port, inspectTimeoutMs, tlsAbort.signal);
         if (peer) {
           const chainsToHostCa = expectedCa ? chainsToExpectedCa(peer, expectedCa) : false;
           if (isTailscaleServeCertificate(peer) && !chainsToHostCa) {
@@ -421,7 +425,7 @@ export async function verifyNetworkRoute(
   url: string,
   certificateAuthority: string,
   publicKey: string,
-  options?: Pick<RouteSelfCheckOptions, "name" | "timeoutMs" | "inspectTailscaleServe">,
+  options?: Pick<RouteSelfCheckOptions, "name" | "timeoutMs" | "dialAddress" | "inspectTailscaleServe">,
 ): Promise<void> {
   const result = await selfCheckNetworkRoute({
     url,
@@ -429,6 +433,7 @@ export async function verifyNetworkRoute(
     publicKey,
     timeoutMs: options?.timeoutMs ?? 3_000,
     ...(options?.name ? { name: options.name } : {}),
+    ...(options?.dialAddress ? { dialAddress: options.dialAddress } : {}),
     ...(options?.inspectTailscaleServe ? { inspectTailscaleServe: options.inspectTailscaleServe } : {}),
   });
   if (result.ok) return;
