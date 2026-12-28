@@ -26,9 +26,14 @@ export function desktopTailscaleAddresses(interfaces = networkInterfaces()): str
   return [...new Set(candidates.filter(v => !v.internal && isTailscaleAddress(v.address)).map(v => v.address))]
     .sort((a, b) => Number(a.includes(":")) - Number(b.includes(":")) || a.localeCompare(b)).slice(0, 4);
 }
+export type DesktopTlsLeaf = "server" | "tailscale-manual";
+
 /** Private CA stays in the host directory. Only its public DER is shared by QR;
  * clients trust it for this route and still verify the signed Hub identity. */
-export async function desktopTls(directory: string, addresses: string[]) {
+export async function desktopTls(directory: string, addresses: string[], leaf: DesktopTlsLeaf = "server") {
+  if (leaf !== "server" && leaf !== "tailscale-manual") {
+    throw new Error(`Invalid desktop TLS leaf: ${String(leaf)}`);
+  }
   const root = path.join(directory, "desktop-tls"); await mkdir(root, { recursive: true, mode: 0o700 });
   const file = path.join(root, "authority.json");
   let authority = await readFile(file, "utf8").then((v) => authoritySchema.parse(JSON.parse(v)), (e: NodeJS.ErrnoException) => { if (e.code === "ENOENT") return undefined; throw e; });
@@ -40,13 +45,19 @@ export async function desktopTls(directory: string, addresses: string[]) {
     authority = { certificate: certificate.toString("pem"), privateKey: Buffer.from(await crypto.subtle.exportKey("pkcs8", keys.privateKey)).toString("base64") };
     await writeFile(file, JSON.stringify(authority), { mode: 0o600, flag: "wx" });
   }
-  const cert = path.join(root, "server.pem"), key = path.join(root, "server-key.pem");
+  const cert = path.join(root, `${leaf}.pem`), key = path.join(root, `${leaf}-key.pem`);
   const certificateAuthority = new X509Certificate(authority.certificate).raw.toString("base64");
-  const normalizedAddresses = [...new Set(addresses.map(v => v.trim().replace(/^\[|\]$/g, "")).filter(Boolean))];
+  const normalizedAddresses = [...new Set(addresses.map((v) => {
+    const stripped = v.trim().replace(/^\[|\]$/g, "");
+    return leaf === "tailscale-manual" && isIP(stripped) === 0 ? stripped.toLowerCase() : stripped;
+  }).filter(Boolean))];
   try {
     const existing = new X509Certificate(await readFile(cert));
     const coversAll = normalizedAddresses.every((entry) => isIP(entry) !== 0 ? existing.checkIP(entry) === entry : Boolean(existing.checkHost(entry)));
-    if (Date.parse(existing.validTo) > now + 7 * 86400_000 && coversAll
+    const sanMatches = leaf === "server"
+      ? coversAll
+      : coversAll && (new PeculiarX509(existing.raw).getExtension(SubjectAlternativeNameExtension)?.names.items.length ?? 0) === normalizedAddresses.length;
+    if (Date.parse(existing.validTo) > now + 7 * 86400_000 && sanMatches
       && existing.verify(new X509Certificate(authority.certificate).publicKey)
       && existing.checkPrivateKey(createPrivateKey(await readFile(key)))) {
       return { cert, key, certificateAuthority, renewed: false };

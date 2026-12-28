@@ -1,3 +1,4 @@
+import type http from "node:http";
 import net from "node:net";
 import https from "node:https";
 import tls from "node:tls";
@@ -95,6 +96,8 @@ export class RouteSelfCheckError extends Error {
 export interface RouteSelfCheckOptions {
   url: string;
   name?: "Direct" | "Tailscale";
+  /** Optional loopback IP to dial over TCP while verifying TLS/SNI/SAN against `url`. */
+  dialHost?: string;
   certificateAuthority?: string;
   publicKey: string;
   /** Optional expected SHA-256 hex digest of the Host's leaf certificate DER. */
@@ -199,6 +202,15 @@ function isTaroHostPrivateCertificate(peer: tls.DetailedPeerCertificate): boolea
   }
 }
 
+function resolveLoopbackDialHost(dialHost: string | undefined): string | undefined {
+  if (dialHost === undefined) return undefined;
+  const normalized = dialHost.trim().replace(/^\[|\]$/g, "").toLowerCase();
+  if (!normalized || net.isIP(normalized) === 0 || !isLoopback(normalized)) {
+    throw new Error("route_self_check_dial_host_must_be_loopback");
+  }
+  return normalized;
+}
+
 /** Read-only TLS handshake inspection after strict verification fails. Sends no
  * HTTP request or credentials and destroys the socket as soon as the peer cert arrives. */
 function inspectPeerCertificate(
@@ -206,6 +218,7 @@ function inspectPeerCertificate(
   port: number,
   timeoutMs: number,
   signal?: AbortSignal,
+  dialHost?: string,
 ): Promise<tls.DetailedPeerCertificate | undefined> {
   if (signal?.aborted) return Promise.resolve(undefined);
   return new Promise((resolve) => {
@@ -224,7 +237,7 @@ function inspectPeerCertificate(
     };
     try {
       socket = tls.connect({
-        host,
+        host: dialHost ?? host,
         port,
         rejectUnauthorized: false,
         ...(net.isIP(host) === 0 ? { servername: host } : {}),
@@ -276,10 +289,11 @@ function makeSelfCheckResult(
 export async function selfCheckNetworkRoute(options: RouteSelfCheckOptions): Promise<HostRouteSelfCheckEntry> {
   const parsed = new URL(options.url);
   if (parsed.protocol !== "https:") throw new Error("route_self_check_https_required");
+  const dialHost = resolveLoopbackDialHost(options.dialHost);
   const bareHost = parsed.hostname.replace(/^\[|\]$/g, "");
   const port = parsed.port ? Number(parsed.port) : 443;
   const origin = parsed.origin;
-  const name = options.name ?? (isTailscaleAddress(bareHost) ? "Tailscale" : "Direct");
+  const name = options.name ?? (isTailscaleAddress(bareHost) || /\.ts\.net\.?$/i.test(bareHost) ? "Tailscale" : "Direct");
   const totalTimeoutMs = Math.min(Math.max(options.timeoutMs ?? DEFAULT_ROUTE_SELF_CHECK_TIMEOUT_MS, 200), 5_000);
   const deadline = Date.now() + totalTimeoutMs;
 
@@ -334,11 +348,7 @@ export async function selfCheckNetworkRoute(options: RouteSelfCheckOptions): Pro
           else resolve(value!);
         };
         const remaining = Math.max(100, deadline - Date.now());
-        const request = https.get(origin + "/health", {
-          ...(expectedCa ? { ca: expectedCa.toString() } : {}),
-          rejectUnauthorized: true,
-          agent: false,
-        }, response => {
+        const onResponse = (response: http.IncomingMessage) => {
           const peer = (response.socket as tls.TLSSocket | undefined)?.getPeerCertificate?.();
           const leafSha256 = peer?.raw?.length ? createHash("sha256").update(peer.raw).digest("hex") : undefined;
           let body = "";
@@ -353,7 +363,25 @@ export async function selfCheckNetworkRoute(options: RouteSelfCheckOptions): Pro
             }
           });
           response.on("end", () => finish(undefined, { statusCode: response.statusCode ?? 0, body, leafSha256 }));
-        });
+        };
+        const request = dialHost === undefined
+          ? https.get(origin + "/health", {
+              ...(expectedCa ? { ca: expectedCa.toString() } : {}),
+              rejectUnauthorized: true,
+              agent: false,
+            }, onResponse)
+          : https.get({
+              protocol: "https:",
+              hostname: dialHost,
+              port,
+              path: "/health",
+              headers: { host: parsed.host },
+              servername: net.isIP(bareHost) === 0 ? bareHost : "",
+              checkServerIdentity: (_hostname, cert) => tls.checkServerIdentity(bareHost, cert),
+              ...(expectedCa ? { ca: expectedCa.toString() } : {}),
+              rejectUnauthorized: true,
+              agent: false,
+            }, onResponse);
         const timer = setTimeout(() => {
           const timeout = Object.assign(new Error("route_self_check_timeout"), { code: "ETIMEDOUT" });
           request.destroy(timeout);
@@ -384,7 +412,7 @@ export async function selfCheckNetworkRoute(options: RouteSelfCheckOptions): Pro
       if (isPlaintextOrWrongProtocolError(error)) return makeSelfCheckResult(origin, name, port, "unexpected_service");
       if (isTlsCertificateError(error)) {
         const inspectTimeoutMs = Math.min(Math.max(deadline - Date.now(), 500), 1_500);
-        const peer = await inspectPeerCertificate(bareHost, port, inspectTimeoutMs, tlsAbort.signal);
+        const peer = await inspectPeerCertificate(bareHost, port, inspectTimeoutMs, tlsAbort.signal, dialHost);
         if (peer) {
           const chainsToHostCa = expectedCa ? chainsToExpectedCa(peer, expectedCa) : false;
           if (isTailscaleServeCertificate(peer) && !chainsToHostCa) {
@@ -421,7 +449,7 @@ export async function verifyNetworkRoute(
   url: string,
   certificateAuthority: string,
   publicKey: string,
-  options?: Pick<RouteSelfCheckOptions, "name" | "timeoutMs" | "inspectTailscaleServe">,
+  options?: Pick<RouteSelfCheckOptions, "name" | "dialHost" | "timeoutMs" | "inspectTailscaleServe">,
 ): Promise<void> {
   const result = await selfCheckNetworkRoute({
     url,
@@ -429,6 +457,7 @@ export async function verifyNetworkRoute(
     publicKey,
     timeoutMs: options?.timeoutMs ?? 3_000,
     ...(options?.name ? { name: options.name } : {}),
+    ...(options?.dialHost !== undefined ? { dialHost: options.dialHost } : {}),
     ...(options?.inspectTailscaleServe ? { inspectTailscaleServe: options.inspectTailscaleServe } : {}),
   });
   if (result.ok) return;

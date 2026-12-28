@@ -79,6 +79,34 @@ export function isTailscaleIpAddress(address: string): boolean {
   return /^fd7a:115c:a1e0:/i.test(normalized);
 }
 
+const STRICT_DECIMAL_OCTET_PATTERN = /^(?:0|[1-9]\d{0,2})$/;
+const DNS_LABEL_PATTERN = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
+
+/** Normalize and validate an operator-supplied Tailscale IPv4 (RFC 6598 CGNAT /10,
+ * excluding the Quad100 MagicDNS resolver) or multi-label MagicDNS hostname. */
+export function parseManualTailscaleAddress(value: string): string | undefined {
+  const trimmed = value.trim().toLowerCase();
+  if (!trimmed) return undefined;
+
+  const ipv4Parts = trimmed.split(".");
+  if (ipv4Parts.length === 4 && ipv4Parts.every(part => STRICT_DECIMAL_OCTET_PATTERN.test(part))) {
+    const octets = ipv4Parts.map(Number);
+    if (octets.some(octet => octet < 0 || octet > 255)) return undefined;
+    if (octets[0] !== 100 || octets[1]! < 64 || octets[1]! > 127) return undefined;
+    if (octets[1] === 100 && octets[2] === 100 && octets[3] === 100) return undefined;
+    return trimmed;
+  }
+
+  const domain = trimmed.endsWith(".") ? trimmed.slice(0, -1) : trimmed;
+  if (!domain || domain.length > 253) return undefined;
+  const labels = domain.split(".");
+  if (labels.length < 4 || labels[labels.length - 2] !== "ts" || labels[labels.length - 1] !== "net") {
+    return undefined;
+  }
+  if (!labels.every(label => DNS_LABEL_PATTERN.test(label))) return undefined;
+  return domain;
+}
+
 export function isPrivateLanIPv4(address: string): boolean {
   const octets = parseIPv4Octets(address);
   if (!octets) return false;
