@@ -778,6 +778,30 @@
       ]
     },
     {
+      "path": "client/ios/App/App/Info.plist",
+      "sha256": "0d2d3b3bc60f29768d36dc0a91682a7af18651af3d9d015f64530d49a83c71a6",
+      "reviewer": "codex",
+      "note": "RFC 6598 shared network prefix for the iOS ATS policy and regression check. No device address or credential.",
+      "findings": [
+        {
+          "kind": "non-example-public-ip",
+          "fingerprint": "4b2228c26597aecab7d5894eb1ec83d915bc2e1a75d758b3b53471ce6aa2c91c"
+        }
+      ]
+    },
+    {
+      "path": "client/ios/tests/HubTLSChecks.swift",
+      "sha256": "96292d5d6cea4a610e8b43998b90b313a251c87dfcea5c35f5cee6a37f03b1c7",
+      "reviewer": "codex",
+      "note": "RFC 6598 shared network prefix for the iOS ATS policy and regression check. No device address or credential.",
+      "findings": [
+        {
+          "kind": "non-example-public-ip",
+          "fingerprint": "4b2228c26597aecab7d5894eb1ec83d915bc2e1a75d758b3b53471ce6aa2c91c"
+        }
+      ]
+    },
+    {
       "path": "client/licenses/excalidraw/react-remove-scroll-bar-LICENSE.txt",
       "sha256": "a79aae0c0f21990d9d963bb3c5a79cdcea9a46f8523ba55c58d7fe776b6ebc84",
       "reviewer": "codex",

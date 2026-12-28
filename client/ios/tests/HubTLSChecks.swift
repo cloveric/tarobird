@@ -312,6 +312,21 @@ final class BrokenPeer {
             }
             try trustCauseChecks()
             try await rejects("activeProxyRejectedBeforeCredentials") { _ = try await prepare(proxy, key, ca) }
+            // A command-line process does not inherit the iOS app's ATS policy.
+            // Check the shipped scope separately from the transport's HTTPS guard.
+            let plistData = try Data(contentsOf: URL(fileURLWithPath: repo).appendingPathComponent("client/ios/App/App/Info.plist"))
+            let plist = try PropertyListSerialization.propertyList(from: plistData, format: nil) as? [String: Any]
+            let expectedATS: NSDictionary = [
+                "NSExceptionDomains": [
+                    "100.64.0.0/10": [
+                        "NSExceptionAllowsInsecureHTTPLoads": true,
+                        "NSExceptionMinimumTLSVersion": "TLSv1.2",
+                        "NSExceptionRequiresForwardSecrecy": true,
+                    ] as [String: Any],
+                ],
+            ]
+            try check(plist?["NSAppTransportSecurity"] as? NSDictionary == expectedATS, "atsExceptionOnlyForSharedIPv4")
+            try await rejects("cleartextTailscaleRejected") { _ = try HubTLS.origin("http://100.64.0.1") }
             try await rejects("cleartextLoopbackRejected") { _ = try HubTLS.origin("http://127.0.0.1:1") }
             let real = try await prepare(hub, key, ca); sessions.append(real)
             let health = try JSONSerialization.jsonObject(with: await http(real, "/health")) as! [String: Any]
