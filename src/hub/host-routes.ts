@@ -12,11 +12,11 @@ import {
   type HostRoutesView,
 } from "../client-protocol/host-routes.js";
 import { isLoopbackOrUnspecified } from "../client-protocol/loopback-address.js";
-import type { WindowsFirewallStatus } from "../client-protocol/network-candidates.js";
+import { parseManualTailscaleAddress, type WindowsFirewallStatus } from "../client-protocol/network-candidates.js";
 import { networkCanonical, sharedRoutesSchema } from "../client-protocol/private-network.js";
 import { isDirectRoute, isRelayRoute, MAX_VPS_ROUTES, routeSchema, type Route } from "../client-protocol/routes.js";
 import { DEFAULT_ROUTE_SELF_CHECK_TIMEOUT_MS, selfCheckNetworkRoute } from "./desktop-network.js";
-import { isTailscaleAddress } from "./network.js";
+import { isLoopback, isTailscaleAddress } from "./network.js";
 import { inspectWindowsMobileFirewall } from "./windows-network-check.js";
 import { readHubConfig } from "./config.js";
 import { configuredRelays } from "../relay/tunnels.js";
@@ -33,7 +33,11 @@ export const HOST_ROUTE_CONFIRMATIONS = 2;
 export type HostRouteMode = "lan" | "tailscale";
 const MODES = ["lan", "tailscale"] as const;
 /** A desktop-managed TLS listener as currently configured in this Hub. */
-export type ManagedListener = { host: string; port: number; listening: boolean; authority?: string; interfaceKey?: string };
+export type ManagedListener = { host: string; port: number; listening: boolean; authority?: string; interfaceKey?: string; advertisedHost?: string };
+
+function effectiveListenerHost(listener: Pick<ManagedListener, "host" | "advertisedHost">): string {
+  return listener.advertisedHost ?? listener.host;
+}
 
 export const desktopNetworkFile = (directory: string, mode: HostRouteMode): string => path.join(directory, mode === "lan" ? "desktop-network-enabled.json" : "desktop-tailscale-enabled.json");
 export async function desktopNetworkOptIn(directory: string): Promise<Record<HostRouteMode, boolean>> {
@@ -54,10 +58,53 @@ export function certificateAuthorityFromChain(chain: unknown): string | undefine
   } catch { return; }
 }
 
-/** Managed listeners are created only from detected LAN/Tailscale addresses;
- * loopback, unspecified or non-literal binds are never published. */
+/** Extract the external manual Tailscale address from the actual served
+ * certificate chain. Only a desktop-managed loopback listener serving a valid
+ * private-CA leaf with a single already-normalized manual Tailscale SAN
+ * qualifies; ordinary loopback test leaves and multi-SAN leaves are ignored. */
+export function manualTailscaleAddressFromChain(
+  chain: unknown,
+  options: { managed?: boolean; host: string },
+): string | undefined {
+  if (!options.managed || !isLoopback(options.host)) return undefined;
+  const text = Buffer.isBuffer(chain) ? chain.toString("utf8") : typeof chain === "string" ? chain : undefined;
+  const blocks = text?.match(/-----BEGIN CERTIFICATE-----[\s\S]+?-----END CERTIFICATE-----/g) ?? [];
+  if (blocks.length < 2) return undefined;
+  try {
+    const leaf = new X509Certificate(blocks[0]!), authority = new X509Certificate(blocks.at(-1)!);
+    if (!authority.ca || !leaf.checkIssued(authority) || !leaf.verify(authority.publicKey)) return undefined;
+    const san = leaf.subjectAltName?.trim();
+    if (!san || san.includes(",")) return undefined;
+    const ipMatch = /^IP Address:([^\s,]+)$/.exec(san);
+    if (ipMatch) {
+      const candidate = ipMatch[1]!;
+      const normalized = parseManualTailscaleAddress(candidate);
+      return normalized && normalized === candidate && isIP(normalized) === 4 && leaf.checkIP(normalized) === normalized
+        ? normalized
+        : undefined;
+    }
+    const dnsMatch = /^DNS:([^\s,]+)$/.exec(san);
+    if (dnsMatch) {
+      const candidate = dnsMatch[1]!;
+      const normalized = parseManualTailscaleAddress(candidate);
+      return normalized && normalized === candidate && isIP(normalized) === 0 && leaf.checkHost(normalized, { subject: "never" }) === normalized
+        ? normalized
+        : undefined;
+    }
+    return undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/** Managed listeners are created only from detected LAN/Tailscale addresses or
+ * a verified manual Tailscale SAN; loopback and unspecified hosts never qualify. */
 export function managedRouteMode(host: string): HostRouteMode | undefined {
-  if (!isIP(host) || isLoopbackOrUnspecified(host)) return;
+  if (isLoopbackOrUnspecified(host)) return;
+  if (!isIP(host)) {
+    const parsed = parseManualTailscaleAddress(host);
+    return parsed && isIP(parsed) === 0 ? "tailscale" : undefined;
+  }
   if (isTailscaleAddress(host)) return "tailscale";
   // Match desktopLanAddresses exactly. An owner can configure a public Direct
   // IP using the same CA/port; that is not a desktop-managed LAN address.
@@ -74,7 +121,7 @@ export function lanInterfaceKey(host: string, interfaces = networkInterfaces()):
 }
 function managedOrigin(host: string, port: number): string { return new URL(`https://${host.includes(":") ? `[${host}]` : host}:${port}`).origin; }
 function managedRoute(mode: HostRouteMode, listener: ManagedListener): Route {
-  return routeSchema.parse({ name: mode === "tailscale" ? "Tailscale" : "Direct", url: managedOrigin(listener.host, listener.port), certificateAuthority: listener.authority });
+  return routeSchema.parse({ name: mode === "tailscale" ? "Tailscale" : "Direct", url: managedOrigin(effectiveListenerHost(listener), listener.port), certificateAuthority: listener.authority });
 }
 
 const candidateSchema = z.object({ url: z.string(), seen: z.number().int().min(1).max(HOST_ROUTE_CONFIRMATIONS) }).strict();
@@ -95,9 +142,9 @@ export function observeHostRoutes(previous: HostRoutesRecord, listeners: readonl
   for (const mode of MODES) {
     if (!enabled[mode]) continue;
     let entry = record.modes[mode];
-    const live = listeners.filter(listener => listener.listening && listener.authority && managedRouteMode(listener.host) === mode);
-    const preferred = mode === "tailscale" && live.some(listener => isIPv4(listener.host)) ? live.filter(listener => isIPv4(listener.host)) : live;
-    const routeListeners = new Map(preferred.map(listener => [managedOrigin(listener.host, listener.port), listener]));
+    const live = listeners.filter(listener => listener.listening && listener.authority && managedRouteMode(effectiveListenerHost(listener)) === mode);
+    const preferred = mode === "tailscale" && live.some(listener => isIPv4(effectiveListenerHost(listener))) ? live.filter(listener => isIPv4(effectiveListenerHost(listener))) : live;
+    const routeListeners = new Map(preferred.map(listener => [managedOrigin(effectiveListenerHost(listener), listener.port), listener]));
     const routes = [...routeListeners.values()].map(listener => managedRoute(mode, listener));
     // An explicit shared direct route that is currently listening wins over
     // co-resident VM/VPN interfaces or an outdated recorded managed address.
@@ -131,6 +178,11 @@ export function observeHostRoutes(previous: HostRoutesRecord, listeners: readonl
       notices.push(mode === "lan" && routes.length ? "lan_selection_required" : mode === "lan" ? "lan_not_listening" : "tailscale_not_listening");
     } else if (!entry) {
       record.modes[mode] = { route: candidates[0]!, seen: 1, ...(mode === "lan" ? { interfaceKey: routeListeners.get(candidates[0]!.url)?.interfaceKey } : {}) }; record.changedAt = now;
+    } else if (mode === "tailscale" && Boolean(routeListeners.get(candidates[0]!.url)?.advertisedHost)) {
+      // User-entered manual Tailscale addresses do not flap like OS interfaces:
+      // adopt immediately for owners, starting seen at 1 so signed descriptor
+      // replacement still waits for a second consecutive observation.
+      record.modes[mode] = { route: candidates[0]!, seen: 1 }; record.changedAt = now;
     } else {
       const candidate = candidates[0]!, seen = entry.candidate?.url === candidate.url ? Math.min(entry.candidate.seen + 1, HOST_ROUTE_CONFIRMATIONS) : 1;
       if (seen >= HOST_ROUTE_CONFIRMATIONS && now - record.changedAt >= HOST_ROUTE_COOLDOWN_MS) {
@@ -150,12 +202,13 @@ export function observeHostRoutes(previous: HostRoutesRecord, listeners: readonl
 export function sharedRouteReplacement(shared: readonly Route[], record: HostRoutesRecord, listeners: readonly ManagedListener[]): Route[] | undefined {
   const direct = shared.find(isDirectRoute);
   if (!direct) return;
-  const url = new URL(direct.url), mode = managedRouteMode(url.hostname.replace(/^\[|\]$/g, ""));
-  const entry = mode && record.modes[mode];
+  const url = new URL(direct.url), host = url.hostname.replace(/^\[|\]$/g, ""), mode = managedRouteMode(host);
+  if (!mode || (!isIP(host) && direct.name !== "Tailscale")) return;
+  const entry = record.modes[mode];
   if (!entry || entry.seen < HOST_ROUTE_CONFIRMATIONS || entry.route.url === direct.url) return;
-  if (mode === "lan" && (!entry.interfaceKey || entry.replaces !== direct.url || !listeners.some(listener => listener.listening && managedOrigin(listener.host, listener.port) === entry.route.url && listener.interfaceKey === entry.interfaceKey))) return;
+  if (mode === "lan" && (!entry.interfaceKey || entry.replaces !== direct.url || !listeners.some(listener => listener.listening && managedOrigin(effectiveListenerHost(listener), listener.port) === entry.route.url && listener.interfaceKey === entry.interfaceKey))) return;
   if (url.port !== new URL(entry.route.url).port || !direct.certificateAuthority || direct.certificateAuthority !== entry.route.certificateAuthority) return;
-  const listening = new Set(listeners.filter(listener => listener.listening).map(listener => managedOrigin(listener.host, listener.port)));
+  const listening = new Set(listeners.filter(listener => listener.listening).map(listener => managedOrigin(effectiveListenerHost(listener), listener.port)));
   // The owner's chosen address is still served: never second-guess it.
   if (listening.has(direct.url) || !listening.has(entry.route.url)) return;
   return sharedRoutesSchema.parse(shared.map(route => route === direct ? { ...direct, url: entry.route.url } : route));
@@ -196,7 +249,10 @@ export class HostRoutes {
   }
   private async enabled(listeners: readonly ManagedListener[]): Promise<Record<HostRouteMode, boolean>> {
     const optIn = await desktopNetworkOptIn(this.options.stateDir);
-    return { lan: optIn.lan || listeners.some(listener => managedRouteMode(listener.host) === "lan"), tailscale: optIn.tailscale || listeners.some(listener => managedRouteMode(listener.host) === "tailscale") };
+    return {
+      lan: optIn.lan || listeners.some(listener => managedRouteMode(effectiveListenerHost(listener)) === "lan"),
+      tailscale: optIn.tailscale || listeners.some(listener => managedRouteMode(effectiveListenerHost(listener)) === "tailscale"),
+    };
   }
   refresh(): Promise<void> {
     return this.running ??= this.serialize(() => this.observe()).finally(() => { this.running = undefined; });
@@ -207,13 +263,14 @@ export class HostRoutes {
   isListeningManagedDirect(route: Route): boolean {
     if (!isDirectRoute(route) || !route.certificateAuthority) return false;
     const expectedMode: HostRouteMode = route.name === "Tailscale" ? "tailscale" : "lan";
-    return this.options.listeners().some(listener =>
-      listener.listening
-      && !!listener.authority
-      && managedRouteMode(listener.host) === expectedMode
-      && managedOrigin(listener.host, listener.port) === route.url
-      && listener.authority === route.certificateAuthority
-    );
+    return this.options.listeners().some(listener => {
+      const host = effectiveListenerHost(listener);
+      return listener.listening
+        && !!listener.authority
+        && managedRouteMode(host) === expectedMode
+        && managedOrigin(host, listener.port) === route.url
+        && listener.authority === route.certificateAuthority;
+    });
   }
   /** Owner choice among already-listening managed LAN routes. Never changes
    * listeners, trust anchors, the signed directory or the shared Tailscale route. */
@@ -227,10 +284,13 @@ export class HostRoutes {
         // guard as the write so a concurrent owner command cannot be missed.
         if (shared.some(item => item.name === "Direct" && managedRouteMode(new URL(item.url).hostname) === "lan"
           && (item.url !== route.url || item.certificateAuthority !== route.certificateAuthority))) throw new HubError("managed_lan_shared_route_conflict", 409);
-        const match = this.options.listeners().find(listener => listener.listening
-          && managedRouteMode(listener.host) === "lan" && listener.authority
-          && route.name === "Direct" && managedOrigin(listener.host, listener.port) === route.url
-          && listener.authority === route.certificateAuthority);
+        const match = this.options.listeners().find(listener => {
+          const host = effectiveListenerHost(listener);
+          return listener.listening
+            && managedRouteMode(host) === "lan" && listener.authority
+            && route.name === "Direct" && managedOrigin(host, listener.port) === route.url
+            && listener.authority === route.certificateAuthority;
+        });
         if (!match) throw new HubError("managed_lan_route_unavailable", 409);
         const record = await this.read(), now = this.now();
         record.modes.lan = { route: managedRoute("lan", match), seen: 1, interfaceKey: match.interfaceKey };
@@ -285,7 +345,7 @@ export class HostRoutes {
         if (!routes.some(item => item.route.url === route.url)) routes.push({ source: "managed", route });
       }
     }
-    const listening = (mode: HostRouteMode) => listeners.some(listener => listener.listening && managedRouteMode(listener.host) === mode);
+    const listening = (mode: HostRouteMode) => listeners.some(listener => listener.listening && managedRouteMode(effectiveListenerHost(listener)) === mode);
     return hostRoutesViewSchema.parse({ v: 1, hostPublicKey: this.options.publicKey, routes,
       local: { lan: { enabled: enabled.lan, listening: listening("lan") }, tailscale: { enabled: enabled.tailscale, listening: listening("tailscale") } },
       notices, observedAt: this.observedAt });
@@ -297,8 +357,8 @@ export class HostRoutes {
   firewall(): Promise<WindowsFirewallStatus> {
     const at = this.now();
     if (this.firewallRead && at - this.firewallRead.at < 10_000) return this.firewallRead.status;
-    const lan = this.options.listeners().find(listener => managedRouteMode(listener.host) === "lan");
-    const status = (this.options.inspectFirewall ?? inspectWindowsMobileFirewall)(lan?.port ?? null, lan?.host);
+    const lan = this.options.listeners().find(listener => managedRouteMode(effectiveListenerHost(listener)) === "lan");
+    const status = (this.options.inspectFirewall ?? inspectWindowsMobileFirewall)(lan?.port ?? null, lan ? effectiveListenerHost(lan) : undefined);
     this.firewallRead = { at, status };
     return status;
   }
@@ -310,6 +370,7 @@ export class HostRoutes {
     options: { timeoutMs?: number; url?: string } = {},
   ): Promise<HostRouteSelfCheckView> {
     const view = await this.view(validate);
+    const listeners = this.options.listeners();
     const seen = new Set<string>();
     const targets = view.routes
       .map(entry => entry.route)
@@ -328,13 +389,25 @@ export class HostRoutes {
       });
     const probe = this.options.selfCheckRoute ?? selfCheckNetworkRoute;
     const timeoutMs = Math.min(Math.max(options.timeoutMs ?? DEFAULT_ROUTE_SELF_CHECK_TIMEOUT_MS, 200), 5_000);
-    const results = await Promise.all(targets.map(route => probe({
-      url: route.url,
-      name: route.name,
-      certificateAuthority: route.certificateAuthority,
-      publicKey: this.options.publicKey,
-      timeoutMs,
-    })));
+    const results = await Promise.all(targets.map(route => {
+      const isManualListenerRoute = Boolean(
+        route.certificateAuthority
+        && listeners.some(listener =>
+          Boolean(listener.advertisedHost)
+          && isLoopback(listener.host)
+          && listener.authority === route.certificateAuthority
+          && managedOrigin(listener.advertisedHost!, listener.port) === route.url,
+        ),
+      );
+      return probe({
+        url: route.url,
+        name: route.name,
+        certificateAuthority: route.certificateAuthority,
+        publicKey: this.options.publicKey,
+        timeoutMs,
+        ...(isManualListenerRoute ? { dialHost: "127.0.0.1" } : {}),
+      });
+    }));
     return hostRouteSelfCheckViewSchema.parse({
       v: 1,
       hostPublicKey: this.options.publicKey,
