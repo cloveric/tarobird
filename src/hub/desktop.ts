@@ -1,15 +1,16 @@
 import { HostDirectoryError, guardHostDirectory, assertHostStateIntegrity, hostDirectoryState, assertWindowsRuntimeAdmission } from "../host-cli/windows-state-admission.js";
-import { desktopTls, desktopLanAddresses, desktopTailscaleAddresses } from "./desktop-tls.js";
+import { desktopTls, desktopCertificate, desktopLanAddresses, desktopTailscaleAddresses, holdsAddress, tailscaleAddressOf } from "./desktop-tls.js";
 import { annotateAndRankRoutes } from "./network-discovery.js";
 import { inspectWindowsMobileFirewall } from "./windows-network-check.js";
 import { readHubConfig, type HubConfig } from "./config.js";
-import { isTailscaleAddress } from "./network.js";
+import { isLoopback, isTailscaleAddress } from "./network.js";
 import { desktopNetworkFile } from "./host-routes.js";
 import { hostRouteSelfCheckEntrySchema, type HostRouteSelfCheckEntry } from "../client-protocol/host-routes.js";
 import { chmod, mkdir, readFile, stat, unlink, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { freeDesktopPort, verifyNetworkRoute } from "./desktop-network.js";
 import { fileURLToPath } from "node:url";
+import { isIPv4 } from "node:net";
 import { spawn } from "node:child_process";
 import { z } from "zod";
 import { pairingSchema } from "../client-protocol/index.js";
@@ -45,8 +46,27 @@ async function existingHostName(directory: string): Promise<string> {
   } finally { await db.close(); }
 }
 type Networks = { lan: boolean; tailscale: boolean };
+/** Whether this listener is maintained here rather than configured by hand. */
+export function isDesktopListener(directory: string, listener: { tls: { cert: string } }): boolean {
+  return listener.tls.cert === desktopCertificate(directory, "server") || listener.tls.cert === desktopCertificate(directory, "tailnet");
+}
+/** Tailscale inside another app (Surge) or `tailscaled` in userspace mode adds no
+ * network interface: nothing can be detected or bound. It delivers a peer's
+ * connection to the same port on 127.0.0.1 instead. The owner types this
+ * computer's Tailscale address; it is only signed into a leaf of its own, which is
+ * also where it is remembered, and served on loopback. Older Hubs know neither the
+ * leaf nor its listener and keep it as an unrelated, hand-made one. */
+async function typedTailscaleAddress(directory: string, config: HubConfig): Promise<string | undefined> {
+  const cert = desktopCertificate(directory, "tailnet");
+  if (!config.tlsListeners.some(listener => listener.tls.cert === cert)) return undefined;
+  const leaf = await readFile(cert).catch((error: NodeJS.ErrnoException) => { if (error.code === "ENOENT") return undefined; throw error; });
+  return leaf && tailscaleAddressOf(leaf);
+}
+/** Loopback for a userspace Tailscale. An official client that detection did not
+ * recognize does hold the address, and then only a direct bind is reachable. */
+const typedBinds = (address: string) => ["127.0.0.1", ...(holdsAddress(address) ? [address] : [])];
 async function enabledNetworks(directory: string, config: HubConfig): Promise<Networks> {
-  const owned = config.tlsListeners.filter(listener => listener.tls.cert === path.join(directory, "desktop-tls/server.pem"));
+  const owned = config.tlsListeners.filter(listener => listener.tls.cert === desktopCertificate(directory, "server"));
   const enabled = async (mode: keyof Networks) => owned.some(listener => isTailscaleAddress(listener.host) === (mode === "tailscale")) || await readFile(desktopNetworkFile(directory, mode), "utf8").then(v => v.trim() === "true", () => false);
   return { lan: await enabled("lan"), tailscale: await enabled("tailscale") };
 }
@@ -55,9 +75,19 @@ async function saveNetworks(directory: string, modes: Networks) {
 }
 function networkAddresses(modes: Networks) { return [...new Set([...(modes.lan ? desktopLanAddresses() : []), ...(modes.tailscale ? desktopTailscaleAddresses() : [])])]; }
 function listeners(addresses: string[], port: number, tls: { cert: string; key: string }): HubConfig["tlsListeners"] {
-  return addresses.map(host => ({ host, exposure: isTailscaleAddress(host) ? "private" : "public", port, tls: { cert: tls.cert, key: tls.key } }));
+  return addresses.map(host => ({ host, exposure: isTailscaleAddress(host) || isLoopback(host) ? "private" : "public", port, tls: { cert: tls.cert, key: tls.key } }));
 }
-async function networkPort(directory: string, addresses: string[], existing?: number, options?: { reallocate?: boolean }): Promise<number> {
+/** Every listener maintained here: found addresses plus the typed one. */
+async function desktopListeners(directory: string, addresses: string[], typed: string | undefined, port: number) {
+  const server = addresses.length ? await desktopTls(directory, addresses) : undefined;
+  const tailnet = typed ? await desktopTls(directory, [typed], "tailnet") : undefined;
+  return {
+    listeners: [...(server ? listeners(addresses, port, server) : []), ...(tailnet ? listeners(typedBinds(typed!), port, tailnet) : [])],
+    certificateAuthority: (server ?? tailnet)!.certificateAuthority, renewed: !!server?.renewed || !!tailnet?.renewed,
+  };
+}
+async function networkPort(directory: string, found: string[], typed: string | undefined, existing?: number, options?: { reallocate?: boolean }): Promise<number> {
+  const addresses = [...found, ...(typed ? ["127.0.0.1", typed] : [])];
   const file = path.join(directory, "desktop-network-port.json");
   const saved: unknown = await readFile(file, "utf8").then((text) => JSON.parse(text), () => undefined);
   const validSaved = Number.isInteger(saved) && Number(saved) > 0 && Number(saved) < 65536 ? Number(saved) : undefined;
@@ -80,18 +110,18 @@ export async function refreshDesktopHostNetworks(directory: string, apply: (list
   try {
     await withFileMutex(path.join(directory, "desktop-start"), async () => {
       if (stopped()) return;
-      const config = await readHubConfig(directory), cert = path.join(directory, "desktop-tls/server.pem");
-      const owned = config.tlsListeners.filter(listener => listener.tls.cert === cert);
-      const modes = await enabledNetworks(directory, config);
-      if (!modes.lan && !modes.tailscale) return;
+      const config = await readHubConfig(directory);
+      const owned = config.tlsListeners.filter(listener => isDesktopListener(directory, listener));
+      const modes = await enabledNetworks(directory, config), typed = await typedTailscaleAddress(directory, config);
+      if (!modes.lan && !modes.tailscale && !typed) return;
       const addresses = networkAddresses(modes);
-      const desired = addresses.length ? listeners(addresses, await networkPort(directory, addresses, owned[0]?.port), await desktopTls(directory, addresses)) : owned;
+      const desired = addresses.length || typed ? (await desktopListeners(directory, addresses, typed, await networkPort(directory, addresses, typed, owned[0]?.port))).listeners : owned;
       if (stopped()) return;
       // Migrate legacy opt-in state before dropping temporarily absent endpoints.
       await saveNetworks(directory, modes);
       await apply(desired);
       if (stopped()) return;
-      const updated = [...config.tlsListeners.filter(listener => listener.tls.cert !== cert), ...desired];
+      const updated = [...config.tlsListeners.filter(listener => !isDesktopListener(directory, listener)), ...desired];
       if (JSON.stringify(updated) !== JSON.stringify(config.tlsListeners)) await writeFile(path.join(directory, "config.json"), JSON.stringify({ ...config, tlsListeners: updated }), { mode: 0o600 });
     }, { waitTimeoutMs: 1000 });
   } catch (error) { if (!(error instanceof FileMutexTimeoutError)) throw error; }
@@ -165,12 +195,13 @@ export async function desktopHost(action: string, directory: string, entrypoint:
   const directoryState = await hostDirectoryState(directory);
   const setup = command === "start" ? startSchema.parse(input ?? {}) : undefined;
   const rawStopOptions = ["stop", "network", "tailscale"].includes(command)
-    ? z.object({ drainedStop: drainedStopGuardSchema.optional(), requireDrained: z.boolean().optional(), force: z.boolean().optional(), reallocatePort: z.boolean().optional(), ifBusy: z.literal("report").optional() }).strict().parse(input ?? {})
+    ? z.object({ drainedStop: drainedStopGuardSchema.optional(), requireDrained: z.boolean().optional(), force: z.boolean().optional(), reallocatePort: z.boolean().optional(), ifBusy: z.literal("report").optional(), tailscaleAddress: z.string().refine(value => isIPv4(value) && isTailscaleAddress(value), "desktop_host_invalid_tailscale_address").optional() }).strict().parse(input ?? {})
     : {};
   if (rawStopOptions.force && command !== "stop") throw new Error("host_force_only_explicit_stop");
   if (rawStopOptions.reallocatePort && command === "stop") throw new Error("host_reallocate_port_only_network");
   if (rawStopOptions.ifBusy && command === "stop") throw new Error("host_if_busy_only_network");
-  const { reallocatePort, ifBusy, ...stopOptions } = rawStopOptions;
+  if (rawStopOptions.tailscaleAddress && command !== "tailscale") throw new Error("host_tailscale_address_only_tailscale");
+  const { reallocatePort, ifBusy, tailscaleAddress, ...stopOptions } = rawStopOptions;
   const enabledFile = path.join(directory, "desktop-enabled.json");
   if (command === "status") return { available: true, ...(directoryState === "missing" ? { directoryState } : {}), ...await inspectHubService(directory), hostName: await existingHostName(directory) };
   // Resume of a host without the enabled flag never starts anything; it reports
@@ -243,23 +274,21 @@ export async function desktopHost(action: string, directory: string, entrypoint:
       }
       if (!supervised && !(await inspectHubService(directory)).running) {
         const settings = await readHubConfig(directory);
-        const managedCert = path.join(directory, "desktop-tls/server.pem");
-        const owned = settings.tlsListeners.find((listener) => listener.tls.cert === managedCert);
-        const modes = await enabledNetworks(directory, settings);
-        if (modes.lan || modes.tailscale) {
+        const owned = settings.tlsListeners.find((listener) => isDesktopListener(directory, listener));
+        const modes = await enabledNetworks(directory, settings), typed = await typedTailscaleAddress(directory, settings);
+        if (modes.lan || modes.tailscale || typed) {
           // Retain each opted-in endpoint even if its interface is unavailable.
           const addresses = networkAddresses(modes);
-          if (addresses.length) {
-            const port = await networkPort(directory, addresses, owned?.port).catch((error: NodeJS.ErrnoException) => {
+          if (addresses.length || typed) {
+            const port = await networkPort(directory, addresses, typed, owned?.port).catch((error: NodeJS.ErrnoException) => {
               // An opted-in interface can disappear between discovery and the
               // first allocation. Keep local startup available; refresh retries.
               if (["EADDRNOTAVAIL", "ENODEV", "ENETUNREACH", "EAFNOSUPPORT", "EACCES", "EADDRINUSE"].includes(error.code ?? "")) return undefined;
               throw error;
             });
             if (port !== undefined) {
-              settings.tlsListeners = settings.tlsListeners.filter((listener) => listener.tls.cert !== managedCert);
-              const tls = await desktopTls(directory, addresses);
-              settings.tlsListeners.push(...listeners(addresses, port, tls));
+              settings.tlsListeners = settings.tlsListeners.filter((listener) => !isDesktopListener(directory, listener));
+              settings.tlsListeners.push(...(await desktopListeners(directory, addresses, typed, port)).listeners);
             }
           }
           // Stale Wi-Fi or VPN addresses must not prevent local desktop startup.
@@ -291,6 +320,10 @@ export async function desktopHost(action: string, directory: string, entrypoint:
       modes[command === "tailscale" ? "tailscale" : "lan"] = true;
       const addresses = networkAddresses(modes);
       let selected = addresses.filter(host => isTailscaleAddress(host) === (command === "tailscale"));
+      let typed = await typedTailscaleAddress(directory, config);
+      // A Tailscale interface found now is the one to use; an address typed for a
+      // setup without one is then no longer this computer's way in.
+      if (command === "tailscale") { typed = selected.length ? undefined : tailscaleAddress ?? typed; if (typed) selected = [typed]; }
       if (!selected.length) throw new Error(command === "tailscale" ? "desktop_host_no_tailscale" : "desktop_host_no_lan");
       if (networkHooks?.selectAddress) {
         const address = networkHooks.selectAddress(selected);
@@ -301,12 +334,14 @@ export async function desktopHost(action: string, directory: string, entrypoint:
       const previousListeners = JSON.stringify(config.tlsListeners);
       const portFile = path.join(directory, "desktop-network-port.json");
       const previousPortFile = await readFile(portFile).catch(() => undefined);
-      const previousCertificate = await readFile(path.join(directory, "desktop-tls/server.pem")).catch(() => undefined);
-      const previousKey = await readFile(path.join(directory, "desktop-tls/server-key.pem")).catch(() => undefined);
-      const tls = await desktopTls(directory, addresses);
-      const owned = config.tlsListeners.find((listener) => listener.tls.cert === tls.cert);
-      const port = await networkPort(directory, addresses, owned?.port, reallocatePort ? { reallocate: true } : undefined);
-      config.tlsListeners = [...config.tlsListeners.filter((listener) => listener.tls.cert !== tls.cert), ...listeners(addresses, port, tls)];
+      const previousLeaves = await Promise.all((["server", "tailnet"] as const).map(async leaf => {
+        const cert = desktopCertificate(directory, leaf), key = path.join(directory, "desktop-tls", `${leaf}-key.pem`);
+        return { cert, key, certificate: await readFile(cert).catch(() => undefined), privateKey: await readFile(key).catch(() => undefined) };
+      }));
+      const owned = config.tlsListeners.find((listener) => isDesktopListener(directory, listener));
+      const port = await networkPort(directory, addresses, typed, owned?.port, reallocatePort ? { reallocate: true } : undefined);
+      const tls = await desktopListeners(directory, addresses, typed, port);
+      config.tlsListeners = [...config.tlsListeners.filter((listener) => !isDesktopListener(directory, listener)), ...tls.listeners];
       if (tls.renewed || JSON.stringify(config.tlsListeners) !== previousListeners) {
         let restartAttempted = false;
         const idle = ifBusy && !networkHooks?.beforeRestart ? idleRestart(directory) : undefined, beforeRestart = networkHooks?.beforeRestart ?? idle?.before;
@@ -323,9 +358,9 @@ export async function desktopHost(action: string, directory: string, entrypoint:
           await writeFile(path.join(directory, "config.json"), previousConfig, { mode: 0o600 });
           if (previousPortFile !== undefined) await writeFile(portFile, previousPortFile, { mode: 0o600 });
           else await unlink(portFile).catch(() => undefined);
-          if (previousCertificate && previousKey) {
-            await writeFile(tls.cert, previousCertificate, { mode: 0o600 });
-            await writeFile(tls.key, previousKey, { mode: 0o600 });
+          for (const { cert, key, certificate, privateKey } of previousLeaves) if (certificate && privateKey) {
+            await writeFile(cert, certificate, { mode: 0o600 });
+            await writeFile(key, privateKey, { mode: 0o600 });
           }
           if (restartAttempted && !(error && typeof error === "object" && "drainedStopFailure" in error)) await hubServiceCommand("start", directory, entrypoint);
           if (error instanceof DesktopHostBusyError) return { available: true, ...await inspectHubService(directory), busy: error.busy };
@@ -342,7 +377,11 @@ export async function desktopHost(action: string, directory: string, entrypoint:
       // Candidates are checked independently: one absent interface must not hide
       // the others, and a route that failed its own check is never returned. An
       // explicit CLI address is the only candidate here, so it cannot fall back.
-      const checks = await Promise.allSettled(routes.map(route => verifyNetworkRoute(route.url, route.certificateAuthority, status.publicKey)));
+      const checks = await Promise.allSettled(routes.map(route => typed && command === "tailscale"
+        // Only this end can be checked from here: the listener, its certificate and
+        // this Host's identity. Whether peers get in is up to the other app.
+        ? verifyNetworkRoute(route.url, route.certificateAuthority, status.publicKey, { dialAddress: "127.0.0.1" })
+        : verifyNetworkRoute(route.url, route.certificateAuthority, status.publicKey)));
       const failed = checks.filter((check): check is PromiseRejectedResult => check.status === "rejected");
       const routeConflicts = failed.map(entry => extractRouteConflict(entry.reason)).filter((item): item is HostRouteSelfCheckEntry => !!item);
       const verified = routes.filter((_, index) => checks[index]!.status === "fulfilled");

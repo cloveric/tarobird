@@ -4862,6 +4862,11 @@ restarts restore the prior config and leaf certificate. `connection-routes.ts`
 retains a scanned Tailscale name and CA for the same origin. Existing phones use
 `RepairHostRoute.tsx`, keeping enrollment and relays. No Tailscale login, Serve
 configuration, firewall change, or actual remote-device approval is automated.
+When no interface is found, `TailscaleAddressField.tsx` takes this computer's
+address (Surge, userspace `tailscaled`); `typedTailscaleAddress` in
+`src/hub/desktop.ts` serves it on loopback under its own leaf, and
+`HubServer.socketSource` keeps those peers apart from local callers. Regression:
+`tailscale-typed-address`.
 For a local Tailscale service collision, `DeviceInviteCode.tsx` and
 `DesktopHostInvite.tsx` offer explicit port recovery. Only confirmation sends
 `reallocatePort` via `useDesktopHostAccess.ts`, retaining the busy-host check

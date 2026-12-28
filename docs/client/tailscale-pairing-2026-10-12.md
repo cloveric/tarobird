@@ -5,14 +5,14 @@ device-pairing wizard generated only LAN invites. It now offers an explicit
 Tailscale choice with setup instructions, an action to detect its interface and
 generate the HTTPS QR, and directions for updating an already paired phone.
 
-The native action detects assigned `100.64.0.0/10` and `fd7a:115c:a1e0::/48`
+The native action detects assigned 100.64/10 and `fd7a:115c:a1e0::/48`
 addresses (IPv4 first) and binds only those IPs with private exposure. This is
 interface discovery, not a Tailscale control-plane or reachability check. To avoid
 mistaking an ISP/other VPN's CGNAT address for Tailscale, an interface must have a
 Tailscale name or the accompanying Tailscale IPv6 prefix (macOS `utun`). These
 address ranges follow the [Tailscale address reference](https://tailscale.com/docs/reference/reserved-ip-addresses). It
-requires Tailscale's normal OS network interface; userspace networking is not
-automatically provisioned. The existing private CA and signed Hub identity flow
+requires Tailscale's normal OS network interface; for userspace networking see
+[below](#tailscale-without-a-network-interface-2026-12-28). The existing private CA and signed Hub identity flow
 remain in force; nothing is installed into the system trust store. The QR does
 not contain a device private key or an automatic device approval.
 
@@ -58,3 +58,34 @@ install or publish an App build, operate the user's live Hub, log into Tailscale
 or change its access rules. At implementation time no Tailscale IP was assigned
 on the development host. Two-device Tailscale pairing, cellular-data chat/file
 transfer, sleep/wake and real VPN reconnect remain physical-device acceptance.
+
+## Tailscale without a network interface (2026-12-28)
+
+Surge's built-in Tailscale and `tailscaled --tun=userspace-networking` add no OS
+interface, so there is nothing to detect and nothing to bind. Both deliver a
+peer's connection to the same port on this computer's loopback address
+([Surge](https://manual.nssurge.com/policies/tailscale.html), Mac 6.11.0+ with
+`allow-peer-access`). Only when detection finds nothing does the App ask for this
+computer's Tailscale IPv4 address; only addresses in 100.64/10 are accepted.
+
+- The address goes into a leaf of its own, `desktop-tls/tailnet.pem`, under the
+  same private CA, and into the QR. The listener for it is `127.0.0.1` with
+  private exposure and the shared port. Nothing listens on `0.0.0.0` or on a LAN
+  address because of it. If an interface does hold the typed address (an official
+  client that detection did not recognize), that address is bound as well.
+- The leaf is also where the address is remembered. Hubs from before this change
+  leave that listener alone as a hand-made one and do not mistake it for LAN
+  access.
+- Pairing, the signed Hub identity, device approval and the instance API boundary
+  are unchanged. Peers arrive from 127.0.0.1, so the Hub labels that listener's
+  callers `tailnet:shared` for rate limits and audit instead of treating them as
+  this computer. Surge does not apply the tailnet's access rules to incoming
+  connections; pairing is what admits a device.
+- The self-check dials the loopback listener and verifies the certificate for the
+  typed address and the Hub identity. It cannot tell whether the other app lets
+  peers in.
+- An interface found by a later explicit setup replaces the typed address.
+  Background maintenance never does.
+
+`*.ts.net` names, `tarobot pair` and IPv6 are not covered. Tests stand in for the
+other app with a local TCP forwarder; Surge itself was not available here.
