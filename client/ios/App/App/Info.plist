@@ -70,6 +70,25 @@
 	<true/>
 	<key>NSFaceIDUsageDescription</key>
 	<string>验证身份后解锁 TaroBird 中的对话。</string>
+	<!-- ATS requires this exception to accept the Hub's private CA over
+	     Tailscale IPv4. It applies to all shared IPv4 addresses in this range
+	     and permits HTTP at the OS layer. HubTLS still requires HTTPS/WSS
+	     and checks the certificate and signed host identity. -->
+	<key>NSAppTransportSecurity</key>
+	<dict>
+		<key>NSExceptionDomains</key>
+		<dict>
+			<key>100.64.0.0/10</key>
+			<dict>
+				<key>NSExceptionAllowsInsecureHTTPLoads</key>
+				<true/>
+				<key>NSExceptionMinimumTLSVersion</key>
+				<string>TLSv1.2</string>
+				<key>NSExceptionRequiresForwardSecrecy</key>
+				<true/>
+			</dict>
+		</dict>
+	</dict>
 	<key>NSLocalNetworkUsageDescription</key>
 	<string>连接你授权的局域网主机，以发送消息和传输附件。</string>
 	<key>NSMicrophoneUsageDescription</key>

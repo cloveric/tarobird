@@ -2155,6 +2155,7 @@ and the existing network/run/delete suites listed in that audit.
   `HubNetworkError` names a failed handshake apart from a rejected certificate
   and adds checked system numbers to the technical details; see
   [handshake classification](client/ios-tls-handshake-classification-2026-12-25.md).
+  [Tailscale IPv4, ATS and pairing checks](client/ios-tailscale-ipv4-ats-2026-12-28.md).
   [iOS implementation and native-device limits](client/ios-native-transport-2026-10-05.md).
   [Active-relay audit and remaining release blocker](client/tls-identity-2026-10-05.md).
 
