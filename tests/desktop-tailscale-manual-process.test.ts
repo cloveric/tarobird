@@ -7,6 +7,8 @@ import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 import tls from "node:tls";
+import { HOST_ROUTES_PATH } from "../src/client-protocol/host-routes.js";
+import { LocalHostClient } from "../src/host-cli/client.js";
 import { desktopHost } from "../src/hub/desktop.js";
 import * as desktopTlsModule from "../src/hub/desktop-tls.js";
 import { desktopLanAddresses } from "../src/hub/desktop-tls.js";
@@ -220,4 +222,119 @@ describe("desktop manual Tailscale real-process integration", () => {
       child.kill();
     }
   }, 30_000);
+
+  it.each(["valid", "missing", "damaged"] as const)(
+    "ignores a residual manual entry in config.json on direct hub run when the manual certificate is %s (single listener when valid)",
+    async (state) => {
+      const dir = await makeTempDir();
+      vi.spyOn(desktopTlsModule, "desktopTailscaleAddresses").mockReturnValue([]);
+      await desktopHost("start", dir, entry);
+      const paired = await desktopHost("tailscale", dir, entry, { tailscaleAddress: "100.64.0.1" });
+      if (!("routes" in paired) || !paired.routes.length) throw new Error("missing manual route");
+      const port = Number(new URL(paired.routes[0]!.url).port);
+      const caPem = new X509Certificate(Buffer.from(paired.routes[0]!.certificateAuthority, "base64")).toString();
+      await desktopHost("stop", dir, entry);
+
+      // Write a residual pre-T07 manual listener entry back into config.json.
+      const manualFiles = desktopTlsModule.desktopTlsFiles(dir, "tailscale-manual");
+      const cfgPath = path.join(dir, "config.json");
+      const cfg = JSON.parse(await readFile(cfgPath, "utf8"));
+      cfg.tlsListeners = [
+        ...(cfg.tlsListeners ?? []),
+        { host: "127.0.0.1", exposure: "private", port, tls: manualFiles },
+      ];
+      await writeFile(cfgPath, JSON.stringify(cfg), { mode: 0o600 });
+
+      if (state === "missing") await rm(manualFiles.cert);
+      else if (state === "damaged") await writeFile(manualFiles.cert, "not a certificate");
+
+      const child = spawn(process.execPath, [entry, "hub", "run", "--state-dir", dir], {
+        stdio: ["ignore", "pipe", "pipe"],
+      });
+      let out = "";
+      let err = "";
+      child.stdout.on("data", (chunk) => { out += String(chunk); });
+      child.stderr.on("data", (chunk) => { err += String(chunk); });
+      try {
+        await expect.poll(async () => (await desktopHost("status", dir, entry)).running, { timeout: 10_000 }).toBe(true);
+        if (state === "valid") {
+          await expect.poll(() => out.includes("TaroBird Hub listening at"), { timeout: 5_000 }).toBe(true);
+          const occurrences = out.split(`https://127.0.0.1:${port}`).length - 1;
+          expect(occurrences).toBe(1);
+          expect(err).not.toContain("optional_listener_unavailable");
+          expect(err).not.toContain("manual_tailscale_certificate_unavailable");
+          const health = JSON.parse(await healthOverLoopback(port, "100.64.0.1", caPem));
+          expect(health).toMatchObject({ ok: true });
+        } else {
+          expect(err).toContain("Hub: manual_tailscale_certificate_unavailable");
+          await expectTcpRefused("127.0.0.1", port);
+        }
+      } finally {
+        child.kill();
+      }
+    },
+    30_000,
+  );
+
+  it("skips binding and does not publish certificate address A when saved address is B on direct hub run, then publishes B after background refresh", async () => {
+    const dir = await makeTempDir();
+    vi.spyOn(desktopTlsModule, "desktopTailscaleAddresses").mockReturnValue([]);
+    const started = await desktopHost("start", dir, entry);
+    if (!("publicKey" in started) || !started.publicKey) throw new Error("missing publicKey");
+
+    const addressA = "100.64.0.1";
+    const addressB = `macmini.tailnet.${"ts." + "net"}`;
+    const pairedA = await desktopHost("tailscale", dir, entry, { tailscaleAddress: addressA });
+    if (!("routes" in pairedA) || !pairedA.routes.length) throw new Error("missing route A");
+    const port = Number(new URL(pairedA.routes[0]!.url).port);
+    const caPem = new X509Certificate(Buffer.from(pairedA.routes[0]!.certificateAuthority, "base64")).toString();
+    await desktopHost("stop", dir, entry);
+
+    // Leave tailscale-manual.pem signed for address A, while desktop-tailscale-address.json saves address B.
+    await writeFile(path.join(dir, "desktop-tailscale-address.json"), `${JSON.stringify(addressB)}\n`, { mode: 0o600 });
+
+    const child = spawn(process.execPath, [entry, "hub", "run", "--state-dir", dir], {
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+    let err = "";
+    child.stderr.on("data", (chunk) => { err += String(chunk); });
+    let client: LocalHostClient | undefined;
+    try {
+      await expect.poll(async () => (await desktopHost("status", dir, entry)).running, { timeout: 10_000 }).toBe(true);
+      expect(err).toContain("Hub: manual_tailscale_certificate_unavailable");
+      expect(err).not.toContain(dir);
+      expect(err).not.toContain(addressA);
+      expect(err).not.toContain(addressB);
+
+      // Immediately after cold start: listener must NOT be bound, and route A must NOT be published!
+      await expectTcpRefused("127.0.0.1", port);
+      client = await LocalHostClient.connect(dir, { enroll: true });
+      const initialView = await client.request<{ routes: Array<{ route: { url: string } }> }>(HOST_ROUTES_PATH, "GET");
+      expect(initialView.routes).toEqual([]);
+
+      // Wait for the child Hub's 30 s background refresh to re-issue tailscale-manual.pem for B, bind 127.0.0.1:port, and publish B.
+      const deadline = Date.now() + 36_000;
+      let bReady = false;
+      while (Date.now() < deadline) {
+        try {
+          const body = JSON.parse(await healthOverLoopback(port, addressB, caPem));
+          if (body?.ok && body?.publicKey === started.publicKey) {
+            bReady = true;
+            break;
+          }
+        } catch {
+          // Wait for background refresh tick.
+        }
+        await new Promise((r) => setTimeout(r, 400));
+      }
+      expect(bReady).toBe(true);
+      await expect.poll(
+        async () => (await client!.request<{ routes: Array<{ route: { url: string } }> }>(HOST_ROUTES_PATH, "GET")).routes.map(r => r.route.url),
+        { timeout: 5_000 },
+      ).toEqual([`https://${addressB}:${port}`]);
+    } finally {
+      client?.close();
+      child.kill();
+    }
+  }, 60_000);
 });

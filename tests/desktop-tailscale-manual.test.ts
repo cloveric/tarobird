@@ -915,4 +915,80 @@ describe("address file EACCES handling, write failure rollback, official/manual 
     expect(secondBusy).toMatchObject({ available: true, running: true, busy: { bots: 1, needsAnswer: true } });
     expectSnapshotsEqual(await snapshotDirectoryFiles(directory), snapEstablished);
   });
+
+  it("refuses to reallocate or overwrite port when desktop-network-port.json throws EACCES in manual mode, warns and keeps LAN on local start, and preserves non-manual behavior", async () => {
+    if (process.platform === "win32" || process.getuid?.() === 0) return;
+
+    vi.spyOn(tlsModule, "desktopLanAddresses").mockReturnValue([lan]);
+    await desktopHost("network", directory, entrypoint);
+    await desktopHost("tailscale", directory, entrypoint, { tailscaleAddress: manualDomain });
+
+    const portFile = path.join(directory, "desktop-network-port.json");
+    const snapBefore = await snapshotDirectoryFiles(directory);
+    vi.mocked(freeDesktopPort).mockClear();
+    vi.mocked(freeDesktopPort).mockResolvedValue(30_486);
+
+    // Test both write-only 0o200 (cannot read, COULD overwrite if unguarded!) and 0o000.
+    for (const mode of [0o200, 0o000] as const) {
+      await chmod(portFile, mode);
+      try {
+        // 1. Background refresh: throws, never calls apply or freeDesktopPort, leaves port file & config untouched.
+        const apply = vi.fn(async () => undefined);
+        await expect(refreshDesktopHostNetworks(directory, apply)).rejects.toThrow();
+        expect(apply).not.toHaveBeenCalled();
+        expect(freeDesktopPort).not.toHaveBeenCalled();
+
+        // 2. tailscale and network commands: abort before changing any file or restarting.
+        vi.mocked(hubServiceCommand).mockClear();
+        await expect(desktopHost("tailscale", directory, entrypoint)).rejects.toThrow();
+        await expect(desktopHost("tailscale", directory, entrypoint, { tailscaleAddress: manualDomainB })).rejects.toThrow();
+        await expect(desktopHost("network", directory, entrypoint)).rejects.toThrow();
+        expect(hubServiceCommand).not.toHaveBeenCalled();
+        expect(freeDesktopPort).not.toHaveBeenCalled();
+      } finally {
+        await chmod(portFile, 0o600);
+      }
+      expectSnapshotsEqual(await snapshotDirectoryFiles(directory), snapBefore);
+    }
+
+    // 3. Local start with EACCES on port file: host starts without manual listener, logs warning without path, preserves LAN listener & original port file!
+    hostRunning = false;
+    await chmod(portFile, 0o200);
+    try {
+      const errSpy = vi.spyOn(console, "error").mockImplementation(() => undefined);
+      const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+      const started = await desktopHost("start", directory, entrypoint);
+      expect(started).toMatchObject({ running: true });
+      expect(freeDesktopPort).not.toHaveBeenCalled();
+
+      const warningLines = [...errSpy.mock.calls.flat(), ...warnSpy.mock.calls.flat()].map(String);
+      expect(warningLines.length).toBeGreaterThan(0);
+      for (const line of warningLines) {
+        expect(line).not.toContain(directory);
+        expect(line).not.toContain("desktop-network-port.json");
+        expect(line).not.toContain(manualDomain);
+      }
+      expect((await readConfig()).tlsListeners).toEqual([
+        {
+          host: lan,
+          exposure: "public",
+          port: 24567,
+          tls: {
+            cert: path.join(directory, "desktop-tls", "server.pem"),
+            key: path.join(directory, "desktop-tls", "server-key.pem"),
+          },
+        },
+      ]);
+    } finally {
+      await chmod(portFile, 0o600);
+    }
+    expect(JSON.parse(await readFile(portFile, "utf8"))).toBe(24567);
+
+    // 4. Without a saved manual address, LAN and official Tailscale preserve upstream behavior (including SyntaxError on malformed JSON in port file).
+    await rm(path.join(directory, "desktop-tailscale-address.json"), { force: true });
+    await writeFile(portFile, "{", { mode: 0o600 });
+    await rm(path.join(directory, "config.json"), { force: true });
+    await writeFile(path.join(directory, "config.json"), JSON.stringify({ host: "127.0.0.1", port: 20010, instancePort: 20011 }), { mode: 0o600 });
+    await expect(desktopHost("network", directory, entrypoint)).rejects.toThrow(SyntaxError);
+  });
 });

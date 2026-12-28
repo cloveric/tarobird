@@ -538,6 +538,104 @@ describe("immediate manual rotation, setSecureContext refresh, and *.ts.net shar
       { name: "Direct", url: `https://${manualIp}:8443`, certificateAuthority: ca },
     ]);
   });
+
+  it("preserves provenance across rapid A->B->C switches and manual-domain->official-IP transitions, omits replaces on official-IP->official-IP, and never touches unknown custom domains", () => {
+    const ca = "A".repeat(120);
+    const manualDomainC = tsNet("office-mac", "example");
+    const urlA = `https://${manualDomain}:8443`;
+    const urlB = `https://${manualDomainB}:8443`;
+    const urlC = `https://${manualDomainC}:8443`;
+    const urlOfficialIp1 = `https://${manualIp}:8443`;
+    const urlOfficialIp2 = `https://${manualIpB}:8443`;
+    const urlUnknownCustom = `https://${customTsDomain}:8443`;
+
+    const liveA: ManagedListener[] = [{ host: "127.0.0.1", port: 8443, listening: true, authority: ca, manualTailscale: true, advertisedHost: manualDomain }];
+    const liveB: ManagedListener[] = [{ host: "127.0.0.1", port: 8443, listening: true, authority: ca, manualTailscale: true, advertisedHost: manualDomainB }];
+    const liveC: ManagedListener[] = [{ host: "127.0.0.1", port: 8443, listening: true, authority: ca, manualTailscale: true, advertisedHost: manualDomainC }];
+    const liveOfficial1: ManagedListener[] = [{ host: manualIp, port: 8443, listening: true, authority: ca }];
+    const liveOfficial2: ManagedListener[] = [{ host: manualIpB, port: 8443, listening: true, authority: ca }];
+
+    const enabled = { lan: false, tailscale: true };
+
+    // 1. Shared route is A; rapid switch A -> B -> C before replacement finishes retains replaces = A and replaces A with C upon confirmation.
+    const sharedA: Route[] = [{ name: "Tailscale", url: urlA, certificateAuthority: ca }];
+    let rec = observeHostRoutes(emptyHostRoutesRecord(), liveA, enabled, 1_000, sharedA).record;
+    rec = observeHostRoutes(rec, liveA, enabled, 2_000, sharedA).record;
+
+    // Switch to B (observed twice while shared is still A, e.g. within sharedAt cooldown).
+    rec = observeHostRoutes(rec, liveB, enabled, 3_000, sharedA).record;
+    expect(rec.modes.tailscale?.replaces).toBe(urlA);
+    rec = observeHostRoutes(rec, liveB, enabled, 4_000, sharedA).record;
+    expect(rec.modes.tailscale?.replaces).toBe(urlA);
+
+    // Before shared A is replaced, switch again to C!
+    rec = observeHostRoutes(rec, liveC, enabled, 5_000, sharedA).record;
+    expect(rec.modes.tailscale).toMatchObject({
+      route: { name: "Tailscale", url: urlC, certificateAuthority: ca },
+      seen: 1,
+      replaces: urlA,
+    });
+    expect(sharedRouteReplacement(sharedA, rec, liveC)).toBeUndefined();
+
+    // 2nd observation of C confirms replacement of shared A -> C!
+    rec = observeHostRoutes(rec, liveC, enabled, 6_000, sharedA).record;
+    expect(rec.modes.tailscale?.replaces).toBe(urlA);
+    expect(sharedRouteReplacement(sharedA, rec, liveC)).toEqual([
+      { name: "Tailscale", url: urlC, certificateAuthority: ca },
+    ]);
+
+    // 2. Manual domain A -> official IP: records replaces = urlA and replaces shared A with official IP after 2 observations + cooldown.
+    let domainToOfficial = observeHostRoutes(emptyHostRoutesRecord(), liveA, enabled, 1_000, sharedA).record;
+    domainToOfficial = observeHostRoutes(domainToOfficial, liveA, enabled, 2_000, sharedA).record;
+    domainToOfficial = observeHostRoutes(domainToOfficial, liveOfficial1, enabled, 3_000, sharedA).record;
+    expect(domainToOfficial.modes.tailscale?.candidate).toEqual({ url: urlOfficialIp1, seen: 1 });
+    domainToOfficial = observeHostRoutes(domainToOfficial, liveOfficial1, enabled, 3_000 + HOST_ROUTE_COOLDOWN_MS, sharedA).record;
+    expect(domainToOfficial.modes.tailscale).toEqual({
+      route: { name: "Tailscale", url: urlOfficialIp1, certificateAuthority: ca },
+      seen: 2,
+      replaces: urlA,
+    });
+    expect(sharedRouteReplacement(sharedA, domainToOfficial, liveOfficial1)).toEqual([
+      { name: "Tailscale", url: urlOfficialIp1, certificateAuthority: ca },
+    ]);
+
+    // Also covers manual domain A -> manual IP B (unreplaced) -> official IP 1!
+    const liveManualIpB: ManagedListener[] = [{ host: "127.0.0.1", port: 8443, listening: true, authority: ca, manualTailscale: true, advertisedHost: manualIpB }];
+    let chainToOfficial = observeHostRoutes(emptyHostRoutesRecord(), liveA, enabled, 1_000, sharedA).record;
+    chainToOfficial = observeHostRoutes(chainToOfficial, liveManualIpB, enabled, 2_000, sharedA).record;
+    expect(chainToOfficial.modes.tailscale?.replaces).toBe(urlA);
+    chainToOfficial = observeHostRoutes(chainToOfficial, liveOfficial1, enabled, 3_000, sharedA).record;
+    chainToOfficial = observeHostRoutes(chainToOfficial, liveOfficial1, enabled, 3_000 + HOST_ROUTE_COOLDOWN_MS, sharedA).record;
+    expect(chainToOfficial.modes.tailscale?.replaces).toBe(urlA);
+    expect(sharedRouteReplacement(sharedA, chainToOfficial, liveOfficial1)).toEqual([
+      { name: "Tailscale", url: urlOfficialIp1, certificateAuthority: ca },
+    ]);
+
+    // 3. Unknown custom *.ts.net domain (never managed by this host) is still never replaced across A -> B -> C -> official IP!
+    const unknownShared: Route[] = [{ name: "Tailscale", url: urlUnknownCustom, certificateAuthority: ca }];
+    let unknownRec = observeHostRoutes(emptyHostRoutesRecord(), liveA, enabled, 1_000, unknownShared).record;
+    unknownRec = observeHostRoutes(unknownRec, liveB, enabled, 2_000, unknownShared).record;
+    unknownRec = observeHostRoutes(unknownRec, liveC, enabled, 3_000, unknownShared).record;
+    unknownRec = observeHostRoutes(unknownRec, liveC, enabled, 4_000, unknownShared).record;
+    expect(sharedRouteReplacement(unknownShared, unknownRec, liveC)).toBeUndefined();
+    unknownRec = observeHostRoutes(unknownRec, liveOfficial1, enabled, 5_000, unknownShared).record;
+    unknownRec = observeHostRoutes(unknownRec, liveOfficial1, enabled, 5_000 + HOST_ROUTE_COOLDOWN_MS, unknownShared).record;
+    expect(sharedRouteReplacement(unknownShared, unknownRec, liveOfficial1)).toBeUndefined();
+
+    // 4. Official IP -> official IP: record matches upstream exactly, with NO replaces field added!
+    const sharedOfficial1: Route[] = [{ name: "Tailscale", url: urlOfficialIp1, certificateAuthority: ca }];
+    let officialIpRec = observeHostRoutes(emptyHostRoutesRecord(), liveOfficial1, enabled, 1_000, sharedOfficial1).record;
+    officialIpRec = observeHostRoutes(officialIpRec, liveOfficial2, enabled, 2_000, sharedOfficial1).record;
+    officialIpRec = observeHostRoutes(officialIpRec, liveOfficial2, enabled, 2_000 + HOST_ROUTE_COOLDOWN_MS, sharedOfficial1).record;
+    expect(officialIpRec.modes.tailscale).toEqual({
+      route: { name: "Tailscale", url: urlOfficialIp2, certificateAuthority: ca },
+      seen: 2,
+    });
+    expect("replaces" in officialIpRec.modes.tailscale!).toBe(false);
+    expect(sharedRouteReplacement(sharedOfficial1, officialIpRec, liveOfficial2)).toEqual([
+      { name: "Tailscale", url: urlOfficialIp2, certificateAuthority: ca },
+    ]);
+  });
 });
 
 describe("tailscale-proxy:shared source tagging, rate-limit isolation, instance fencing, and tcp_tailscale screen route (rules 7, 8, 9)", () => {

@@ -3,8 +3,9 @@ import { assignNewBotAvatar } from "./bot-avatar-default.js";
 import { guardHostDirectory, acquireHostAdmission } from "../host-cli/windows-state-admission.js";
 import { requireInitialized } from "../host-cli/setup.js";
 import { monitorServiceCrashes } from "../runtime/service-lifecycle-log.js";
-import { configuredManualTailscaleListener, refreshDesktopHostNetworks } from "./desktop.js";
+import { configuredManualTailscaleEntry, refreshDesktopHostNetworks } from "./desktop.js";
 import { desktopTlsFiles, isDesktopManagedTlsCert } from "./desktop-tls.js";
+import { manualTailscaleAddressFromChain } from "./host-routes.js";
 import { RouteMonitor } from "./route-monitor.js";
 import { randomBytes } from "node:crypto";
 import { createSecureContext } from "node:tls";
@@ -69,12 +70,13 @@ async function allocateLoopbackPort(reserved: ReadonlySet<number>): Promise<numb
  * edge listener and reports it, because a named tunnel points at that port. */
 export async function resolveEdgePort(directory: string, config: Pick<Awaited<ReturnType<typeof readHubConfig>>, "edgePort" | "instancePort" | "tlsListeners">, mainPort: number): Promise<number> {
   if (config.edgePort !== undefined) return config.edgePort;
-  const manualListener = await configuredManualTailscaleListener(directory).catch(() => undefined);
+  const manualCertPath = desktopTlsFiles(directory, "tailscale-manual").cert;
+  const manualEntry = await configuredManualTailscaleEntry(directory).catch(() => undefined);
   const reserved = new Set<number>([
     mainPort,
     config.instancePort,
-    ...config.tlsListeners.map(listener => listener.port),
-    ...(manualListener ? [manualListener.port] : []),
+    ...config.tlsListeners.filter(listener => listener.tls.cert !== manualCertPath).map(listener => listener.port),
+    ...(manualEntry ? [manualEntry.listener.port] : []),
   ]);
   const file = path.join(directory, "edge-proxy-port.json");
   const saved: unknown = await readFile(file, "utf8").then((text) => JSON.parse(text), () => undefined);
@@ -140,7 +142,7 @@ export async function runHubCli(argv: string[]): Promise<void> {
     const supervisor = process.env.TAROBOT_HOST_SUPERVISOR;
     delete process.env.TAROBOT_HOST_SUPERVISOR;
     const config = await readHubConfig(directory);
-    const manualListener = await configuredManualTailscaleListener(directory).catch(() => {
+    const manualEntry = await configuredManualTailscaleEntry(directory).catch(() => {
       console.error(`[${new Date().toISOString()}] Hub: manual_tailscale_address_read_failed`);
       return undefined;
     });
@@ -153,19 +155,26 @@ export async function runHubCli(argv: string[]): Promise<void> {
     const lock = await acquireInstanceLock(directory).catch(error => { if (error instanceof Error && error.message.startsWith("Instance lock already held")) Object.assign(error, { exitCode: 78 }); throw error; });
     let packageRoot = path.dirname(fileURLToPath(import.meta.url));
     while (!await stat(path.join(packageRoot, "package.json")).then(() => true, () => false)) { const parent = path.dirname(packageRoot); if (parent === packageRoot) throw new Error("TaroBird package root not found"); packageRoot = parent; }
-    const serverCertPath = desktopTlsFiles(directory, "server").cert;
-    const runtimeTlsSpecs = [
-      ...config.tlsListeners.map((listener) => ({
+    const manualCertPath = desktopTlsFiles(directory, "tailscale-manual").cert;
+    const runtimeTlsSpecs = config.tlsListeners
+      .filter((listener) => listener.tls.cert !== manualCertPath)
+      .map((listener) => ({
         ...listener,
         managed: isDesktopManagedTlsCert(directory, listener.tls.cert),
-        ...(listener.tls.cert !== serverCertPath && isDesktopManagedTlsCert(directory, listener.tls.cert) ? { manualTailscale: true } : {}),
-      })),
-    ];
-    // The manual endpoint is optional. An unusable leaf must not stop the host;
-    // the next network refresh re-issues it and opens the listener.
-    const manualTls = manualListener && await loadHubTls(manualListener.tls).then(tls => {
+      }));
+    // The manual endpoint is optional. An unusable or mismatched leaf must not
+    // stop the host; the next network refresh re-issues it and opens the listener.
+    const manualTls = manualEntry && await loadHubTls(manualEntry.listener.tls).then(tls => {
       createSecureContext({ cert: tls.cert, key: tls.key });
-      return [{ ...manualListener, tls }];
+      const servedAddress = manualTailscaleAddressFromChain(tls.cert, {
+        managed: true,
+        manualTailscale: true,
+        host: manualEntry.listener.host,
+      });
+      if (servedAddress !== manualEntry.address) {
+        throw new Error("manual_tailscale_certificate_address_mismatch");
+      }
+      return [{ ...manualEntry.listener, tls }];
     }).catch(() => { console.error(`[${new Date().toISOString()}] Hub: manual_tailscale_certificate_unavailable`); return []; });
     const hub = await HubServer.start({ relaySources, screenUdpRelay: {
       endpoint: routeId => relay.screenUdpTunnel(routeId)?.screenUdpEndpoint,

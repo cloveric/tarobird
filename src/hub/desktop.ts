@@ -78,9 +78,24 @@ function parseSavedPort(raw: string | Buffer | undefined): number | undefined {
   }
 }
 
-async function readSavedDesktopNetworkPort(directory: string): Promise<number | undefined> {
+function parseSavedPortStrict(raw: string | Buffer): number {
+  const parsed: unknown = JSON.parse(typeof raw === "string" ? raw : raw.toString("utf8"));
+  if (typeof parsed === "number" && Number.isInteger(parsed) && parsed >= 1 && parsed <= 65535) {
+    return parsed;
+  }
+  throw new Error("desktop_network_port_invalid");
+}
+
+async function readSavedDesktopNetworkPortStrict(directory: string): Promise<number | undefined> {
   const file = path.join(directory, "desktop-network-port.json");
-  return parseSavedPort(await readFile(file, "utf8").catch(() => undefined));
+  let raw: string;
+  try {
+    raw = await readFile(file, "utf8");
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException)?.code === "ENOENT") return undefined;
+    throw error;
+  }
+  return parseSavedPortStrict(raw);
 }
 
 export function manualTailscaleTlsListener(
@@ -97,16 +112,30 @@ export function manualTailscaleTlsListener(
   };
 }
 
+/** Read the saved manual Tailscale address alongside its constructed runtime
+ * listener. Never reads or mutates config.json. */
+export async function configuredManualTailscaleEntry(
+  directory: string,
+): Promise<{
+  address: string;
+  listener: DesktopRuntimeTlsListener & { managed: true; manualTailscale: true };
+} | undefined> {
+  const manualAddress = await readManualTailscaleAddress(directory);
+  if (!manualAddress) return undefined;
+  const port = await readSavedDesktopNetworkPortStrict(directory);
+  if (!port) return undefined;
+  return {
+    address: manualAddress,
+    listener: manualTailscaleTlsListener(directory, port),
+  };
+}
+
 /** Construct the runtime-only manual Tailscale listener from its saved address
  * and port files. Never reads or mutates config.json. */
 export async function configuredManualTailscaleListener(
   directory: string,
 ): Promise<(DesktopRuntimeTlsListener & { managed: true; manualTailscale: true }) | undefined> {
-  const manualAddress = await readManualTailscaleAddress(directory);
-  if (!manualAddress) return undefined;
-  const port = await readSavedDesktopNetworkPort(directory);
-  if (!port) return undefined;
-  return manualTailscaleTlsListener(directory, port);
+  return (await configuredManualTailscaleEntry(directory))?.listener;
 }
 
 async function readManualTailscaleAddress(directory: string): Promise<string | undefined> {
@@ -211,10 +240,13 @@ async function networkPort(
   options?: {
     reallocate?: boolean;
     manualConfig?: Pick<HubConfig, "port" | "instancePort" | "edgePort">;
+    strictSavedPort?: { loaded: true; port: number | undefined };
   },
 ): Promise<number> {
   const file = path.join(directory, "desktop-network-port.json");
-  const saved: unknown = await readFile(file, "utf8").then((text) => JSON.parse(text), () => undefined);
+  const saved: unknown = options?.strictSavedPort
+    ? options.strictSavedPort.port
+    : await readFile(file, "utf8").then((text) => JSON.parse(text), () => undefined);
   const validSaved = Number.isInteger(saved) && Number(saved) > 0 && Number(saved) < 65536 ? Number(saved) : undefined;
   const manual = options?.manualConfig;
   const probeAddresses = manual ? [...new Set([...addresses, "127.0.0.1"])] : addresses;
@@ -243,7 +275,10 @@ async function networkPort(
       port = await freeDesktopPort(probeAddresses);
     }
   }
-  if (saved !== port) await writeFile(file, JSON.stringify(port), { mode: 0o600 });
+  if (saved !== port) {
+    if (options?.strictSavedPort || manual) await writeFileAtomic(file, JSON.stringify(port));
+    else await writeFile(file, JSON.stringify(port), { mode: 0o600 });
+  }
   return port;
 }
 
@@ -261,7 +296,12 @@ async function prepareManagedTlsListeners(
   config: HubConfig,
   serverAddresses: string[],
   manualAddress: string | undefined,
-  options?: { reallocatePort?: boolean; toleratePortAllocationError?: boolean },
+  options?: {
+    reallocatePort?: boolean;
+    toleratePortAllocationError?: boolean;
+    strictPortRead?: boolean;
+    skipPortFile?: boolean;
+  },
 ): Promise<PlannedManagedTlsListeners> {
   const serverCertPath = desktopTlsFiles(directory, "server").cert;
   const existingServer = config.tlsListeners.filter((listener) => listener.tls.cert === serverCertPath);
@@ -269,8 +309,13 @@ async function prepareManagedTlsListeners(
     ? existingServer.filter((listener) => !isTailscaleAddress(listener.host))
     : existingServer;
   const unrelated = config.tlsListeners.filter((listener) => !isDesktopManagedTlsCert(directory, listener.tls.cert));
-  const savedPort = await readSavedDesktopNetworkPort(directory);
-  const existingPort = existingServer[0]?.port ?? savedPort;
+  const useStrictPort = Boolean(options?.strictPortRead || manualAddress !== undefined);
+  const strictSavedPort = options?.skipPortFile
+    ? undefined
+    : useStrictPort
+      ? await readSavedDesktopNetworkPortStrict(directory)
+      : undefined;
+  const existingPort = existingServer[0]?.port ?? strictSavedPort;
 
   const needsPort = serverAddresses.length > 0
     || manualAddress !== undefined
@@ -286,15 +331,18 @@ async function prepareManagedTlsListeners(
     };
   }
 
-  const port = await networkPort(directory, serverAddresses, existingPort, {
-    ...(options?.reallocatePort ? { reallocate: true } : {}),
-    ...(manualAddress !== undefined ? { manualConfig: config } : {}),
-  }).catch((error: NodeJS.ErrnoException) => {
-    if (options?.toleratePortAllocationError && TOLERATED_PORT_ALLOCATION_CODES.has(error.code ?? "")) {
-      return undefined;
-    }
-    throw error;
-  });
+  const port = options?.skipPortFile
+    ? existingPort
+    : await networkPort(directory, serverAddresses, existingPort, {
+        ...(options?.reallocatePort ? { reallocate: true } : {}),
+        ...(manualAddress !== undefined ? { manualConfig: config } : {}),
+        ...(useStrictPort ? { strictSavedPort: { loaded: true, port: strictSavedPort } } : {}),
+      }).catch((error: NodeJS.ErrnoException) => {
+        if (options?.toleratePortAllocationError && TOLERATED_PORT_ALLOCATION_CODES.has(error.code ?? "")) {
+          return undefined;
+        }
+        throw error;
+      });
 
   if (port === undefined) {
     const retainedManual = manualAddress !== undefined && existingPort !== undefined
@@ -529,11 +577,22 @@ export async function desktopHost(action: string, directory: string, entrypoint:
       if (!supervised && !(await inspectHubService(directory)).running) {
         const settings = await readHubConfig(directory);
         const modes = await enabledNetworks(directory, settings);
-        const manualAddress = await readManualTailscaleAddress(directory).catch(() => {
+        const savedManualAddress = await readManualTailscaleAddress(directory).catch(() => {
           console.error(`[${new Date().toISOString()}] Hub: manual_tailscale_address_read_failed`);
           return undefined;
         });
-        if (manualAddress !== undefined) modes.tailscale = false;
+        if (savedManualAddress !== undefined) modes.tailscale = false;
+        let manualAddress = savedManualAddress;
+        let manualPortReadFailed = false;
+        if (manualAddress !== undefined) {
+          try {
+            await readSavedDesktopNetworkPortStrict(directory);
+          } catch {
+            console.error(`[${new Date().toISOString()}] Hub: manual_tailscale_port_read_failed`);
+            manualAddress = undefined;
+            manualPortReadFailed = true;
+          }
+        }
         const hadManualListener = settings.tlsListeners.some(
           listener => listener.tls.cert === desktopTlsFiles(directory, "tailscale-manual").cert,
         );
@@ -542,9 +601,10 @@ export async function desktopHost(action: string, directory: string, entrypoint:
           const addresses = networkAddresses(modes);
           const planned = await prepareManagedTlsListeners(directory, settings, addresses, manualAddress, {
             toleratePortAllocationError: true,
+            ...(manualPortReadFailed ? { skipPortFile: true } : {}),
           });
           // Stale Wi-Fi or VPN addresses must not prevent local desktop startup.
-          await saveNetworks(directory, modes, { disableOfficialTailscale: manualAddress !== undefined });
+          await saveNetworks(directory, modes, { disableOfficialTailscale: savedManualAddress !== undefined });
           if (JSON.stringify(planned.tlsListeners) !== JSON.stringify(settings.tlsListeners)) {
             settings.tlsListeners = planned.tlsListeners;
             await writeFile(config, JSON.stringify(settings), { mode: 0o600 });
@@ -583,15 +643,7 @@ export async function desktopHost(action: string, directory: string, entrypoint:
       // Snapshot all files before mutating anything; abort on any non-ENOENT read error.
       const previousConfig = await readFile(configFile);
       const previousListeners = JSON.stringify(config.tlsListeners);
-      const previousPortFile = await readOptionalSnapshot(portFile);
       const previousManualFile = await readOptionalSnapshot(manualFile);
-      const previousLanEnabled = await readOptionalSnapshot(lanEnabledFile);
-      const previousTailscaleEnabled = await readOptionalSnapshot(tailscaleEnabledFile);
-      const previousServerCert = await readOptionalSnapshot(serverFiles.cert);
-      const previousServerKey = await readOptionalSnapshot(serverFiles.key);
-      const previousManualCert = await readOptionalSnapshot(manualFiles.cert);
-      const previousManualKey = await readOptionalSnapshot(manualFiles.key);
-
       const savedManualAddress = (() => {
         if (!previousManualFile) return undefined;
         try {
@@ -602,6 +654,18 @@ export async function desktopHost(action: string, directory: string, entrypoint:
         }
       })();
       if (savedManualAddress !== undefined) modes.tailscale = false;
+      const previousPortFile = savedManualAddress !== undefined
+        ? await readOptionalSnapshot(portFile)
+        : await readFile(portFile).catch(() => undefined);
+      if (savedManualAddress !== undefined && previousPortFile !== undefined) {
+        parseSavedPortStrict(previousPortFile);
+      }
+      const previousLanEnabled = await readOptionalSnapshot(lanEnabledFile);
+      const previousTailscaleEnabled = await readOptionalSnapshot(tailscaleEnabledFile);
+      const previousServerCert = await readOptionalSnapshot(serverFiles.cert);
+      const previousServerKey = await readOptionalSnapshot(serverFiles.key);
+      const previousManualCert = await readOptionalSnapshot(manualFiles.cert);
+      const previousManualKey = await readOptionalSnapshot(manualFiles.key);
 
       let serverAddresses: string[];
       let desiredManualAddress: string | undefined;
@@ -664,6 +728,7 @@ export async function desktopHost(action: string, directory: string, entrypoint:
       try {
         planned = await prepareManagedTlsListeners(directory, config, serverAddresses, desiredManualAddress, {
           ...(reallocatePort ? { reallocatePort: true } : {}),
+          ...(savedManualAddress !== undefined ? { strictPortRead: true } : {}),
         });
       } catch (error) {
         await restoreAllSnapshots();

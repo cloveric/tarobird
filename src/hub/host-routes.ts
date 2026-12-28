@@ -51,6 +51,25 @@ function isManualManagedListener(listener: Pick<ManagedListener, "manualTailscal
   return Boolean(listener && (listener.manualTailscale || listener.advertisedHost));
 }
 
+function isTsNetHostnameUrl(url: string): boolean {
+  try {
+    const bare = new URL(url).hostname.replace(/^\[|\]$/g, "");
+    return isIP(bare) === 0 && Boolean(parseManualTailscaleAddress(bare));
+  } catch {
+    return false;
+  }
+}
+
+function resolveTailscaleReplaces(
+  entry: { route: Route; replaces?: string },
+  shared: readonly Route[],
+): string {
+  const sharedDirect = shared.find(isDirectRoute);
+  return entry.replaces && sharedDirect?.url === entry.replaces
+    ? entry.replaces
+    : entry.route.url;
+}
+
 export const desktopNetworkFile = (directory: string, mode: HostRouteMode): string => path.join(directory, mode === "lan" ? "desktop-network-enabled.json" : "desktop-tailscale-enabled.json");
 export async function desktopNetworkOptIn(directory: string): Promise<Record<HostRouteMode, boolean>> {
   const read = (mode: HostRouteMode) => readFile(desktopNetworkFile(directory, mode), "utf8").then(value => value.trim() === "true", () => false);
@@ -193,13 +212,25 @@ export function observeHostRoutes(previous: HostRoutesRecord, listeners: readonl
       record.modes[mode] = { route: candidates[0]!, seen: 1, ...(mode === "lan" ? { interfaceKey: routeListeners.get(candidates[0]!.url)?.interfaceKey } : {}) }; record.changedAt = now;
     } else if (mode === "tailscale" && isManualManagedListener(routeListeners.get(candidates[0]!.url))) {
       // User-entered manual Tailscale addresses do not flap like OS interfaces:
-      // adopt immediately for owners, recording replaces provenance and starting
-      // seen at 1 so signed descriptor replacement still waits for confirmation.
-      record.modes[mode] = { route: candidates[0]!, seen: 1, replaces: entry.route.url }; record.changedAt = now;
+      // adopt immediately for owners, preserving unfinished replaces provenance
+      // and starting seen at 1 so signed descriptor replacement still waits for confirmation.
+      record.modes[mode] = { route: candidates[0]!, seen: 1, replaces: resolveTailscaleReplaces(entry, shared) }; record.changedAt = now;
     } else {
       const candidate = candidates[0]!, seen = entry.candidate?.url === candidate.url ? Math.min(entry.candidate.seen + 1, HOST_ROUTE_CONFIRMATIONS) : 1;
       if (seen >= HOST_ROUTE_CONFIRMATIONS && now - record.changedAt >= HOST_ROUTE_COOLDOWN_MS) {
-        record.modes[mode] = { route: candidate, seen: HOST_ROUTE_CONFIRMATIONS, ...(mode === "lan" ? { interfaceKey: entry.interfaceKey, replaces: entry.route.url } : {}) }; record.changedAt = now;
+        const tailscaleReplaces = mode === "tailscale" ? resolveTailscaleReplaces(entry, shared) : undefined;
+        const keepTailscaleReplaces = tailscaleReplaces !== undefined
+          && (isTsNetHostnameUrl(entry.route.url) || isTsNetHostnameUrl(tailscaleReplaces));
+        record.modes[mode] = {
+          route: candidate,
+          seen: HOST_ROUTE_CONFIRMATIONS,
+          ...(mode === "lan"
+            ? { interfaceKey: entry.interfaceKey, replaces: entry.route.url }
+            : keepTailscaleReplaces
+              ? { replaces: tailscaleReplaces }
+              : {}),
+        };
+        record.changedAt = now;
       } else {
         record.modes[mode] = { ...entry, seen: 0, candidate: { url: candidate.url, seen } };
         notices.push("replacement_pending");
