@@ -59,7 +59,7 @@ import { PRIVATE_NETWORK_RECOVERY_CAPABILITY, networkCanonical, sharedRoutesSche
 import { localRoutesSchema, routesSchema, routeUrlSchema, type Route } from "../client-protocol/routes.js";
 import { isLoopbackOrUnspecified } from "../client-protocol/loopback-address.js";
 import { readHubConfig } from "../hub/config.js";
-import { selectPairingInviteRoutes, type NetworkCandidateMeta, type WindowsFirewallStatus } from "../client-protocol/network-candidates.js";
+import { isTailscaleIpAddress, parseManualTailscaleAddress, selectPairingInviteRoutes, type NetworkCandidateMeta, type WindowsFirewallStatus } from "../client-protocol/network-candidates.js";
 import { deepseekConfigSourceSchema } from "../state/deepseek-config-source.js";
 import { createBotSchema } from "../client-protocol/bots.js";
 import { piSessionThinkingSchema, type PiSessionChange } from "../client-protocol/pi-session.js";
@@ -325,12 +325,13 @@ export const HOST_CLI_HELP = `TaroBird — 同一台主机，桌面与命令行�
   devices rename ID --name N           修改此主机上的设备名称
                                       本机桌面端共用主机名称，请用 name <名称>
                                       撤销已入网设备会同步全网，不会让主机退出组网
-  pair [--lan | --tailscale | --cloudflare | --routes FILE] [--address IP] [--v2] [--new-port] [--out FILE] [--wait SECONDS]
+  pair [--lan | --tailscale | --cloudflare | --routes FILE] [--address IP|DOMAIN] [--v2] [--new-port] [--out FILE] [--wait SECONDS]
   pair --browser [--url ORIGIN | --cloudflare | --routes FILE] [--out FILE] [--json]
     需运行新版主机并登记 CLI 控制器（tarobot enroll）；生成 5 分钟有效、仅限一台新设备的邀请。
     --browser 输出一次性浏览器配对链接（#pair=...&invite=...）：省略 --url 时使用本机回环地址（仅限当前主机上的浏览器）；
     其他设备浏览器请传受信任 HTTPS 地址 --url https://<host>[:port]（并在 config.json 的 origins 中加入该精确来源）或 --cloudflare。
     默认生成只含一个直连地址的 v1 连接码，所有版本的 App 都能识别；电脑有多个地址时用 --address IP 选择。
+    使用 Surge 等内置 Tailscale（无系统网卡）时，运行 tarobot pair --tailscale --address <IP或*.ts.net域名>（代理需允许接入并转到本机，如 Surge 开启 allow-peer-access）。
     --v2 仅用于高于 1.6.0 的 App：--lan 自动排序并写入最多 4 条直连候选和已共享的中转，新设备会同时尝试；
     1.6.0 及更早的 App 无法识别 v2 连接码。
   cloudflare status [--json]            查看 cloudflared、专用边缘回环端口、已授权域名与推荐命令
@@ -864,6 +865,14 @@ export async function runHostCli(argv: string[]): Promise<void> {
     if (Number(!!v.lan) + Number(!!v.tailscale) + Number(!!v.cloudflare) + Number(!!v.routes) + Number(!!v.url) > 1) throw new Error("请选择一种配对线路来源。");
     if (v.address && !v.lan && !v.tailscale) throw new Error("--address 需与 --lan 或 --tailscale 一起使用。");
     if (v["new-port"] && !v.lan && !v.tailscale) throw new Error("--new-port 需与 --lan 或 --tailscale 一起使用。");
+    const manualTailscaleAddress = v.tailscale && v.address ? parseManualTailscaleAddress(v.address) : undefined;
+    const isTailscaleIpv6 = v.tailscale && v.address && !manualTailscaleAddress ? (() => {
+      const stripped = v.address.trim().replace(/^\[|\]$/g, "").replace(/%.*$/, "");
+      return isIP(stripped) === 6 && isTailscaleIpAddress(stripped);
+    })() : false;
+    if (v.tailscale && v.address && !manualTailscaleAddress && !isTailscaleIpv6) {
+      throw new Error("无效的 Tailscale 地址。请填写本机的 Tailscale IP（IPv4/IPv6）或 *.ts.net 域名。");
+    }
     const outputFile = v.out ? await open(path.resolve(v.out), "wx", 0o600) : undefined;
     let reserved: Stats | undefined, exported = false;
     try {
@@ -951,6 +960,7 @@ export async function runHostCli(argv: string[]): Promise<void> {
       return;
     }
     let routes: Route[];
+    let manualTailscale = false;
     let candidates: NetworkCandidateMeta[] | undefined;
     let windowsFirewall: WindowsFirewallStatus | undefined;
     let routeConflicts: HostRouteSelfCheckEntry[] | undefined;
@@ -962,13 +972,18 @@ export async function runHostCli(argv: string[]): Promise<void> {
       // A v1 code holds one direct address, and Apps up to 1.6.0 read nothing
       // else: several candidates are written only when --v2 asks for them.
       const requireSingleAddress = !!v.address || !!v.tailscale || !v.v2;
+      const targetAddress = manualTailscaleAddress ?? v.address;
+      const desktopDevice = {
+        ...(v["new-port"] ? { reallocatePort: true } : {}),
+        ...(manualTailscaleAddress ? { tailscaleAddress: manualTailscaleAddress } : {}),
+      };
       try {
         checkCancelled();
-        configured = await desktopHost(v.tailscale ? "tailscale" : "network", directory, entrypoint, v["new-port"] ? { reallocatePort: true } : undefined, {
+        configured = await desktopHost(v.tailscale ? "tailscale" : "network", directory, entrypoint, Object.keys(desktopDevice).length ? desktopDevice : undefined, {
           ...(requireSingleAddress ? {
             selectAddress: (addresses: readonly string[]) => {
-              if (v.address && !addresses.includes(v.address)) throw new Error(`指定地址不在可用线路中：${addresses.join("、")}。请用 --address IP 选择。`);
-              if (v.address) return v.address;
+              if (targetAddress && !addresses.includes(targetAddress)) throw new Error(`指定地址不在可用线路中：${addresses.join("、")}。请用 --address IP 选择。`);
+              if (targetAddress) return targetAddress;
               const ipv4 = v.tailscale ? addresses.filter(isIPv4) : [];
               const selectionPool = ipv4.length ? ipv4 : addresses;
               if (selectionPool.length > 1) throw new Error(`发现多个可用地址：${selectionPool.join("、")}。请用 --address IP 选择手机可达的地址。${v.lan ? "新设备的 App 高于 1.6.0 时，也可改用 --v2 一次写入多个候选地址。" : ""}`);
@@ -984,6 +999,12 @@ export async function runHostCli(argv: string[]): Promise<void> {
           },
         });
       } catch (error: unknown) {
+        if (error instanceof Error && error.message === "desktop_host_no_tailscale") {
+          throw new Error("没有检测到 Tailscale 网卡；使用 Surge 等内置 Tailscale 时，加 --address 指定本机的 Tailscale IP 或 *.ts.net 域名。", { cause: error });
+        }
+        if (error instanceof Error && error.message === "desktop_host_tailscale_interface_present") {
+          throw new Error("检测到本机的官方 Tailscale 网卡，指定的地址不属于它；去掉 --address 或改用网卡上的地址。", { cause: error });
+        }
         if (error && typeof error === "object" && "check" in error) {
           const parsed = hostRouteSelfCheckEntrySchema.safeParse((error as { check?: unknown }).check);
           if (parsed.success && parsed.data.conflict) {
@@ -999,6 +1020,7 @@ export async function runHostCli(argv: string[]): Promise<void> {
         }
       }
       if (!("routes" in configured)) throw new Error("配对线路尚未准备好。");
+      manualTailscale = "manualTailscale" in configured && configured.manualTailscale === true;
       candidates = "candidates" in configured ? configured.candidates : undefined;
       windowsFirewall = "windowsFirewall" in configured ? configured.windowsFirewall : undefined;
       routeConflicts = "routeConflicts" in configured && Array.isArray(configured.routeConflicts) && configured.routeConflicts.length ? configured.routeConflicts : undefined;
@@ -1070,10 +1092,11 @@ export async function runHostCli(argv: string[]): Promise<void> {
     });
     const link = hostPairingLink(service.publicKey, routes, invitation.invite, v.cloudflare ? { version: 1, cloudflare: true } : { version: v.v2 ? 2 : 1 });
     if (outputFile) { await outputFile.writeFile(link + "\n"); await outputFile.sync(); exported = true; }
-    if (v.json) await output({ host: await readHostProfile(directory), publicKey: service.publicKey, routes, ...(candidates ? { candidates } : {}), ...(windowsFirewall?.supported ? { windowsFirewall } : {}), ...(routeConflicts ? { routeConflicts } : {}), link, inviteId: invitation.id, expiresAt: invitation.expiresAt, serverTime: invitation.serverTime });
+    if (v.json) await output({ host: await readHostProfile(directory), publicKey: service.publicKey, routes, ...(manualTailscale ? { manualTailscale: true } : {}), ...(candidates ? { candidates } : {}), ...(windowsFirewall?.supported ? { windowsFirewall } : {}), ...(routeConflicts ? { routeConflicts } : {}), link, inviteId: invitation.id, expiresAt: invitation.expiresAt, serverTime: invitation.serverTime });
     else {
       for (const conflict of routeConflicts ?? []) console.error(hostRouteSelfCheckConflictMessage(conflict, cliLocale));
       for (const caution of routeSelfCheckCautions) console.error(hostRouteSelfCheckCautionMessage(caution, cliLocale));
+      if (manualTailscale) console.error("已确认本机入口就绪；其他设备能否连上，取决于代理是否允许接入并转到本机（Surge 需开启 allow-peer-access）。");
       if (windowsFirewall?.supported && windowsFirewall.networkCategory !== "domain") {
         if (windowsFirewall.networkCategory === "public") {
           console.error("提示：Windows 当前将此网络标记为「公用网络」，可能阻止手机连接。请在 Windows「网络和 Internet」设置中将此网络改为「专用网络」。");
