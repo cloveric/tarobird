@@ -13,6 +13,7 @@ export interface EngineCliWatcherOptions {
   now?: () => number;
   inspect?: (engine: InstanceEngine, env: NodeJS.ProcessEnv) => EngineCliSnapshot;
   isPaused?: () => boolean;
+  platform?: NodeJS.Platform;
   onUpdateDetected: (event: {
     botId: string;
     child: ChildProcess;
@@ -45,6 +46,7 @@ export class EngineCliWatcher {
   private readonly now: () => number;
   private readonly inspect: (engine: InstanceEngine, env: NodeJS.ProcessEnv) => EngineCliSnapshot;
   private readonly isPaused: () => boolean;
+  private readonly platform: NodeJS.Platform;
   private readonly onUpdateDetected: EngineCliWatcherOptions["onUpdateDetected"];
 
   private readonly tracked = new Map<string, TrackedEntry>();
@@ -61,6 +63,7 @@ export class EngineCliWatcher {
     this.now = options.now ?? (() => Date.now());
     this.inspect = options.inspect ?? ((engine, env) => inspectEngineCli(engine, env));
     this.isPaused = options.isPaused ?? (() => false);
+    this.platform = options.platform ?? process.platform;
     this.onUpdateDetected = options.onUpdateDetected;
   }
 
@@ -289,7 +292,10 @@ export class EngineCliWatcher {
 
   private syncWatchers(): void {
     const desired = new Set<string>();
-    if (!this.closed && this.enabled) {
+    // Windows does not rename a directory while a handle is open anywhere below
+    // it. A watch would keep an installer from replacing the CLI for as long as
+    // this Host runs, so the periodic poll alone finds the change there.
+    if (!this.closed && this.enabled && this.platform !== "win32") {
       for (const entry of this.tracked.values()) {
         for (const dir of entry.watchDirs) desired.add(dir);
       }
