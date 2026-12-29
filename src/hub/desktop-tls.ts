@@ -6,6 +6,7 @@ import { networkInterfaces } from "node:os";
 import path from "node:path";
 import { AuthorityKeyIdentifierExtension, BasicConstraintsExtension, ExtendedKeyUsageExtension, KeyUsagesExtension, KeyUsageFlags, SubjectAlternativeNameExtension, SubjectKeyIdentifierExtension, X509Certificate as PeculiarX509, X509CertificateGenerator } from "@peculiar/x509";
 import { z } from "zod";
+import { parseManualTailscaleAddress } from "../client-protocol/network-candidates.js";
 import { isTailscaleAddress } from "./network.js";
 
 const crypto = webcrypto as unknown as Crypto;
@@ -24,11 +25,17 @@ export function desktopLanAddresses(): string[] {
  * for a Tailscale without such an interface (see `typedTailscaleAddress`). */
 export type DesktopLeaf = "server" | "tailnet";
 export function desktopCertificate(directory: string, leaf: DesktopLeaf): string { return path.join(directory, "desktop-tls", `${leaf}.pem`); }
-/** The Tailscale IPv4 address a leaf (or chain) was issued for, if any. */
+/** A dedicated tailnet leaf names exactly one IPv4 address or MagicDNS host. */
 export function tailscaleAddressOf(certificate: Buffer | string): string | undefined {
   try {
     const names = new X509Certificate(certificate).subjectAltName ?? "";
-    return [...names.matchAll(/IP Address:([0-9.]+)/g)].map(match => match[1]!).find(isTailscaleAddress);
+    const match = /^(IP Address|DNS):([^,]+)$/.exec(names);
+    if (!match) return;
+    const host = match[2]!;
+    // Preserve the remote source classification of every legacy IPv4 leaf,
+    // even if that address (e.g. Quad100) is no longer accepted as new input.
+    if (match[1] === "IP Address") return isIP(host) === 4 && isTailscaleAddress(host) ? host : undefined;
+    if (!isIP(host)) return parseManualTailscaleAddress(host);
   } catch { return undefined; }
 }
 export function desktopTailscaleAddresses(interfaces = networkInterfaces()): string[] {
@@ -61,6 +68,7 @@ export async function desktopTls(directory: string, addresses: string[], leaf: D
     const existing = new X509Certificate(await readFile(cert));
     const coversAll = normalizedAddresses.every((entry) => isIP(entry) !== 0 ? existing.checkIP(entry) === entry : Boolean(existing.checkHost(entry)));
     if (Date.parse(existing.validTo) > now + 7 * 86400_000 && coversAll
+      && (leaf !== "tailnet" || tailscaleAddressOf(existing.raw) === normalizedAddresses[0])
       && existing.verify(new X509Certificate(authority.certificate).publicKey)
       && existing.checkPrivateKey(createPrivateKey(await readFile(key)))) {
       return { cert, key, certificateAuthority, renewed: false };

@@ -3,6 +3,7 @@ import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { X509Certificate } from "node:crypto";
 import os from "node:os";
 import path from "node:path";
+import { parseManualTailscaleAddress } from "../src/client-protocol/network-candidates.js";
 import * as tlsModule from "../src/hub/desktop-tls.js";
 import { initializeHost } from "../src/host-cli/setup.js";
 import { desktopHost, refreshDesktopHostNetworks } from "../src/hub/desktop.js";
@@ -120,19 +121,41 @@ it("does not change config when no Tailscale address exists and rolls back faile
 });
 
 // Surge and userspace tailscaled: peers arrive on 127.0.0.1, no interface exists.
-it("serves a typed Tailscale address on loopback only, remembers it and keeps LAN access apart", async () => {
+it("accepts only canonical peer IPv4 or a full MagicDNS name, never a URL, port or resolver", () => {
+  const name = "host.example.ts.net";
+  expect(parseManualTailscaleAddress("  Host.Example.TS.NET. ")).toBe(name);
+  expect(parseManualTailscaleAddress(" 100.64.0.1 ")).toBe("100.64.0.1");
+  const max = [63, 63, 63, 54].map(n => "a".repeat(n)).join(".") + ".ts.net";
+  expect(parseManualTailscaleAddress(max + ".")).toBe(max);
+  for (const invalid of ["100.064.0.1", Array(4).fill("100").join("."), "100.64.0.1.", "100.64.0.1%zone",
+    "[100.64.0.1]", "::ffff:100.64.0.1", "100.64.0.256", "host.ts.net", "*.example.ts.net", "host..ts.net",
+    "xn--a.example.ts.net", "-h.example.ts.net", "h-.example.ts.net", "K.example.ts.net", name + "..", name + ":8443", name + ".invalid",
+    "https://" + name, "user@" + name, "a" + max, max.replace("a.ts.net", "aa.ts.net")]) {
+    expect(parseManualTailscaleAddress(invalid), invalid).toBeUndefined();
+  }
+});
+
+it("retains the remote classification of legacy IPv4 leaves and rejects ambiguous SANs", async () => {
+  const legacy = Array(4).fill("100").join(".");
+  const first = await tlsModule.desktopTls(directory, [legacy], "tailnet");
+  expect(tlsModule.tailscaleAddressOf(await readFile(first.cert))).toBe(legacy);
+  const several = await tlsModule.desktopTls(directory, [tail, "host.example.ts.net"]);
+  expect(tlsModule.tailscaleAddressOf(await readFile(several.cert))).toBeUndefined();
+});
+
+it.each(["100.64.0.1", "host.example.ts.net"])("serves %s on loopback only, remembers it and keeps LAN access apart", async typed => {
   const detected = vi.spyOn(tlsModule, "desktopTailscaleAddresses").mockReturnValue([]);
   const lanAddresses = vi.spyOn(tlsModule, "desktopLanAddresses").mockReturnValue([lan]);
   const listeners = async () => (await config()).tlsListeners.map((l: { host: string; exposure: string; tls: { cert: string } }) => [l.host, l.exposure, path.basename(l.tls.cert)]);
-  const typed = "100.64.0.1";
-  const result = await desktopHost("tailscale", directory, "unused", { tailscaleAddress: typed });
+  const dns = typed.endsWith(".ts.net");
+  const result = await desktopHost("tailscale", directory, "unused", { tailscaleAddress: dns ? typed.toUpperCase() + "." : typed });
   if (!("routes" in result)) throw Error("missing routes");
   expect(result.routes).toEqual([{ name: "Tailscale", url: `https://${typed}:49123`, certificateAuthority: expect.any(String) }]);
   expect(await listeners()).toEqual([["127.0.0.1", "private", "tailnet.pem"]]);
   const cert = new X509Certificate(await readFile(path.join(directory, "desktop-tls/tailnet.pem")));
-  expect(cert.subjectAltName).toBe(`IP Address:${typed}`);
-  expect(freeDesktopPort).toHaveBeenCalledWith(["127.0.0.1", typed]);
-  expect(verifyNetworkRoute).toHaveBeenCalledWith(result.routes[0]!.url, result.routes[0]!.certificateAuthority, key, { dialAddress: "127.0.0.1" });
+  expect(cert.subjectAltName).toBe(`${dns ? "DNS" : "IP Address"}:${typed}`);
+  expect(freeDesktopPort).toHaveBeenCalledWith(dns ? ["127.0.0.1"] : ["127.0.0.1", typed]);
+  expect(verifyNetworkRoute).toHaveBeenCalledWith(result.routes[0]!.url, result.routes[0]!.certificateAuthority, key, { name: "Tailscale", dialAddress: "127.0.0.1" });
   // Not typed again: neither for a new code nor after a restart, and never as LAN.
   expect(await desktopHost("tailscale", directory, "unused")).toEqual(result);
   vi.mocked(inspectHubService).mockResolvedValueOnce({ running: false } as Awaited<ReturnType<typeof inspectHubService>>);
@@ -143,7 +166,8 @@ it("serves a typed Tailscale address on loopback only, remembers it and keeps LA
   if (!("routes" in wifi)) throw Error("missing routes");
   expect(wifi.routes).toEqual([{ name: "Direct", url: `https://${lan}:49123`, certificateAuthority: result.routes[0]!.certificateAuthority }]);
   expect(await listeners()).toEqual([[lan, "public", "server.pem"], ["127.0.0.1", "private", "tailnet.pem"]]);
-  expect(new X509Certificate(await readFile(path.join(directory, "desktop-tls/server.pem"))).checkIP(typed)).toBeUndefined();
+  const lanLeaf = new X509Certificate(await readFile(path.join(directory, "desktop-tls/server.pem")));
+  expect(dns ? lanLeaf.checkHost(typed) : lanLeaf.checkIP(typed)).toBeUndefined();
   // Background maintenance keeps it through a lost Wi-Fi, and corrects nothing by itself.
   lanAddresses.mockReturnValue([]);
   const apply = vi.fn(async () => {});
@@ -161,7 +185,7 @@ it("serves a typed Tailscale address on loopback only, remembers it and keeps LA
   await expect(desktopHost("tailscale", directory, "unused")).rejects.toThrow("desktop_host_no_tailscale");
 });
 
-it("replaces a typed address, restores the previous one when the restart fails, and accepts only Tailscale IPv4", async () => {
+it("replaces a typed address, restores the previous one when the restart fails, and rejects non-peer addresses", async () => {
   vi.spyOn(tlsModule, "desktopTailscaleAddresses").mockReturnValue([]);
   vi.spyOn(tlsModule, "desktopLanAddresses").mockReturnValue([]);
   const before = await config(), other = ["100", "64", "0", "2"].join(".");

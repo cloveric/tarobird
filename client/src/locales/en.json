@@ -2415,7 +2415,7 @@
   "当前主机或 Bot 暂时无法生成标题。": "This Host or Bot can’t generate a title right now.",
   "未能生成标题，请稍后重试。": "Couldn’t generate a title. Try again shortly.",
   "此 Bot 的引擎暂不支持，可手动重命名": "Not supported by this engine. Rename instead.",
-  "此 Bot 的引擎暂不支持自动生成标题，可用「重命名」手动修改。":"This Bot’s engine can’t generate titles yet. Use Rename instead.",
+  "此 Bot 的引擎暂不支持自动生成标题，可用「重命名」手动修改。": "This Bot’s engine can’t generate titles yet. Use Rename instead.",
   "Bot 未连接，暂时无法生成标题，可用「重命名」手动修改。": "The Bot is offline. Use Rename, or try again once it connects.",
   "此 Bot 设置了费用预算，不会用它自动生成标题，可用「重命名」手动修改。": "This Bot has a spending budget, so it doesn’t generate titles. Use Rename instead.",
   "此主机限制了同时运行的任务数，不会自动生成标题，可用「重命名」手动修改。": "This Host limits concurrent tasks, so titles aren’t generated. Use Rename instead.",
@@ -9918,12 +9918,10 @@
   "松开以在此处引用图片": "Drop to reference images here",
   "目标进行中": "Active goal",
   "展开目标": "Expand goal",
-  "请填写这台电脑的 Tailscale 地址，例如 100.64.0.1。": "Enter this computer's Tailscale address, for example 100.64.0.1.",
   "没有检测到 Tailscale。请打开并连接 Tailscale 后重试，或填写这台电脑的 Tailscale 地址。": "Tailscale was not found. Open and connect Tailscale, then try again, or enter this computer's Tailscale address.",
   "未能用 {0} 建立 Tailscale 连接，请重试。": "Could not set up a Tailscale connection at {0}. Try again.",
   "这台电脑的 Tailscale 地址": "This computer's Tailscale address",
   "用的是 Surge 等软件自带的 Tailscale？填写它分配给这台电脑的地址，并在该软件里允许其他设备访问本机（Surge 的选项叫 allow-peer-access，需 Mac 版 6.11 或更新）。": "Using the Tailscale built into an app such as Surge? Enter the address it gave this computer, and let other devices reach this computer in that app (in Surge the option is allow-peer-access, on Mac 6.11 or later).",
-  "例如 100.64.0.1": "For example 100.64.0.1",
   "复制失败": "Copy failed",
   "正在找这个项目的文件夹…": "Looking for this project's folders…",
   "暂时读不到这个项目的文件夹。": "This project's folders can't be read right now.",
@@ -9936,5 +9934,7 @@
   "交给在这个文件夹里的对话": "Conversations in this folder",
   "没有改动的文件": "No changed files",
   "项目文件": "Project files",
-  "点左边的文件查看内容": "Choose a file on the left to see it here"
+  "点左边的文件查看内容": "Choose a file on the left to see it here",
+  "请填写这台电脑的 Tailscale 地址，使用 IPv4 或完整的 MagicDNS 名称。": "Enter this computer's Tailscale IPv4 address or full MagicDNS name.",
+  "100.64.0.1 或完整的 MagicDNS 名称": "100.64.0.1 or full MagicDNS name"
 }

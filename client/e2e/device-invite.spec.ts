@@ -958,6 +958,12 @@ test("a Tailscale without a network interface asks for this computer's address, 
   await page.getByRole("button", { name: "设置其他连接方式" }).click();
   await tailscale.click();
   await expect(field).toHaveValue("100.64.0.1");
+  await field.fill("Host.Example.TS.NET."); await generate.click();
+  expect((await scanned(page)).routes).toEqual([{ name: "Tailscale", url: "https://host.example.ts.net:8788", certificateAuthority: ca }]);
+  await openOtherWays(page);
+  await page.getByRole("button", { name: "设置其他连接方式" }).click();
+  await tailscale.click();
+  await expect(field).toHaveValue("host.example.ts.net");
   await field.fill(tailscaleIp(2)); await generate.click();
   expect((await scanned(page)).routes[0]?.url).toBe(`https://${tailscaleIp(2)}:8788`);
   // Once an interface is found, that one is used and the typed address forgotten.
