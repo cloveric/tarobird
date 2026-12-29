@@ -1775,7 +1775,8 @@ npm start                    # Start production build
 From the source checkout on Linux x86-64 or ARM64, run the following commands.
 
 ```sh
-docker compose up -d --build --wait
+docker compose pull
+docker compose up -d --wait
 docker compose exec tarobird tarobird status
 ```
 

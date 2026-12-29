@@ -143,6 +143,11 @@ forward. Keep already published files and their URLs intact.
    links. Confirm that an older desktop client resolves each manifest to the
    same release's installer ID, and that Android skips an unchanged APK.
    Leave Google Play, App Store and TestFlight on their own channels.
+5. Making the canonical page stable starts the **Docker image** workflow. It tests
+   both architectures and publishes `ghcr.io/cloveric/tarobird:X.Y.Z`; `latest`
+   follows only the generic latest release. If the run is missing or failed, start
+   the workflow by hand with that version. Confirm that a signed-out
+   `docker compose pull` finds the new tag.
 
 ## Scoped patch releases
 
