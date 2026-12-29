@@ -51,7 +51,7 @@ import { teamworkTurnSchema, type TeamworkTurn } from "../client-protocol/teamwo
 
 import { extraWorkspacePathsSchema, supportsGroupWorkspaces, type GroupWorkspaceErrorDetail } from "../client-protocol/group-workspaces.js";
 import { HubError } from "./errors.js";
-import { firstPromptTitle } from "./first-prompt-title.js";
+import { firstPromptTitle } from "../client-protocol/first-prompt-title.js";
 export { HubError } from "./errors.js";
 export type User = { id: string; name: string; role: "owner" | "member" };
 export type Device = { id: string; user_id: string; name: string; platform: string; public_key: string; revoked: number; created_at: number; last_seen: number };

@@ -75,13 +75,15 @@
   font-size:16px; box-shadow:none; border:none; outline:none;
 }
 .share-review .share-search:focus-within { box-shadow:0 0 0 1px var(--mono-mark,var(--accent)) }
-.share-review .share-sort { display:flex; gap:6px; margin-bottom:6px }
+.share-review .share-sort { display:flex; flex-wrap:wrap; gap:0 6px; margin-bottom:6px }
 .share-review .share-sort button {
   min-height:44px; padding:4px 12px; border:0; border-radius:10px; box-shadow:none;
   background:transparent; color:var(--muted); font-size:13px; overflow-wrap:anywhere;
 }
 .share-review .share-sort button[aria-pressed=true] { background:var(--surface); color:var(--text); font-weight:600 }
 .share-review .share-results { overflow:auto; height:clamp(152px,41dvh,420px); max-height:calc(var(--shell-height,100dvh) - 230px); min-height:64px }
+/* The row of Bots takes its height from the list, not from the sheet. */
+.share-review .new-chat-bots ~ .share-results { max-height:max(120px,calc(var(--shell-height,100dvh) - 370px)) }
 .share-review .share-option { padding:8px 9px; min-height:53px; border-radius:12px; gap:12px; }
 .share-review .share-option > span:not(.profile-avatar) { flex:1 }
 .share-review .share-option[aria-pressed=true] { background:var(--accent-soft); color:var(--accent) }

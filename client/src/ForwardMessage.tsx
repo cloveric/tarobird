@@ -17,6 +17,7 @@ import { timeoutSignal } from "./abort-signals.js";
 import { forwardedAuthorName, rememberForwardedMessage } from "./pending-messages.js";
 import { HubHttpError } from "./http-error.js";
 import { compareRecentConversations, recentConversationOrder } from "./conversation-inbox.js";
+import { createNewChat, forwardedChatTitle, matchNewChats, NewChatBots, newChatChoices, plannedChat } from "./NewChatBots.js";
 import {
   cleanupCrossHostUploads,
   postCrossHostForward,
@@ -90,7 +91,8 @@ export function ForwardMessage({
   const [query, setQuery] = useState("");
   const [sort, setSort] = useState<"host" | "history">("host");
   const historySort = sort === "history";
-  const [selectedTarget, setSelectedTarget] = useState<{ hostId: string; conversationId: string }>();
+  // A chosen Bot starts a new conversation; it is created only on confirmation.
+  const [selectedTarget, setSelectedTarget] = useState<{ hostId: string } & ({ conversationId: string; botId?: undefined } | { botId: string; conversationId?: undefined })>();
   const [reply, setReply] = useState(false);
   const [bots, setBots] = useState<string[]>([]);
   const [busy, setBusy] = useState(false);
@@ -100,6 +102,8 @@ export function ForwardMessage({
   const [error, setError] = useState("");
   const sending = useRef(false);
   const requestId = useRef(`forward_${crypto.randomUUID()}`);
+  // Outlives requestId: every retry from this dialog reuses the conversation it created.
+  const newChatId = useRef(`forward_chat_${crypto.randomUUID()}`);
   const transferAbort = useRef<AbortController | undefined>(undefined);
   const transferCache = useRef<{
     key: string;
@@ -153,7 +157,9 @@ export function ForwardMessage({
   const targetHost = targetSection?.host;
   const targetConnection = targetHost?.connection ?? connection;
   const targetState = targetConnection.state;
-  const current = targetSection ? targetSection.eligible.find((c) => c.id === selectedTarget!.conversationId) : undefined;
+  const newChats = newChatChoices(hostSections.filter((section) => !section.unavailableReason).map((section) => section.host));
+  const newChat = selectedTarget?.botId ? newChats.find(({ host, bot }) => host.id === selectedTarget.hostId && bot.id === selectedTarget.botId) : undefined;
+  const current = newChat ? plannedChat(newChat) : targetSection?.eligible.find((c) => c.id === selectedTarget!.conversationId);
   const isCrossHost = !!targetHost && !targetHost.currentHost;
   const targetUnavailableReason = targetSection?.unavailableReason ?? "";
 
@@ -277,24 +283,27 @@ export function ForwardMessage({
         const problem = modeProblem(latest); if (problem) throw new Error(problem);
       }
 
+      const target = newChat
+        ? await createNewChat(targetConnection, newChat.bot, `${newChatId.current}_${newChat.bot.id}`, forwardedChatTitle(source))
+        : current;
       const sourceConv = conversations.find((item) => item.id === source.conversationId);
       const sourceTitle = sourceConv ? conversationLabel(sourceConv, conversations) : "";
 
       if (!isCrossHost) {
         rememberForwardedMessage(connection, clientMsgId, source, sourceTitle || undefined, forwardedAuthorName(source, connection.state));
-        await connection.send({ v: 1, type: "message.forward", clientMsgId, conversationId: current.id, sourceMessageId: message.id, ...(reply ? { mentions: recipients } : {}) });
-        sent(current.id, targetHost.id);
+        await connection.send({ v: 1, type: "message.forward", clientMsgId, conversationId: target.id, sourceMessageId: message.id, ...(reply ? { mentions: recipients } : {}) });
+        sent(target.id, targetHost.id);
         return;
       }
 
-      const attemptKey = `${clientMsgId}:${targetHost.id}:${current.id}`;
+      const attemptKey = `${clientMsgId}:${targetHost.id}:${target.id}`;
       if (transferCache.current?.key !== attemptKey) {
         abandonPendingUploads();
         transferCache.current = {
           key: attemptKey,
           targetConnection,
           uploadedMap: new Map(),
-          conversationId: current.id,
+          conversationId: target.id,
           clientMsgId,
           hostId: targetHost.id,
         };
@@ -307,7 +316,7 @@ export function ForwardMessage({
         sourceConversationTitle: sourceTitle,
         sourceMessage: source,
         targetConnection,
-        targetConversationId: current.id,
+        targetConversationId: target.id,
         clientMsgId,
         ...(reply ? { mentions: recipients } : {}),
         uploadedMap: transferCache.current!.uploadedMap,
@@ -324,7 +333,7 @@ export function ForwardMessage({
 
   const targetDestinationText = current && targetHost
     ? (multiHost && isCrossHost
-      ? t("发送到：{0} · {1}", targetHost.name, conversationLabel(current, targetHost.conversations))
+      ? newChat ? t("发送到：{0} · {1}", current.title, targetHost.name) : t("发送到：{0} · {1}", targetHost.name, conversationLabel(current, targetHost.conversations))
       : t("发送到：{0}", conversationLabel(current, targetHost.conversations)))
     : "";
 
@@ -332,6 +341,15 @@ export function ForwardMessage({
   const canSubmit = !busy && (unconfirmed
     ? transferCache.current?.targetConnection.state.status === "online"
     : forwardReady && !!current && !!targetHost && !targetUnavailableReason && (!reply || recipients.length > 0) && !replyProblem);
+
+  function select(target: NonNullable<typeof selectedTarget>, selectableBots: string[], direct: boolean) {
+    abandonPendingUploads();
+    requestId.current = `forward_${crypto.randomUUID()}`;
+    setSelectedTarget(target);
+    setBots(selectableBots.slice(0, 1));
+    setReply(direct && selectableBots.length > 0);
+    setError("");
+  }
 
   function targetButton(section: (typeof hostSections)[number], c: Conversation, key: string) {
     const { host, botsById, label, parentTitle, botNames, unavailableReason } = section;
@@ -349,15 +367,7 @@ export function ForwardMessage({
         title={unavailableReason || undefined}
         disabled={busy || unconfirmed || !!unavailableReason}
         onClick={() => {
-          if (!isSelected) {
-            abandonPendingUploads();
-            requestId.current = `forward_${crypto.randomUUID()}`;
-            setSelectedTarget({ hostId: host.id, conversationId: c.id });
-            const selectableBots = c.botIds.filter((id) => botsById.has(id));
-            setBots(selectableBots.slice(0, 1));
-            setReply(c.type === "direct" && selectableBots.length > 0);
-            setError("");
-          }
+          if (!isSelected) select({ hostId: host.id, conversationId: c.id }, c.botIds.filter((id) => botsById.has(id)), c.type === "direct");
         }}
       >
         <ConversationAvatar conversation={c} size={40}/>
@@ -384,7 +394,11 @@ export function ForwardMessage({
         : !source || !sourceAvailable ? <p className="forward-source-status" role="alert">{t("原消息已删除或当前不可访问")}</p>
         : !forwardReady && <p className="forward-source-status" role="status">{t("生成完成后可转发")}</p>}
       <label className="forward-search"><Search size={16}/><input aria-label={t("搜索转发目标")} placeholder={multiHost ? t("搜索主机、Bot、对话、群组或话题") : t("搜索 Bot、对话、群组或话题")} value={query} disabled={busy} onChange={(event) => setQuery(event.target.value)}/></label>
+      <NewChatBots key={`new:${normalizedQuery}`} choices={matchNewChats(newChats, normalizedQuery)} showHost={multiHost} disabled={busy || unconfirmed}
+        selected={newChat && { hostId: newChat.host.id, botId: newChat.bot.id }}
+        choose={({ host, bot }) => { if (newChat?.host.id !== host.id || newChat.bot.id !== bot.id) select({ hostId: host.id, botId: bot.id }, [bot.id], true); }}/>
       <div className="forward-sort" role="group" aria-label={t("排序方式")}>
+        <span className="chat-list-label">{t("已有对话")}</span>
         <button type="button" aria-pressed={!historySort} disabled={busy} onClick={() => setSort("host")}>{t("按主机")}</button>
         <button type="button" aria-pressed={historySort} disabled={busy} onClick={() => setSort("history")}>{t("按历史")}</button>
       </div>

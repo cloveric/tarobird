@@ -24,7 +24,7 @@ dialog.forward-dialog[open] { display: flex; flex-direction: column; overflow: h
 .forward-dialog .reply-bots button { gap: 6px; }
 .forward-dialog .forward-search:focus-within { box-shadow: none; }
 
-.forward-dialog .forward-sort { display: flex; gap: 6px; margin-bottom: 6px; }
+.forward-dialog .forward-sort { display: flex; flex-wrap: wrap; gap: 0 6px; margin-bottom: 6px; }
 .forward-dialog .forward-sort button {
   min-height: 44px;
   padding: 4px 12px;
