@@ -15,7 +15,7 @@ export function localControllerMessage(issue?: LocalControllerIssue): string {
     case "runtime_waiting": return t("App 已更新，正在等待本机任务收尾后切换新版后台。当前任务不会被强制中断。");
     case "runtime_recovery_failed": return t("本机后台更新未完成，已停止自动切换。请在任务结束后重启本机后台；原身份和数据保留，无需重新初始化。");
     case "identity_changed": return t("当前目录返回了不同的主机身份。已保留原授权，请核对数据目录，不能自动替换身份。");
-    case "credentials": return t("本机主机已找到，但设备安全凭据验证失败。正在自动重试，原授权和草稿保留。");
+    case "credentials": return t("这台电脑的授权已失效，可能是在其他设备上被撤销了。Bot、对话和草稿都还在，重新授权后即可继续使用。");
     case "keychain": return t("暂时无法读取系统保存的设备凭据。请检查系统钥匙串或凭据存储访问权限；原授权保留。");
     case "controller_failed": return t("本机控制连接尚未完成验证，正在重试。原授权和数据保留，暂时不要重新配对。");
     case "stopped": return t("本机主机已停用，App 不会自动重新启用。点「启动本机主机」即可恢复，其他主机仍可使用。");
@@ -23,6 +23,9 @@ export function localControllerMessage(issue?: LocalControllerIssue): string {
   }
 }
 
+export function localHostReauthorizeFailureMessage(): string {
+  return t("重新授权没有完成，Bot、对话和草稿没有改动。请重试；如果系统询问钥匙串，请选择允许。");
+}
 /** Explicit "Start local host" refusals; the database was not opened. */
 export function localHostStartIssueMessage(issue: DesktopStartIssue): string {
   return t("未启动：主机数据来自更新版本的 TaroBird。请先更新 App，再启动本机主机。数据未改动。");

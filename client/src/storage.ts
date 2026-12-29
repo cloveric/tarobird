@@ -1040,6 +1040,30 @@ export class ClientCache {
     if (pending) current.pendingPairing = pending; else delete current.pendingPairing;
     await settings.put(current, "identity"); await tx.done;
   }
+  /** A new device key for the same Host, once the old one no longer opens it.
+   * Unlike forgetIdentity everything here stays: this computer's drafts, notes
+   * and queue exist nowhere else. Records owned by the old device follow. */
+  async replaceIdentity(previous: Pick<Identity, "deviceId" | "publicKey">, next: Identity): Promise<void> {
+    const tx = await this.write(["settings", "conversationDrafts", "downloadMeta", "downloadChunks"]), settings = tx.objectStore("settings");
+    const current = await settings.get("identity") as Identity | undefined;
+    if (current && draftOwner(current) === draftOwner(next)) { await tx.done; return; }
+    if (!current || current.deviceId !== previous.deviceId || current.publicKey !== previous.publicKey || !next.hubPublicKey || current.hubPublicKey !== next.hubPublicKey) {
+      tx.abort(); await tx.done.catch(() => undefined); throw new Error("host_cache_identity_mismatch");
+    }
+    const from = draftOwner(current), owner = draftOwner(next);
+    for (let cursor = await tx.objectStore("conversationDrafts").openCursor(); cursor; cursor = await cursor.continue())
+      if (cursor.value.owner === from) await cursor.update({ ...cursor.value, owner });
+    for (let cursor = await settings.openCursor(); cursor; cursor = await cursor.continue()) {
+      if (typeof cursor.value !== "string" || !cursor.value.includes('"owner"')) continue;
+      let record: unknown; try { record = JSON.parse(cursor.value); } catch { continue; }
+      if (record && typeof record === "object" && (record as { owner?: unknown }).owner === from) await cursor.update(JSON.stringify({ ...record, owner }));
+    }
+    // Unfinished downloads are bound to the old session and simply start again.
+    await tx.objectStore("downloadMeta").clear(); await tx.objectStore("downloadChunks").clear();
+    await settings.delete("revokedIdentity"); await settings.put(next, "identity"); await tx.done;
+    this.draftsChanged(); this.diffReviewsChanged();
+    await clearAttachmentDiskCache();
+  }
   /** Explicit local reset: never carry another Hub's drafts or outbox into pairing. */
   async forgetIdentity(): Promise<void> {
     const tx = await this.write(["settings", "conversations", "messages", "activity", "cursors", "outbox", "attachmentData", "attachmentMeta", "downloadMeta", "downloadChunks", "syncState", "syncMessages", "conversationDrafts", "workbenchLayouts", "workbenchBoards", "workbenchMarkdown", "workbenchDesign", "workbenchDesignMeta", "workbenchDesignObjects"]);
