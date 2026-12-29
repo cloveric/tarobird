@@ -106,6 +106,8 @@ impl Pursuit {
         let run = ActiveRun { abort_controller: abort.clone(), ..ActiveRun::default() };
         run.has_run_card.set(true);
         run.goal_watch.set(true);
+        run.goal_message_id.replace(Some(normalized.message_id.clone()));
+        run.mark_steer.replace(Some(crate::run_card::marks_steers(&run_card)));
         crate::run_card::bind_goal_stop(&run, &run_card);
         run.started_at.set(Some(now_ms()));
         run.update_goal_objective.replace(Some(Rc::new(move |objective| shown.set_goal_objective(objective))));

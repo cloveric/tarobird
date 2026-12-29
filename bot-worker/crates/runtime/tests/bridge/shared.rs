@@ -49,6 +49,7 @@ fn key(scope: &ConversationScope) -> &str {
 }
 fn steer(scope: &ConversationScope, text: &str) -> BridgeSteer {
     BridgeSteer {
+        goal: false,
         media: Vec::new(),
         scope: scope.clone(),
         text: text.to_owned(),

@@ -229,6 +229,24 @@ describe("DeepSeek scoped native plugin", () => {
       expect(f.agent.cancel).not.toHaveBeenCalled();
     } finally { await f.close(); }
   });
+  it.each(["goal", "other-goal", "message-turn", "ended", "message-waiting"])("steers only the named goal's own round: %s", async (scenario) => {
+    const f = await fixture();
+    try {
+      f.agent.status = "running"; await f.preStep();
+      f.events[1]!.data.source = scenario === "message-turn" ? { kind: "user", rpcId: randomUUID() }
+        : { kind: "goal", goalId: scenario === "other-goal" ? "goal-b" : "goal-a", round: 2 };
+      if (scenario === "ended") f.events.push({ type: "turn/end", seq: 4, data: { turn: 1 } });
+      const waiting = { id: "waiting", source: { kind: "user", rpcId: randomUUID() } };
+      if (scenario === "message-waiting") f.agent.inbox.nextTurn.push(waiting);
+      const accepted = scenario === "goal" || scenario === "message-waiting";
+      expect(await f.steer({ sourceRpcId: undefined, goalId: "goal-a" })).toEqual({ outcome: accepted ? "accepted" : "stale" });
+      expect(f.agent.inbox.nextStep).toHaveLength(accepted ? 1 : 0);
+      if (accepted) expect(f.agent.inbox.nextStep[0]).toMatchObject({ role: "user", content: [{ type: "text", text: "use new direction" }], source: { kind: "tarocub-steer", targetTurn: 1, targetGoalId: "goal-a" } });
+      if (scenario === "message-waiting") expect(f.agent.inbox.nextTurn).toEqual([waiting]);
+      await expect(f.steer({ goalId: "goal-a" })).rejects.toThrow();
+      expect(f.agent.cancel).not.toHaveBeenCalled();
+    } finally { await f.close(); }
+  });
   it.each(["abort", "end", "pipe-close"])("removes only unconsumed steering when the intended turn exits: %s", async (how) => {
     const f = await fixture();
     try {

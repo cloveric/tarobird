@@ -50,7 +50,8 @@ type Context = { agents: { list?(): Agent[]; get(id: string): Agent | undefined;
 type Claim = { turn: number; sources: InboxMessage["source"][] };
 const promptSchema = z.object({ sessionId: z.string().min(1), sourceRpcId: z.string().uuid() }).strict();
 const promptStopSchema = promptSchema.extend({ keepGoal: z.boolean() }).strict();
-const promptSteerSchema = promptSchema.extend({ expectedTurn: z.number().int().nonnegative(), requestId: z.string().uuid(), text: z.string().min(1).max(200_000), clientTimeZone: z.string().min(1).max(100) }).strict();
+const promptSteerSchema = promptSchema.partial({ sourceRpcId: true }).extend({ goalId: z.string().min(1).optional(), expectedTurn: z.number().int().nonnegative(), requestId: z.string().uuid(), text: z.string().min(1).max(200_000), clientTimeZone: z.string().min(1).max(100) }).strict()
+  .refine((input) => (input.sourceRpcId === undefined) !== (input.goalId === undefined));
 const goalBudgetPauseSchema = z.object({ sessionId: z.string().min(1), ref: z.object({ id: z.string().min(1), revision: z.number().int().positive() }).strict() }).strict();
 const contextSources = new Set(["user-approval", "runtime-context", "agent-instructions", "skill-catalog", "working-directory"]);
 const steerSource = "tarocub-steer";
@@ -345,8 +346,10 @@ function connectReadyDeepSeekAppPlugin(ctx: Context, input: Readable, output: Wr
       const agent = ctx.agents.get(p.sessionId);
       if (!agent) return { outcome: "stale" };
       if (!ctx.on || !agent.inject || !agent.inbox) return { outcome: "unsupported" };
-      const matches = (source: InboxMessage["source"] | undefined) => source?.kind === "user" && source.rpcId === p.sourceRpcId;
-      if ([...agent.inbox.nextTurn, ...agent.inbox.nextStep].some((message) => matches(message.source))) return { outcome: "queued" };
+      const matches = (source: InboxMessage["source"] | undefined) => p.goalId !== undefined
+        ? source?.kind === "goal" && source.goalId === p.goalId
+        : source?.kind === "user" && source.rpcId === p.sourceRpcId;
+      if (p.goalId === undefined && [...agent.inbox.nextTurn, ...agent.inbox.nextStep].some((message) => matches(message.source))) return { outcome: "queued" };
       const events = agent.session.snapshotEvents();
       let boundary = events.length - 1;
       while (boundary >= 0 && !["turn/start", "turn/end"].includes(events[boundary]!.type)) boundary--;
@@ -380,7 +383,7 @@ function connectReadyDeepSeekAppPlugin(ctx: Context, input: Readable, output: Wr
       // Matches native createUserMessage: fresh ID, frozen role/content/source.
       // inject is next-step WITHOUT wakeup: unlike steer(), it cannot open a
       // replacement turn after cancellation. Check and mutation never await.
-      const message: SteerMessage = Object.freeze({ id: randomUUID(), role: "user", content: Object.freeze([Object.freeze({ type: "text" as const, text: p.text })]), source: Object.freeze({ kind: steerSource, rpcId: p.requestId, targetTurn: p.expectedTurn, targetRpcId: p.sourceRpcId, clientTimeZone: p.clientTimeZone }) });
+      const message: SteerMessage = Object.freeze({ id: randomUUID(), role: "user", content: Object.freeze([Object.freeze({ type: "text" as const, text: p.text })]), source: Object.freeze({ kind: steerSource, rpcId: p.requestId, targetTurn: p.expectedTurn, ...(p.goalId !== undefined ? { targetGoalId: p.goalId } : { targetRpcId: p.sourceRpcId }), clientTimeZone: p.clientTimeZone }) });
       bound.ids.add(message.id); agent.inject(message);
       return { outcome: "accepted" };
     }

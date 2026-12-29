@@ -6,7 +6,7 @@ use std::rc::Rc;
 
 use async_trait::async_trait;
 use tb_bus::bus::claim_core_run_slot;
-use tb_core_api::{ActiveRun, BridgeUpdateGoal, BridgeWatchGoal, CoreBridge, GoalScope, RunController, TurnInput, TurnResponse};
+use tb_core_api::{ActiveRun, BridgeUpdateGoal, BridgeWatchGoal, CoreBridge, GoalScope, RunController, SteerInputIdentity, TurnInput, TurnResponse};
 use tb_engine_api::{EngineStreamEvent, GoalStatus, GoalWatchMode, ThreadGoal, ThreadGoalResponse};
 use tb_js::promise::LocalFuture;
 use tb_js::{Deferred, JsError, Promise, Res, Value, json, time};
@@ -85,9 +85,9 @@ fn announce(input: &BridgeWatchGoal) {
     drop((input.on_engine_event.as_ref().unwrap())(event));
 }
 
-/// A card whose interruption may be held back.
+/// A card whose interruption may be held back. It notes the steers it shows.
 #[derive(Default)]
-struct SlowCard(Option<Deferred<()>>, Deferred<()>);
+struct SlowCard(Option<Deferred<()>>, Deferred<()>, RefCell<Vec<SteerInputIdentity>>);
 
 #[async_trait(?Send)]
 impl RunCardController for SlowCard {
@@ -117,6 +117,10 @@ impl RunCardController for SlowCard {
     }
     async fn fail(&self, _text: &str) -> Res<bool> {
         Ok(false)
+    }
+    async fn mark_steer(&self, input: SteerInputIdentity) -> Res {
+        self.2.borrow_mut().push(input);
+        Ok(())
     }
     async fn interrupt(&self, _text: Option<&str>) -> Res {
         self.1.resolve(());
@@ -214,7 +218,7 @@ fn a_goal_resumes_while_the_card_of_the_last_one_is_still_being_written() {
     local(async {
         let f = Fixture::new();
         let (release, second) = (Deferred::<()>::new(), Deferred::<ThreadGoalResponse>::new());
-        let first = Rc::new(SlowCard(Some(release.clone()), Deferred::new()));
+        let first = Rc::new(SlowCard(Some(release.clone()), Deferred::new(), RefCell::default()));
         f.cards.borrow_mut().push(first.clone());
         let (answer, modes) = (second.clone(), Rc::new(RefCell::new(Vec::new())));
         let seen = modes.clone();
@@ -274,6 +278,31 @@ fn a_goal_stop_cannot_reach_an_attached_turn_even_before_its_card_is_visible() {
         until(|| f.active().is_some_and(|active| Rc::ptr_eq(&active, &turn))).await;
         assert!(!stop_core_goal(runtime, KEY, "current"));
         assert!(!turn.abort_controller.signal().is_aborted());
+    });
+}
+
+#[test]
+fn a_steer_of_the_goal_belongs_to_its_input_and_its_card() {
+    local(async {
+        let f = Fixture::new();
+        let (card, finish) = (Rc::new(SlowCard::default()), Deferred::<ThreadGoalResponse>::new());
+        f.cards.borrow_mut().push(card.clone());
+        let answer = finish.clone();
+        f.native.watch.replace(Rc::new(move |(_, input)| {
+            announce(&input);
+            Box::pin(answer.promise())
+        }));
+        f.command("/goal synthetic").await.unwrap();
+        let run = f.active().unwrap();
+        assert_eq!(run.goal_message_id.borrow().as_deref(), Some(message(&Value::Null, "").message_id.as_str()));
+        // Exact stops go by this one, and a goal is stopped by its card.
+        assert!(run.source_message_id.borrow().is_none());
+        let input = SteerInputIdentity { user_id: "owner".into(), request_id: "one".into(), target_id: "goal".into() };
+        let mark = run.mark_steer.borrow().clone().unwrap();
+        mark(input.clone()).await.unwrap();
+        assert_eq!(*card.2.borrow(), [input]);
+        finish.resolve(goal(GoalStatus::Complete));
+        until(|| f.active().is_none()).await;
     });
 }
 

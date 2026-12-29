@@ -60,14 +60,41 @@ outcomes! {
     }
 }
 
+/// Whose turn takes the input. The plugin refuses it when another one runs.
+#[derive(Clone, Debug)]
+pub enum DeepSeekSteerTarget {
+    /// By the RPC id of the prompt.
+    Prompt(String),
+    /// By the id of the goal.
+    Goal(String),
+}
+
 #[derive(Clone, Debug)]
 pub struct DeepSeekSteerInput {
     pub session_id: String,
-    pub source_rpc_id: String,
+    pub target: DeepSeekSteerTarget,
     pub expected_turn: i64,
     pub request_id: String,
     pub text: String,
     pub client_time_zone: String,
+}
+
+impl DeepSeekSteerInput {
+    pub(crate) fn to_value(&self) -> Value {
+        let (prompt, goal) = match &self.target {
+            DeepSeekSteerTarget::Prompt(id) => (Some(id), None),
+            DeepSeekSteerTarget::Goal(id) => (None, Some(id)),
+        };
+        obj! {
+            "sessionId": &self.session_id,
+            "sourceRpcId" ?: prompt,
+            "goalId" ?: goal,
+            "expectedTurn": self.expected_turn,
+            "requestId": &self.request_id,
+            "text": &self.text,
+            "clientTimeZone": &self.client_time_zone,
+        }
+    }
 }
 
 /// A goal and the state of it that was seen.
@@ -237,11 +264,7 @@ impl DeepSeekAppTools {
         if !self.pipe.available() {
             return Ok(DeepSeekPromptSteer::Unsupported);
         }
-        let request = json!({
-            "sessionId": input.session_id, "sourceRpcId": input.source_rpc_id, "expectedTurn": input.expected_turn,
-            "requestId": input.request_id, "text": input.text, "clientTimeZone": input.client_time_zone,
-        });
-        DeepSeekPromptSteer::of(self.pipe.request("steer-prompt", Some(request), None, Some(REPLY_MS)).await?.as_ref())
+        DeepSeekPromptSteer::of(self.pipe.request("steer-prompt", Some(input.to_value()), None, Some(REPLY_MS)).await?.as_ref())
     }
 
     pub async fn pause_goal_for_budget(&self, session_id: &str, goal: &GoalRef) -> Res<DeepSeekBudgetPause> {
@@ -364,13 +387,33 @@ mod tests {
     }
 
     #[test]
+    fn a_steer_names_either_the_prompt_or_the_goal() {
+        let input = |target| DeepSeekSteerInput {
+            session_id: "native-session".into(),
+            target,
+            expected_turn: 2,
+            request_id: "request".into(),
+            text: "new direction".into(),
+            client_time_zone: "Asia/Shanghai".into(),
+        };
+        let sent = |key: &str, id: &str| {
+            let mut sent =
+                json!({ "sessionId": "native-session", "expectedTurn": 2, "requestId": "request", "text": "new direction", "clientTimeZone": "Asia/Shanghai" });
+            sent[key] = id.into();
+            sent
+        };
+        assert_eq!(input(DeepSeekSteerTarget::Prompt("prompt".into())).to_value(), sent("sourceRpcId", "prompt"));
+        assert_eq!(input(DeepSeekSteerTarget::Goal("goal".into())).to_value(), sent("goalId", "goal"));
+    }
+
+    #[test]
     fn a_closed_steering_pipe_is_unsupported_before_dispatch() {
         run(async {
             let f = fixture(false);
             f.host.close();
             let input = DeepSeekSteerInput {
                 session_id: "native-session".into(),
-                source_rpc_id: f.source.clone(),
+                target: DeepSeekSteerTarget::Prompt(f.source.clone()),
                 expected_turn: 1,
                 request_id: tb_js::hash::uuid(),
                 text: "never sent".into(),

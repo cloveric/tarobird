@@ -232,3 +232,87 @@ fn goal_creation_reserves_the_session_before_worker_startup() {
         adapter.destroy().await.unwrap();
     });
 }
+
+fn user_message(text: &str) -> Value {
+    json!({ "type": "message_start", "message": { "role": "user", "content": [{ "type": "text", "text": text }], "timestamp": 1 } })
+}
+
+#[test]
+fn a_steer_for_the_goal_joins_its_run_and_reports_what_became_of_it() {
+    // How the goal ends, and the reason for the input that omp never took.
+    for (end, reason) in [("settled", "not_started"), ("stopped", "stopped"), ("cleared", "stopped"), ("exited", "engine_exit")] {
+        run(async {
+            let dir = TempDir::new();
+            let (adapter, spawned) = scripted(options(&dir), goal_peer);
+            let outcomes = Rc::new(RefCell::new(Vec::new()));
+            let steer_goal = async |text: &'static str| {
+                let seen = outcomes.clone();
+                let on_outcome: Rc<dyn Fn(SteeringApplication, Option<bool>)> = Rc::new(move |outcome, _| seen.borrow_mut().push((text, json!(outcome))));
+                adapter.steer_goal_turn("s", SteerInput { throw_on_error: true, on_outcome: Some(on_outcome), ..steer(text) }).await
+            };
+            assert_eq!(error(steer_goal("no goal").await).get_str("reason").as_deref(), Some("stale"));
+            let stop = AbortController::new();
+            let goal = watch(&adapter, watching(&stop));
+            until("goal", || adapter.supports_goal_steering("s")).await;
+            assert_eq!(adapter.supports_session_steering("s"), Some(false));
+            assert!(steer_goal("taken").await.unwrap() && steer_goal("left").await.unwrap());
+            let omp = spawned.last();
+            omp.send(user_message("taken"));
+            until("the first is taken", || !outcomes.borrow().is_empty()).await;
+            match end {
+                "settled" => {
+                    omp.send(json!({ "type": "goal_updated", "goal": { "objective": "new", "status": "complete" } }));
+                    omp.send(json!({ "type": "session_settled" }));
+                }
+                "stopped" => stop.abort(),
+                "cleared" => assert!(adapter.clear_thread_goal("s", ClearGoal::default()).await.unwrap().0),
+                _ => omp.exit(1),
+            }
+            assert_eq!(goal.await.is_err(), end == "exited");
+            let expected = [("taken", json!({ "status": "applied", "via": "fold" })), ("left", json!({ "status": "dropped", "reason": reason }))];
+            assert_eq!(*outcomes.borrow(), expected, "{end}");
+            assert!(!adapter.supports_goal_steering("s"));
+            assert_eq!(error(steer_goal("too late").await).get_str("reason").as_deref(), Some("stale"));
+            let received = omp.received();
+            let steered: Vec<_> = received.iter().filter(|cmd| kind(cmd) == "steer").map(|cmd| text(cmd, "message")).collect();
+            assert_eq!(steered, ["taken", "left"]);
+            assert!(!received.iter().any(|cmd| kind(cmd) == "prompt"));
+            adapter.destroy().await.unwrap();
+        });
+    }
+}
+
+#[test]
+fn a_message_that_joins_the_goals_run_is_steered_as_itself() {
+    run(async {
+        let dir = TempDir::new();
+        let held = Rc::new(RefCell::new(None));
+        let pending = held.clone();
+        let (adapter, spawned) = scripted(options(&dir), move |cmd, omp| {
+            if kind(cmd) == "prompt" {
+                *pending.borrow_mut() = Some(cmd.clone());
+                omp.reply_empty(cmd);
+                omp.send(json!({ "type": "agent_start" }));
+                return true;
+            }
+            goal_peer(cmd, omp)
+        });
+        let stop = AbortController::new();
+        let goal = watch(&adapter, watching(&stop));
+        until("goal", || adapter.supports_goal_steering("s")).await;
+        let message = send(&adapter, "s", message("question"));
+        until("message", || adapter.supports_session_steering("s") == Some(true)).await;
+        assert!(!adapter.supports_goal_steering("s"));
+        assert!(!adapter.steer_goal_turn("s", steer("for the goal")).await.unwrap());
+        assert!(adapter.steer_active_turn("s", steer("for the message")).await.unwrap());
+        let omp = spawned.last();
+        omp.finish(&held.take().unwrap(), true);
+        message.await.unwrap();
+        until("goal alone", || adapter.supports_goal_steering("s")).await;
+        stop.abort();
+        goal.await.unwrap();
+        let steered = omp.received().iter().filter(|cmd| kind(cmd) == "steer").count();
+        assert_eq!(steered, 1);
+        adapter.destroy().await.unwrap();
+    });
+}

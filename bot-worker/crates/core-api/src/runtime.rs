@@ -156,6 +156,8 @@ pub struct ActiveRun {
     pub started_at: Cell<Option<i64>>,
     /// The queued input this run executes, for an exactly targeted stop.
     pub source_message_id: RefCell<Option<String>>,
+    /// The `/goal` input a pursuit answers. Names the reply a steer went into, never a stop target.
+    pub goal_message_id: RefCell<Option<String>>,
     /// A run started from a card replies to that card. Display only.
     pub reply_to_message_id: RefCell<Option<String>>,
     /// Preparing attachments or transcribing before any engine turn.

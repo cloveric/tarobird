@@ -492,6 +492,10 @@ impl EngineAdapter for CodexAppServerAdapter {
         Some(self.can_steer(session_id))
     }
 
+    fn supports_goal_steering(&self, session_id: &str) -> bool {
+        self.can_steer_goal(session_id)
+    }
+
     async fn create_session(&self, chat_id: i64) -> Res<String> {
         Ok(format!("tarobot-{chat_id}"))
     }
@@ -506,6 +510,10 @@ impl EngineAdapter for CodexAppServerAdapter {
 
     async fn steer_active_turn(&self, session_id: &str, input: SteerInput) -> Res<bool> {
         self.steer(session_id, input).await
+    }
+
+    async fn steer_goal_turn(&self, session_id: &str, input: SteerInput) -> Res<bool> {
+        self.steer_goal(session_id, input).await
     }
 
     async fn stop_background_work(&self, session_id: &str, input: StopBackground) -> Res<StopBackgroundResult> {

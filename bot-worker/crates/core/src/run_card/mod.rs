@@ -160,6 +160,15 @@ pub(crate) fn bind_goal_stop(active: &tb_core_api::ActiveRun, card: &RunCard) {
     active.matches_goal.replace(Some(Rc::new(move |id| card.upgrade().is_some_and(|card| card.matches_goal(id)))));
 }
 
+/// Shows on `card` where its run took a steer.
+pub(crate) fn marks_steers(card: &RunCard) -> tb_core_api::MarkSteer {
+    let card = card.clone();
+    Rc::new(move |input| {
+        let card = card.clone();
+        Box::pin(async move { card.mark_steer(input).await })
+    })
+}
+
 /// The run card as the card of the turn that started a sub-agent.
 pub struct ForegroundCard(pub RunCard);
 

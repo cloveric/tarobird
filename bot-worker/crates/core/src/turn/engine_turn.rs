@@ -180,12 +180,7 @@ impl Turn {
                 crate::run_card::bind_goal_stop(&active, card);
             }
             active.split_run_card.replace(run_card.as_ref().map(split_run_card));
-            active.mark_steer.replace(run_card.clone().map(|run_card| -> tb_core_api::MarkSteer {
-                Rc::new(move |input| {
-                    let run_card = run_card.clone();
-                    Box::pin(async move { run_card.mark_steer(input).await })
-                })
-            }));
+            active.mark_steer.replace(run_card.as_ref().map(crate::run_card::marks_steers));
         }
         let workspace_override = self.workspace.resolve().await?;
         let scoped_runs = create_scoped_run_presentation(ScopedRunContext {

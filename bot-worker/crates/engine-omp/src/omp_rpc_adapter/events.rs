@@ -143,11 +143,14 @@ impl OmpRpcAdapter {
         }
 
         let message_role = || event.prop("message").and_then(|message| message.str_prop("role"));
-        if let Some(turn) = turn
-            && kind == "message_start"
-            && message_role() == Some("user")
-        {
-            return handle_user_message_start(turn, event);
+        if kind == "message_start" && message_role() == Some("user") {
+            let prompt = turn.map(|turn| trim(&turn.prompt_text));
+            if take_goal_steer(worker, event, prompt) {
+                return;
+            }
+            if let Some(turn) = turn {
+                return handle_user_message_start(turn, event);
+            }
         }
         if sink.is_none() && turn.is_none() {
             return;
@@ -392,6 +395,18 @@ fn retry_event(status: &str, event: &Value, reason: &str, delay_ms: u64) -> Engi
         delay_ms,
         session_id: None,
     }
+}
+
+/// OMP took input that was meant for the goal's own run. The same words may also
+/// be the `prompt` that joined this run; that one belongs to its turn.
+fn take_goal_steer(worker: &Worker, event: &Value, prompt: Option<&str>) -> bool {
+    let Some(watcher) = worker.goal_watcher.borrow().clone() else { return false };
+    let text = event.prop("message").map(extract_message_text).unwrap_or_default();
+    let text = trim(&text);
+    let steer = watcher.pending_steers.borrow().iter().find(|steer| !steer.settled.get() && trim(&steer.text) == text).cloned();
+    let Some(steer) = steer.filter(|_| prompt != Some(text)) else { return false };
+    steer.applied(true);
+    true
 }
 
 /// The prompt itself, or a steering message that OMP adopted.

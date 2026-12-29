@@ -110,6 +110,9 @@ impl CoreBridge for BridgeLayer {
     async fn session_steer_ready(&self, chat_id: i64, conversation_key: &str) -> Res<bool> {
         self.inner.session_steer_ready(chat_id, conversation_key).await
     }
+    async fn goal_steer_ready(&self, chat_id: i64, conversation_key: &str) -> Res<bool> {
+        self.inner.goal_steer_ready(chat_id, conversation_key).await
+    }
     async fn steer_active_turn(&self, input: BridgeSteer) -> Res<bool> {
         self.inner.steer_active_turn(input).await
     }

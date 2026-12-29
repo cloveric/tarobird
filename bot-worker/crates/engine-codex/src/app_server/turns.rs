@@ -547,6 +547,16 @@ impl CodexAppServerAdapter {
         self.pending_turn(session_id).is_some_and(|pending| pending.has_turn_id()) && self.has_child()
     }
 
+    pub(super) fn can_steer_goal(&self, session_id: &str) -> bool {
+        self.goal_turn_id(session_id).is_some() && self.has_child()
+    }
+
+    /// The turn that Codex runs for the thread's goal now, if it may go on.
+    fn goal_turn_id(&self, session_id: &str) -> Option<String> {
+        let watcher = self.goal_watcher(session_id).filter(|watcher| watcher.is_pursuing())?;
+        watcher.active_turn_id.borrow().clone()
+    }
+
     /// Inject additional user input into this session's currently running turn
     /// (verified protocol method: turn/steer, requires threadId +
     /// expectedTurnId + input — codex 0.139 app-server JSON schema). The engine folds the text
@@ -559,6 +569,14 @@ impl CodexAppServerAdapter {
     /// simply misses here and queues normally.
     pub(super) async fn steer(&self, session_id: &str, input: SteerInput) -> Res<bool> {
         let turn_id = self.pending_turn(session_id).and_then(|pending| pending.turn_id());
+        self.steer_turn(session_id, turn_id, input).await
+    }
+
+    pub(super) async fn steer_goal(&self, session_id: &str, input: SteerInput) -> Res<bool> {
+        self.steer_turn(session_id, self.goal_turn_id(session_id), input).await
+    }
+
+    async fn steer_turn(&self, session_id: &str, turn_id: Option<String>, input: SteerInput) -> Res<bool> {
         let Some(turn_id) = turn_id.filter(|_| self.has_child()) else { return Ok(false) };
         let mut items = Vec::new();
         if !trim(&input.text).is_empty() || input.media.is_empty() {

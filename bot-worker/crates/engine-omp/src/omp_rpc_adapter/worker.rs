@@ -10,7 +10,7 @@ use tb_js::json::ValueExt;
 use tb_js::{AbortSignal, JsError, Promise, Res, Value};
 use tb_protocol::speed::normalize_omp_service_tier;
 
-use super::types::{ActiveOmpTurn, OmpWorker, Worker};
+use super::types::{ActiveOmpTurn, OmpWorker, Worker, drop_pending_steers};
 use super::wire::{omp_state_model, omp_thinking_selector};
 use super::*;
 use crate::omp_bridge_host::{OmpBridgeApproveRequest, OmpBridgeDecision, open_omp_bridge_endpoint};
@@ -99,7 +99,7 @@ impl OmpRpcAdapter {
         let waiting: Vec<_> = worker.host_tool_calls.take().into_values().chain(worker.pending_ui.take().into_values()).collect();
         waiting.iter().for_each(|waiting| waiting.abort());
         if let Some(turn) = worker.unsettled_turn() {
-            self.drop_pending_steers(&turn, "engine_exit", None);
+            drop_pending_steers(&turn.pending_steers, "engine_exit", None);
             turn.clear_timers();
             turn.abort_scope.abort();
             turn.settled.set(true);
@@ -109,7 +109,7 @@ impl OmpRpcAdapter {
         if let Some(watcher) = worker.unsettled_watcher() {
             watcher.settled.set(true);
             worker.goal_watcher.take();
-            watcher.finish(Err(endings.watch));
+            watcher.finish(Err(endings.watch), "engine_exit");
         }
         let asides = worker.active_btw.take();
         for waiter in asides.into_values() {

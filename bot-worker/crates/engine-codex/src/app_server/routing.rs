@@ -150,7 +150,7 @@ impl CodexAppServerAdapter {
         {
             return None;
         }
-        self.goal_watcher(thread_id).filter(|watcher| !watcher.stopping.get() && !watcher.interactions.signal().is_aborted() && watcher.is_active_turn(turn_id))
+        self.goal_watcher(thread_id).filter(|watcher| watcher.is_pursuing() && watcher.is_active_turn(turn_id))
     }
 
     /// While a /goal pursuit or native App tools share a thread, an event or request can

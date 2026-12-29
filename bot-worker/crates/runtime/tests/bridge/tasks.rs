@@ -87,6 +87,30 @@ fn sends_into_a_running_turn_only_when_the_native_worker_offers_it() {
 }
 
 #[test]
+fn a_steer_for_the_goal_reaches_only_the_turn_of_the_goal() {
+    local(async {
+        let f = fixture();
+        f.adapter.steer_goal.always(|_| ok(true));
+        f.adapter.steers_in_flight.set(true);
+        f.adapter.session_steering.set(Some(false));
+        assert!(!f.bridge.goal_steer_ready(1, KEY).await.unwrap());
+        f.adapter.goal_steering.set(true);
+        assert!(f.bridge.goal_steer_ready(1, KEY).await.unwrap());
+        assert!(!f.bridge.session_steer_ready(1, KEY).await.unwrap());
+        assert!(f.bridge.steers_in_flight_sends(1, KEY).await.unwrap());
+        assert!(f.bridge.steer_active_turn(BridgeSteer { goal: true, ..steer("new direction") }).await.unwrap());
+        assert_eq!((f.adapter.steer.count(), f.adapter.steer_goal.last().1.text), (0, "new direction".to_owned()));
+        assert!(f.bridge.steer_active_turn(steer("for the message")).await.unwrap());
+        assert_eq!((f.adapter.steer.count(), f.adapter.steer_goal.count()), (1, 1));
+        let ended = BridgeSteer { goal: true, is_current_turn: Some(Rc::new(|| false)), ..steer("late") };
+        assert_eq!(f.bridge.steer_active_turn(ended).await.unwrap_err().get_str("reason").as_deref(), Some("stale"));
+        f.sessions.existing.always(|_| ok(None));
+        assert!(!f.bridge.goal_steer_ready(1, KEY).await.unwrap());
+        assert_eq!(f.adapter.steer_goal.count(), 1);
+    });
+}
+
+#[test]
 fn a_queued_message_waits_for_the_stop_of_its_exact_session() {
     local(async {
         let f = fixture();
@@ -201,7 +225,8 @@ fn no_control_reaches_a_session_during_a_history_change() {
         stored.select(&scope, &unique("native")).await;
         let change = change_history(&bridge, &adapter, &scope, &release).await;
         assert!(!bridge.can_start_queued_turn(1, KEY).await.unwrap());
-        assert!(!bridge.session_steer_ready(1, KEY).await.unwrap());
+        adapter.goal_steering.set(true);
+        assert!(!bridge.session_steer_ready(1, KEY).await.unwrap() && !bridge.goal_steer_ready(1, KEY).await.unwrap());
         assert_eq!(bridge.steer_active_turn(steer("now")).await.unwrap_err().get_str("reason").as_deref(), Some("stale"));
         assert_eq!(bridge.recover_session(control(), "fence").await.unwrap(), stale());
         assert_eq!(bridge.control_native_input(control(), "input", NativeInputAction::Cancel).await.unwrap().reason.as_deref(), Some("stale"));
