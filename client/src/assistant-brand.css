@@ -1,0 +1,16 @@
+.assistant-mark { display: inline-flex; align-items: center; justify-content: center; flex: none; width: 34px; height: 34px; border-radius: 10px; background: color-mix(in srgb, #b08a5a 13%, var(--raised)); color: var(--grey); }
+.assistant-mark > svg { width: 20px; height: 20px; stroke-width: 1.9; }
+.assistant-mark[data-kind=grok] { background: #171717; box-shadow: inset 0 0 0 1px rgb(255 255 255 / .16); color: #fff; }
+.assistant-mark[data-kind=grok] > svg { stroke-width: 2.3; }
+.assistant-mark[data-kind=muse] { background: color-mix(in srgb, #3b7bf0 14%, var(--raised)); color: #3b7bf0; }
+.assistant-mark[data-kind=poke] { background: color-mix(in srgb, #e08a3c 18%, var(--raised)); color: #c8701c; }
+/* These marks name a product: hiding model icons elsewhere leaves them. */
+.assistant-mark.assistant-mark[data-kind] .bot-brand-icon { display: block; flex: none; width: 20px; height: 20px; margin: 0; }
+.assistant-mark.assistant-mark:is([data-kind=claude],[data-kind=claude-code]) .bot-brand-icon { --mark-ink: #d97757; }
+.assistant-mark[data-size=small] { width: 18px; height: 18px; border-radius: 5px; }
+.assistant-mark[data-size=small] > svg { width: 12px; height: 12px; }
+.assistant-mark.assistant-mark[data-size=small][data-kind] .bot-brand-icon { width: 12px; height: 12px; }
+.assistant-title-mark { display: inline-flex; flex: none; vertical-align: text-bottom; margin-inline-start: 6px; }
+.assistant-title-mark > .assistant-mark { width: 17px; height: 17px; }
+:is(.mh-row-top,.inbox-row-title) > .assistant-title-mark { align-self: center; margin-inline-start: 0; }
+.assistant-message-source { align-items: center; gap: 6px; }

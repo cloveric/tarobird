@@ -1,3 +1,5 @@
+import { assistantOrigin } from "../../src/client-protocol/outside-assistants.js";
+import { AssistantMessageSource } from "./assistant-brand.js";
 import { memo, type ReactNode } from "react";
 import { Check, CircleStop, Copy, Forward, MessageSquare, Reply, RotateCcw } from "lucide-react";
 import { BusyMark } from "./BusyMark.js";
@@ -180,6 +182,7 @@ export const WorkspaceMessageRow = memo(function WorkspaceMessageRow({
   }
 
   const scheduled = message.groupDiscussion?.role === "input";
+  const assistant = message.authorType === "user" ? assistantOrigin(message.clientMsgId) : undefined;
   const peerPortrait = isGroup && message.authorType === "bot" && message.botSource
     ? groupReplyPortrait(message.botSource, remoteAvatarMembers) : undefined;
   const openActionTarget = (element: HTMLElement) => {
@@ -327,6 +330,7 @@ export const WorkspaceMessageRow = memo(function WorkspaceMessageRow({
               <small>{t("转发 {0} 层", message.botSource.hops)}</small>
             </div>
           )}
+          {assistant && <AssistantMessageSource assistant={assistant}/>}
           <WidgetComposeProvider owner={widgetOwner} active={widgetActive} scope={widgetScope} message={message} compose={onWidgetCompose}>
             {backgroundGroup ? (
               <BackgroundTaskGroup

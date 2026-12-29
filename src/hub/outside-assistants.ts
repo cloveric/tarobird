@@ -5,7 +5,7 @@ import type { DeviceActionProof } from "../client-protocol/device-actions.js";
 import {
   ASSISTANT_LEVELS, ASSISTANT_NAMES, assistantBotsSchema, assistantDisplayName, assistantKindSchema, assistantLevelSchema, assistantPermissionSchema,
   outsideAssistantsCommandSchema, outsideAssistantsProofText, outsideAssistantsViewSchema,
-  type AssistantAddress, type AssistantAddressProblem, type AssistantBots, type AssistantKind, type AssistantLevel, type AssistantPermission, type OutsideAssistantsView,
+  type AssistantAddress, type AssistantAddressProblem, type AssistantBots, type AssistantKind, type AssistantLevel, type AssistantPermission, type AssistantRequest, type OutsideAssistantsView,
 } from "../client-protocol/outside-assistants.js";
 import type { AuthSession } from "./auth.js";
 import { HubCloudflareTunnel, type HubCloudflareOptions } from "./cloudflare-tunnel.js";
@@ -135,7 +135,8 @@ export class HubOutsideAssistants {
   private readonly funnel: Pick<TailscaleFunnel, "status" | "start" | "stop">;
   private funnelState?: { until: number; value: Awaited<ReturnType<TailscaleFunnel["status"]>> };
   private origins?: { until: number; value: Promise<{ way: "relay" | "cloudflare"; url: string }[]> };
-  private usePushedAt = 0;
+  private usePush?: ReturnType<typeof setTimeout>;
+  private usedSince = false;
   private readonly registrations = new Allowance(20, WINDOW_MS);
   private readonly starts = new Allowance(12, WINDOW_MS);
   private readonly rejections = new Allowance(3, 2 * WINDOW_MS);
@@ -219,6 +220,7 @@ export class HubOutsideAssistants {
   async close(): Promise<void> {
     if (this.closed) return;
     this.closed = true;
+    clearTimeout(this.usePush);
     await this.listening;
     await this.tunnel.close();
     const server = this.server;
@@ -302,8 +304,13 @@ export class HubOutsideAssistants {
         const use = this.uses.get(row.id) ?? uses.get(row.id);
         return { id: row.id, name: row.name, kind: row.kind, returnsTo: row.returnsTo, level: row.level, bots: row.bots, createdAt: row.createdAt, ...(use ? { lastUsedAt: use.at, lastTool: use.tool } : {}) };
       }),
-      requests: [...this.requests.values()].filter(request => !request.decision).map(({ id, name, kind, returnsTo, code, createdAt, expiresAt }) => ({ id, name, kind, returnsTo, code, createdAt, expiresAt })),
+      requests: this.waiting(),
     });
+  }
+  /** Assistants whose sign-in page is open and waits for the owner. */
+  waiting(): AssistantRequest[] {
+    this.expire();
+    return [...this.requests.values()].filter(request => !request.decision).map(({ id, name, kind, returnsTo, code, createdAt, expiresAt }) => ({ id, name, kind, returnsTo, code, createdAt, expiresAt }));
   }
   async command(session: AuthSession, raw: unknown, proof?: DeviceActionProof): Promise<OutsideAssistantsView> {
     const command = outsideAssistantsCommandSchema.parse(raw), { store } = this.options;
@@ -410,7 +417,13 @@ export class HubOutsideAssistants {
     const now = Date.now(), before = this.uses.get(row.id), due = !before || now - before.savedAt > 60_000;
     this.uses.set(row.id, { at: now, tool, savedAt: due ? now : before.savedAt });
     if (due) void this.options.store.db.serial(async () => { if (await this.readRow(this.options.store.db, row.id)) await this.writeMeta(USE + row.id, { at: now, tool }); }).catch(() => undefined);
-    if (now - this.usePushedAt > 5_000) { this.usePushedAt = now; this.options.changed(); }
+    if (this.usePush) this.usedSince = true; else this.pushUse();
+  }
+  /** Shown at once, then at most every five seconds while it keeps working. */
+  private pushUse(): void {
+    this.usedSince = false; this.options.changed();
+    this.usePush = setTimeout(() => { this.usePush = undefined; if (this.usedSince && !this.closed) this.pushUse(); }, 5_000);
+    this.usePush.unref();
   }
 
   // ---- HTTP ---------------------------------------------------------------

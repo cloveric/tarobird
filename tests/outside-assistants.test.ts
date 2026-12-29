@@ -5,9 +5,9 @@ import os from "node:os";
 import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { Conversation } from "../src/client-protocol/index.js";
+import { conversationSchema, type Conversation } from "../src/client-protocol/index.js";
 import {
-  ASSISTANT_LEVELS, OUTSIDE_ASSISTANTS_PATH, assistantClientId, assistantDisplayName, assistantOrigin, outsideAssistantsCommandSchema, outsideAssistantsProofText, outsideAssistantsViewSchema,
+  ASSISTANT_LEVELS, OUTSIDE_ASSISTANTS_PATH, assistantClientId, assistantDisplayName, assistantOrigin, outsideAssistantsCommandSchema, outsideAssistantsProofText, outsideAssistantsViewSchema, parseAssistantRequests, parseOutsideAssistantsView,
   type AssistantBots, type AssistantLevel, type OutsideAssistantsCommand, type OutsideAssistantsView,
 } from "../src/client-protocol/outside-assistants.js";
 import type { CoreBridgeLike } from "../src/core/types.js";
@@ -139,6 +139,18 @@ describe("who an assistant is", () => {
   });
 });
 
+describe("a device older than the Host", () => {
+  it("leaves out what it cannot read instead of failing", () => {
+    const request = { id: "one", name: "Grok Bot", kind: "grok", returnsTo: "grok.com", code: "123456", createdAt: 1, expiresAt: 2 };
+    const local = { way: "local", state: "ready", url: "http://127.0.0.1:1/mcp", fixed: true, switchable: false };
+    expect(parseOutsideAssistantsView({ v: 1, enabled: true, later: 1, addresses: [{ ...local, later: 1 }, { ...local, way: "satellite" }], assistants: [{ id: "x", level: "royal" }], requests: [request, { ...request, code: "12" }] }))
+      .toEqual({ v: 1, enabled: true, addresses: [local], assistants: [], requests: [request] });
+    expect(parseAssistantRequests({ requests: [{ ...request, later: 1 }, { ...request, kind: "later" }] })).toEqual([request]);
+    const mark = conversationSchema.shape.assistant;
+    expect([mark.parse({ kind: "later", name: "New", more: 1 }), mark.parse("later"), mark.parse(undefined)]).toEqual([{ kind: "other", name: "New" }, undefined, undefined]);
+  });
+});
+
 describe("the address", () => {
   it("does not exist until the owner turns it on, and is gone after turning it off", async () => {
     const h = await host({ on: false });
@@ -199,6 +211,10 @@ describe("signing in", () => {
     // Reloading keeps the digits; the page alone can approve nothing.
     expect(await (await fetch(`${h.address}/mcp/oauth/authorize?${new URLSearchParams(started.query)}`)).text()).toContain(`aria-label="${started.code}"`);
     expect((await h.owner.view()).requests).toHaveLength(1);
+    // Every owner device asks for just this list when the Host says so.
+    const waiting = (token: string) => fetch(`${h.hub.url}${OUTSIDE_ASSISTANTS_PATH}?requests=1`, { headers: { Authorization: `Bearer ${token}` } });
+    expect(await (await waiting(h.owner.token)).json()).toEqual({ requests: view.requests });
+    expect((await waiting("nobody")).status).toBe(401);
     expect(await started.status()).toEqual({ state: "waiting" });
     const wrong = started.code === "000000" ? "000001" : "000000", id = view.requests[0]!.id;
     expect((await h.owner.run({ action: "approve", requestId: id, code: wrong, level: "work", bots: "all" })).body).toEqual({ error: "assistant_code_mismatch" });

@@ -36,7 +36,7 @@ import { HOST_BALANCE_RESOURCES_CAPABILITY } from "./host-balance-resources.js";
 import { HOST_TERMINAL_CAPABILITY } from "./host-terminal.js";
 import { HOST_CLOUDFLARE_CAPABILITY } from "./cloudflare.js";
 import { HOST_WEIXIN_CAPABILITY } from "./weixin.js";
-import { assistantOriginSchema, OUTSIDE_ASSISTANTS_CAPABILITY } from "./outside-assistants.js";
+import { conversationAssistantSchema, OUTSIDE_ASSISTANTS_CAPABILITY } from "./outside-assistants.js";
 import { CONVERSATION_EFFORT_CAPABILITY, effortValueSchema } from "./effort.js";
 import { CONVERSATION_MODEL_CAPABILITY, modelValueSchema } from "./model.js";
 import { CUSTOM_ACP_AGENTS_CAPABILITY } from "./custom-agents.js";
@@ -163,7 +163,7 @@ export const conversationSchema = z.object({ historyOrigin: historyOriginSchema.
   /** dispatch.v1: a dispatcher ticket's worker conversation, kept out of lists. */
   hidden: z.literal(true).optional(), ticket: conversationTicketSchema.optional(),
   /** The outside assistant that started this conversation. */
-  assistant: assistantOriginSchema.optional() });
+  assistant: conversationAssistantSchema });
 export type Conversation = z.infer<typeof conversationSchema>;
 export const eventSchema = z.object({ v: z.literal(1), type: z.literal("event"), conversationId: idSchema, seq: z.number().int().positive(), kind: z.enum(["message.created", "message.updated", "message.deleted", "message.stream", "turn.state", "reaction", "read"]), payload: jsonSchema, at: z.number().int() });
 export type HubEvent = z.infer<typeof eventSchema>;

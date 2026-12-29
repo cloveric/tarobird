@@ -594,7 +594,7 @@ export class HubServer {
       capabilities: [CROSS_HOST_GROUPS_CAPABILITY, GROUP_PARALLEL_CAPABILITY],
       fixedOrigins: () => this.publicOrigins(),
       authorize: (session, target, proof) => auth.consumeAssistantAction(session, target, proof),
-      changed: () => { for (const client of this.clients) if (client.isOwner && client.readySent) this.publishClient(client, { v: 1, type: OUTSIDE_ASSISTANTS_FRAME }); },
+      changed: () => { for (const client of this.clients) if (client.isOwner && client.readySent) this.publishClient(client, { v: 1, type: OUTSIDE_ASSISTANTS_FRAME, requests: this.outsideAssistants.waiting().length }); },
       removed: id => { this.trackTask(this.hostTerminal.revokeDevice(id)); for (const [controller, session] of this.downloads) if (session.deviceId === id) controller.abort(new HubError("device_revoked", 401)); },
       onWarning: options.onWarning, ...options.outsideAssistants,
     });
@@ -3550,6 +3550,7 @@ export class HubServer {
         await requireOwner();
         // An assistant can neither see nor change who is connected.
         if (session.assistant) throw new HubError("owner_required", 403);
+        if (req.method === "GET" && url.searchParams.get("requests") === "1") { await reply(200, { requests: this.outsideAssistants.waiting() }); return; }
         if (req.method === "GET") { await reply(200, await this.outsideAssistants.view(validateInQueue)); return; }
         const input = z.object({ command: z.unknown(), proof: deviceActionProofSchema.optional() }).strict().parse(await this.jsonBody(req, 64 * 1024));
         await reply(200, await this.outsideAssistants.command(session, input.command, input.proof)); return;

@@ -7,7 +7,8 @@ const idSchema = z.string().min(1).max(128).regex(/^[A-Za-z0-9_-]+$/);
  * that the owner connected through the Host's MCP address. */
 export const OUTSIDE_ASSISTANTS_CAPABILITY = "outside-assistants.v1";
 export const OUTSIDE_ASSISTANTS_PATH = "/api/outside-assistants";
-/** Sent to owner devices when the view below changed; they read it again. */
+/** Sent to owner devices when the view below changed, with the number of
+ * waiting `requests`; only a page that shows the rest reads it again. */
 export const OUTSIDE_ASSISTANTS_FRAME = "outside-assistants.updated";
 
 export const assistantKindSchema = z.enum(["grok", "chatgpt", "claude", "muse", "poke", "claude-code", "codex", "cursor", "other"]);
@@ -75,6 +76,20 @@ export const outsideAssistantsViewSchema = z.object({
   assistants: z.array(connectedAssistantSchema).max(200), requests: z.array(assistantRequestSchema).max(16),
 }).strict();
 export type OutsideAssistantsView = z.infer<typeof outsideAssistantsViewSchema>;
+/** A device reads what it understands: an entry of a newer Host that this
+ * version cannot read is left out instead of hiding the whole page. */
+export function parseOutsideAssistantsView(raw: unknown): OutsideAssistantsView {
+  const view = z.object({ v: z.literal(1), enabled: z.boolean(), addresses: z.array(z.unknown()), assistants: z.array(z.unknown()), requests: z.array(z.unknown()) }).parse(raw);
+  return { v: 1, enabled: view.enabled, addresses: readable(assistantAddressSchema, view.addresses), assistants: readable(connectedAssistantSchema, view.assistants), requests: readable(assistantRequestSchema, view.requests) };
+}
+/** Only the requests that wait for the owner (`?requests=1`). */
+export function parseAssistantRequests(raw: unknown): AssistantRequest[] {
+  return readable(assistantRequestSchema, z.object({ requests: z.array(z.unknown()) }).parse(raw).requests);
+}
+function readable<T extends z.ZodObject>(schema: T, entries: unknown[]): z.infer<T>[] {
+  const lenient = schema.strip();
+  return entries.flatMap(entry => { const read = lenient.safeParse(entry); return read.success ? [read.data as z.infer<T>] : []; });
+}
 
 export const outsideAssistantsCommandSchema = z.discriminatedUnion("action", [
   z.object({ action: z.literal("enable"), enabled: z.boolean() }).strict(),
@@ -96,6 +111,8 @@ export function outsideAssistantsProofText(command: OutsideAssistantsCommand): s
 
 /** Who started a conversation or wrote a message, when that was an assistant. */
 export const assistantOriginSchema = z.object({ kind: assistantKindSchema, name: z.string().min(1).max(64) }).strict();
+/** The same inside a conversation: a mark, never a reason to refuse it. */
+export const conversationAssistantSchema = z.object({ kind: assistantKindSchema.catch("other"), name: z.string().min(1).max(64) }).optional().catch(undefined);
 export type AssistantOrigin = z.infer<typeof assistantOriginSchema>;
 const ORIGIN = /^asst_([a-z-]{3,16})_([a-f0-9]{20})_([A-Za-z0-9_-]{2,64})$/;
 /** Shortest text that still fits the id next to it, cut at whole characters. */

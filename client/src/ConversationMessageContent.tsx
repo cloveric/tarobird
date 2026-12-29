@@ -7,7 +7,9 @@ import { BotReplySource } from "./BotReplySource.js";
 import { GroupDiscussionInput } from "./GroupDiscussionInput.js";
 import { MessageContent } from "./Content.js";
 import { BotMessageDisclosure } from "./BotMessageDisclosure.js";
-import { useLocale } from "./i18n.js";
+import { assistantOrigin } from "../../src/client-protocol/outside-assistants.js";
+import { assistantName } from "./assistant-brand.js";
+import { t, useLocale } from "./i18n.js";
 
 /** Construct references inside the memo boundary. An inline React element or
  * backgroundSource object from Workspace otherwise defeats MessageContent's
@@ -41,7 +43,8 @@ export const ConversationMessageContent = memo(function ConversationMessageConte
   // Queue cancellation and unsupported-worker errors are appended to the input
   // itself. They must remain visible even when its original report is long.
   const attention = message.blocks.some(block => block.type === "card" && (block.extra?.botMessageError || block.extra?.promptQueue));
-  return message.authorType === "user" && message.botSource && message.status !== "deleted" && !attention
-    ? <BotMessageDisclosure message={message} connection={connection} focusRequest={focusRequest}>{content}</BotMessageDisclosure>
+  const assistant = message.authorType === "user" ? assistantOrigin(message.clientMsgId) : undefined;
+  return (message.authorType === "user" && message.botSource || assistant) && message.status !== "deleted" && !attention
+    ? <BotMessageDisclosure message={message} connection={connection} focusRequest={focusRequest} title={assistant && t("{0} 派来的任务", assistantName(assistant))}>{content}</BotMessageDisclosure>
     : content;
 });
