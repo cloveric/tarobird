@@ -15,6 +15,8 @@ import { connectedRouteTitle } from "./RouteFields.js";
 import { isDirectRoute } from "../../src/client-protocol/routes.js";
 import { canOfferDesktopJoin } from "./desktop-join-intent.js";
 import { Fragment, type ReactNode, useEffect, useId, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
+import { LocalHostReauthorizeButton, LocalHostReauthorizeError, type LocalHostReauthorizeControl } from "./LocalHostReauthorize.js";
+import { localControllerMessage } from "./local-controller-message.js";
 import { LocalHostStartButton, LocalHostStartError, type LocalHostStartControl } from "./LocalHostStart.js";
 import type { LocalHostRunState, LocalHostStopControl } from "./local-host-run.js";
 import { Check, ChevronRight, Globe, Link, Monitor, MonitorCog, Pencil, Plus, Power, QrCode, RefreshCw, Scale, SlidersHorizontal } from "lucide-react";
@@ -112,7 +114,7 @@ const errorText = (error: unknown) => {
   return error instanceof Error && !/^[a-z_]+$/.test(error.message) ? error.message : t("操作未完成，请重试。");
 };
 
-export function NetworkManager({ page, savedHosts, entries, browserUnavailablePeers, addHost, openBots, openRelayDraft, confirmDevice, joined, joinCancelled, onChanged, initialJoin, directPair, showDisconnectedBots, localHostKey = "", localHostStart, localHostStop }: {
+export function NetworkManager({ page, savedHosts, entries, browserUnavailablePeers, addHost, openBots, openRelayDraft, confirmDevice, joined, joinCancelled, onChanged, initialJoin, directPair, showDisconnectedBots, localHostKey = "", localHostStart, localHostReauthorize, localHostStop }: {
   /** The settings page this fills: its frame, its devices and how to leave it. */
   page: NetworkPage;
   /** What this device keeps of a host: its removal and its cached history. */
@@ -138,6 +140,8 @@ export function NetworkManager({ page, savedHosts, entries, browserUnavailablePe
   localHostKey?: string;
   /** Present only while this desktop's own host is explicitly stopped. */
   localHostStart?: LocalHostStartControl;
+  /** Present only while this App's own access to that host is revoked or lost. */
+  localHostReauthorize?: LocalHostReauthorizeControl;
   /** Desktop App only, while this desktop's own host is not stopped (#814). */
   localHostStop?: LocalHostStopControl;
 }) {
@@ -663,9 +667,10 @@ export function NetworkManager({ page, savedHosts, entries, browserUnavailablePe
     const online = isOnline(host, entry);
     const blocked = !!entry?.host.networkBlocked;
     const localStopped = !!localHostStart && !!localHostKey && host.publicKey === localHostKey && !online;
+    const localUnauthorized = !!localHostReauthorize && !!localHostKey && host.publicKey === localHostKey && !online;
     const browserUnavailable = browserPeerRouteUnavailable(host.publicKey, entry, browserUnavailablePeers);
-    const status = host.state === "pending" ? t("待完成加入") : blocked ? t("授权已失效") : online ? t("已连接") : localStopped ? t("已停止") : browserUnavailable ? browserPeerRouteLabel() : entry?.connection?.state.status === "connecting" ? t("连接中…") : entry?.connection ? t("离线") : t("未连接");
-    const tone: Tone = host.state === "pending" ? "warn" : blocked ? "bad" : online ? "ok" : "muted";
+    const status = host.state === "pending" ? t("待完成加入") : blocked || localUnauthorized ? t("授权已失效") : online ? t("已连接") : localStopped ? t("已停止") : browserUnavailable ? browserPeerRouteLabel() : entry?.connection?.state.status === "connecting" ? t("连接中…") : entry?.connection ? t("离线") : t("未连接");
+    const tone: Tone = host.state === "pending" ? "warn" : blocked || localUnauthorized ? "bad" : online ? "ok" : "muted";
     if (localStopped) note = t("本机主机已停用，App 不会自动重新启用。");
     const issue = entry && !online && !localStopped ? savedHostIssue(entry, localHostKey) : undefined;
     const waiting = !issue ? pairingState(entry?.connection?.identity) : undefined;
@@ -678,6 +683,7 @@ export function NetworkManager({ page, savedHosts, entries, browserUnavailablePe
     </button>;
     if (action) return <div className="network-row-action" key={host.publicKey}>{member}{action}</div>;
     // A sibling, not nested in the row button: the same explicit start as the banner.
+    if (localUnauthorized) return <Fragment key={host.publicKey}>{member}<div className="network-local-start"><LocalHostReauthorizeButton control={localHostReauthorize} className="network-secondary"/><LocalHostReauthorizeError control={localHostReauthorize}/></div></Fragment>;
     return localStopped ? <Fragment key={host.publicKey}>{member}<div className="network-local-start"><LocalHostStartButton control={localHostStart!} className="network-secondary"/><LocalHostStartError control={localHostStart!} live/></div></Fragment> : member;
   };
   const reading = refreshing || page.refreshing, refreshLabel = t("刷新设备列表");
@@ -889,7 +895,9 @@ export function NetworkManager({ page, savedHosts, entries, browserUnavailablePe
       {network && details === network.authorityKey && <p className="network-note">{t("协调主机：负责确认新主机和新设备，日常对话无需通过它转发。")}</p>}
       {detailBrowserUnavailable && <p className="network-note" role="status">{browserPeerRouteGuidance()}</p>}
       {!detailBrowserUnavailable && !canManage(detailEntry) && <p className="network-note" role="status">{!detailEntry?.connection ? t("此设备尚未连接这台主机。") : detailEntry.host.networkBlocked ? t("此设备保留着这台主机之前的已停用连接（含历史和草稿）。如需重新连接，请先在下方「从此设备移除」。") : detailEntry.connection.state.status !== "online" ? t("连接这台电脑后，才能修改名称或共享线路。") : !detailEntry.connection.state.user ? t("正在读取网络管理权限…") : detailEntry.connection.state.user.role !== "owner" ? t("此设备没有这台主机的管理权限，无法修改名称或共享线路。") : detailEntry.connection.state.networkAvailable === false ? t("这台主机需要更新后，才能在此修改名称或共享线路。") : t("正在读取网络管理能力…")}</p>}
-      {detailIssue && <p className="network-note" role="status">{detailIssue.detail}</p>}
+      {localHostReauthorize && details === localHostKey
+        ? <div className="network-local-start"><p className="network-note" role="status">{localControllerMessage("credentials")}</p><LocalHostReauthorizeButton control={localHostReauthorize} className="network-secondary"/><LocalHostReauthorizeError control={localHostReauthorize}/></div>
+        : detailIssue && <p className="network-note" role="status">{detailIssue.detail}</p>}
       {savedHosts && detailEntry?.host.networkBlocked && <button type="button" className="network-secondary" disabled={busy || !detailEntry.connection} onClick={() => savedHosts.history(detailEntry)}>{t("查看历史记录")}</button>}
       {detailRevokedHost && <div className="network-recovery-panel">
         <p className="network-note">{detailRevokedHost.reinstated === hostGen(detailRevokedHost) + 1

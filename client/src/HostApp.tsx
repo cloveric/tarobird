@@ -13,7 +13,9 @@ import { buildConversationRows, navigationItems } from "./conversation-inbox.js"
 import { conversationPendingQuestionTotal, conversationUnreadTotal, filterUnreadHostItems, hasHiddenInboxFilterMatches, isUnreadSelectionTarget, sidebarWorkingTotal, type InboxFilter } from './conversation-unread.js';
 import { flushWidgetStateWithin } from "./widget-state-lifecycle.js";
 import { ConversationBulkProvider, ConversationBulkToolbar } from './ConversationBulkSelection.js';
-import { localControllerMessage, localHostStartFailureMessage } from "./local-controller-message.js";
+import { localControllerMessage, localHostReauthorizeFailureMessage, localHostStartFailureMessage } from "./local-controller-message.js";
+import { LocalHostReauthorizeButton, LocalHostReauthorizeError, type LocalHostReauthorizeControl } from "./LocalHostReauthorize.js";
+import { reauthorizeLocalHost } from "./local-host-reauthorize.js";
 import { LocalHostStartButton, LocalHostStartError, type LocalHostStartControl } from "./LocalHostStart.js";
 import { QUIT_HOST_STATUS_EVENT, inspectLocalHost, localHostStopFailureMessage, stopLocalHost, localHostUnused, takeLaunchHostStart, workingBotCount, type LocalHostStopControl } from "./local-host-run.js";
 import { directoryTraySession, observeHostDirectory } from "./host-directory-reader.js";
@@ -436,6 +438,24 @@ function HostAppSession({ Workspace, Pairing }: HostAppProps) {
   };
   const localStartControl: LocalHostStartControl = { ...localStart, start: () => { void startLocal(); } };
   const localStopped = localIssue === "stopped";
+  // This computer's own access was revoked elsewhere or its key is gone. The
+  // Host still trusts its local owner, so one click enrolls this App again.
+  const [localReauthorize, setLocalReauthorize] = useState({ busy: false, error: "" });
+  const localReauthorizeBusy = useRef(false);
+  const reauthorizeLocal = async () => {
+    if (localReauthorizeBusy.current) return;
+    localReauthorizeBusy.current = true; setLocalReauthorize({ busy: true, error: "" });
+    let error = "";
+    try {
+      // A connection still open under the revoked key closes first; recovery
+      // opens the same saved conversations again with whichever key is current.
+      pool.localControllerPending = true; await pool.refresh();
+      await reauthorizeLocalHost(registry, pool.localHostKey);
+    } catch { error = localHostReauthorizeFailureMessage(); }
+    await Promise.resolve(localRecovery.current?.()).catch(() => undefined);
+    localReauthorizeBusy.current = false; setLocalReauthorize({ busy: false, error });
+  };
+  const localReauthorizeControl: LocalHostReauthorizeControl = { ...localReauthorize, start: () => { void reauthorizeLocal(); } };
   // Explicit "Stop local host" (#814): stays stopped until started, like
   // `tarobot stop`; the ordinary recovery then shows the stopped state.
   const [localStop, setLocalStop] = useState({ busy: false, error: "" });
@@ -468,6 +488,11 @@ function HostAppSession({ Workspace, Pairing }: HostAppProps) {
   const [mobileInboxStore] = useState(createMobileInboxStore);
   const mobileScrollPositions = useRef<MobileScrollPositions>({ messages: 0, bots: 0, teamwork: 0, me: 0, overview: 0, recent: 0, byBot: 0, projects: 0, project: 0 });
   const [localHostKey, setLocalHostKey] = useState("");
+  const localRevoked = isDesktop() && !!localHostKey && !!state.hosts.find(entry => entry.host.publicKey === localHostKey)?.connection?.isRevoked;
+  const localUnauthorized = localIssue === "credentials" || localRevoked;
+  const [revokedNoticeClosed, setRevokedNoticeClosed] = useState(false);
+  useEffect(() => { if (!localRevoked) setRevokedNoticeClosed(false); }, [localRevoked]);
+  const localNotice = localStartupError || (localRevoked && !revokedNoticeClosed ? localControllerMessage("credentials") : "");
   pool.localHostKey = localHostKey;
   const [workbenchFileRequest, setWorkbenchFileRequest] = useState<WorkbenchFileRequest>();
   const [joinIntent, setJoinIntent] = useState<DesktopJoinIntent | undefined>(readDesktopJoinIntent);
@@ -1088,6 +1113,7 @@ function HostAppSession({ Workspace, Pairing }: HostAppProps) {
   };
   const allHosts = useMemo(() => state.hosts.map((entry) => ({ ...entry, host: { ...entry.host, name: state.hosts.filter((other) => other.host.name === entry.host.name).length > 1 ? `${entry.host.name} · ${entry.host.id.slice(4, 12)}` : entry.host.name } })), [state.hosts]);
   const hosts = allHosts.filter(entry => !networkHostBlocked(entry, localHostKey));
+  const noConnection = !pairingVisible && !!state.hosts.length && !hosts.some(entry => entry.connection) && !historyHostId;
   const quickChat = usePhoneQuickChat(hosts, (id, chat) => command(id, { kind: "select", conversationId: chat.id, focusComposer: true }));
   const teamworkHostsRef = useRef<Array<ConnectedHost & { directory?: HostDirectory; blocked?: boolean; local?: boolean }>>([]);
   teamworkHostsRef.current = allHosts.map(entry => ({
@@ -1567,7 +1593,7 @@ function HostAppSession({ Workspace, Pairing }: HostAppProps) {
     setPreferences(old => ({ ...old, sidebarLayout: "bots", sidebarOverview: false, sidebarProjects: false }));
   };
   // Computers and networks of this device, wherever settings show them.
-  const networkPage = (page: NetworkPage) => <PageLoadBoundary beside={page.devices}><Suspense fallback={null}><NetworkManager page={page} entries={state.hosts} browserUnavailablePeers={state.browserUnavailablePeers} localHostKey={localHostKey} localHostStart={localStopped ? localStartControl : undefined} localHostStop={isElectron() && localHostKey && !localStopped ? localStopControl : undefined} initialJoin={managing ? initialJoin : undefined}
+  const networkPage = (page: NetworkPage) => <PageLoadBoundary beside={page.devices}><Suspense fallback={null}><NetworkManager page={page} entries={state.hosts} browserUnavailablePeers={state.browserUnavailablePeers} localHostKey={localHostKey} localHostStart={localStopped ? localStartControl : undefined} localHostReauthorize={localUnauthorized ? localReauthorizeControl : undefined} localHostStop={isElectron() && localHostKey && !localStopped ? localStopControl : undefined} initialJoin={managing ? initialJoin : undefined}
     openRelayDraft={isDesktop() ? (target, conversationId) => page.leave(() => {
       leaveTeamworkForNavigation(() => {
         // The settings guard can outlive this connection, even for a local host.
@@ -1591,7 +1617,7 @@ function HostAppSession({ Workspace, Pairing }: HostAppProps) {
   return <SidebarOverviewContext.Provider value={overviewControl}><SidebarProjectsContext.Provider value={projectsControl}><LocalHostKeyContext.Provider value={localHostKey}><AddDeviceContext.Provider value={addDevice}><NetworkPageContext.Provider value={networkPage}><BotMessageHostsContext.Provider value={state.hosts}><WorkbenchLibraryContext.Provider value={workbenchLibrary}>{state.hosts.filter((entry) => entry.connection).map((entry) => <DirectoryObserver key={entry.host.registrationId} entry={entry} changed={changed} desktopActivity={windowsTray || island.enabled}/>)}
     <PluginConversationBridge entries={state.hosts} localHostKey={localHostKey} ready={!pairingVisible}/>
     <DesktopIsland entries={state.hosts} directories={directories} localHostKey={localHostKey} ready={!pairingVisible}/>
-    {!!localStartupError && <div className="host-error" role="alert"><span className="host-error-text">{localStartupError}</span><span className="host-error-actions">{localStopped && <LocalHostStartButton control={localStartControl} className="primary"/>}<button type="button" onClick={() => setLocalStartupError("")}>{t("关闭")}</button></span>{localStopped && <LocalHostStartError control={localStartControl}/>}</div>}
+    {!!localNotice && !(localUnauthorized && noConnection) && <div className="host-error" role="alert"><span className="host-error-text">{localNotice}</span><span className="host-error-actions">{localStopped && <LocalHostStartButton control={localStartControl} className="primary"/>}{localUnauthorized && <LocalHostReauthorizeButton control={localReauthorizeControl} className="primary"/>}<button type="button" onClick={() => { setLocalStartupError(""); setRevokedNoticeClosed(true); }}>{t("关闭")}</button></span>{localStopped && <LocalHostStartError control={localStartControl}/>}{localUnauthorized && <LocalHostReauthorizeError control={localReauthorizeControl}/>}</div>}
     {!!error && <div className="host-error" role="alert"><span className="host-error-text">{error}</span><span className="host-error-actions"><button type="button" onClick={() => setError("")}>{t("关闭")}</button></span></div>}
     {adhd && !pairingVisible && <Suspense fallback={<div className="loading-screen">{t("正在读取面板…")}</div>}><AdhdBoard openTeamwork={desktopBoard ? () => openTeamwork() : undefined} navigationRejected={serial => setWorkbenchFileRequest(old => old?.serial === serial ? undefined : old)} busNavigation={busNavigation} obscured={teamworkOpen} compact={!adhdBoard} agentBus={desktopBoard} activeHostId={activeId} navigation={boardNavigation} registry={registry} preferences={preferences} updatePreferences={setPreferences} Workspace={Workspace} sidebarControls={controls} tools={{ manageHosts: openNetwork, addHost: () => { setAdhd(false); setPairing(true); }, createBot: hostId => { setAdhd(false); command(hostId, { kind: "bot" }); } }} renderConversations={options => navigation(activeId, { ...(directories[activeId] ?? { conversations: [], bots: [], pins: [], activity: {} }), selected: selected[activeId] ?? "" }, options)}
       hosts={allHosts.map(entry => ({ ...entry, directory: directories[entry.host.id]?.registration === entry.host.registrationId ? directories[entry.host.id] : undefined, blocked: networkHostBlocked(entry, localHostKey), local: isDesktop() && entry.host.publicKey === localHostKey }))}
@@ -1691,8 +1717,9 @@ function HostAppSession({ Workspace, Pairing }: HostAppProps) {
     {projectSyncConnections.length > 0 && <Suspense fallback={null}><ProjectUpdates connections={projectSyncConnections} workspaceHosts={visibleProjectHosts}/></Suspense>}
     <DesktopUpdateNotice hasSidebarFooter={!!activeId && updateFooterHost === activeId && !pairingVisible && !teamworkOpen && !wideMobileTeamworkListOpen && !overviewBoardOpen && !adhd} onOpenSettings={activeId && !pairingVisible ? () => { setTeamworkOpen(false); setOverviewExpanded(false); setUsageOverviewOpen(false); setAdhd(false); command(activeId, { kind: "app-settings" }); } : undefined}/>
     {(pairingVisible || !state.hosts.length) && <Pairing directConnect={!!pairingOrigin} localHostReady={!!localHostKey && state.hosts.some(entry => entry.host.publicKey === localHostKey && !entry.connection?.identity.pendingPairing)} localHost={state.hosts.find(entry => !!localHostKey && entry.host.publicKey === localHostKey)?.connection} localHostSetup={localHostSetup} firstUse={firstUse} changeLocale={locale => setPreferences(old => ({ ...old, locale }))} key={pairingEpoch} manage={() => openNetwork()} manageHost={openNetwork} existingHostStatus={existingHostStatus} existingHost={existingHost} pendingHostName={pendingEntry?.host.name} browserImport={deliveredBrowserImport} consumeBrowserImport={consumeBrowserImport} pendingConnection={pendingConnection} save={savePairing} beforePair={beforePair} discard={discardPairing} connected={onConnected} cancel={!firstUse && state.hosts.some((entry) => entry.connection && !entry.connection.identity.pendingPairing) ? cancelPairing : undefined}/>}
-    {!pairingVisible && !!state.hosts.length && !hosts.some((entry) => entry.connection) && !historyHostId && (() => {
+    {noConnection && (() => {
       const failedEntry = hosts.find((entry) => entry.error);
+      if (localUnauthorized) return <main className="pairing-page"><div className="pairing-card computer-unauthorized"><BrandMark/><p role="alert">{localControllerMessage("credentials")}</p><LocalHostReauthorizeButton control={localReauthorizeControl} className="primary full"/><LocalHostReauthorizeError control={localReauthorizeControl}/><button className="full" onClick={() => openNetwork()}>{t("设备与网络")}</button><button className="full" onClick={() => setPairing(true)}>{t("连接另一台主机")}</button></div></main>;
       return <main className="pairing-page"><BrandMark/><p>{failedEntry?.error ? connectionErrorMessage(failedEntry.error) : t("主机连接尚未就绪。其他主机的配对和数据会保留。")}</p><button onClick={() => { void registry.recoverPreparations().then(() => pool.refresh()); }}>{t("重试")}</button><button onClick={() => openNetwork()}>{t("设备与网络")}</button><button onClick={() => setPairing(true)}>{t("连接另一台主机")}</button></main>;
     })()}
     {boardEntryPending && <div className="adhd-entry-notice" role="status"><span>{t("正在保存草稿…")}</span><button onClick={() => setBoardEntryPending(false)}>{t("取消")}</button></div>}

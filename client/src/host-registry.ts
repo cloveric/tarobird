@@ -46,7 +46,7 @@ function sameCandidateIdentity(candidate: NetworkCandidate, identity: Identity, 
     && candidate.identity.deviceId === identity.deviceId && candidate.identity.publicKey === identity.publicKey
     && candidate.identity.keyRef === identity.keyRef && candidate.identity.hubPublicKey === identity.hubPublicKey;
 }
-type StoredHost = RuntimeHost & { pendingIdentity?: Identity; cleaned?: Partial<Record<ResetStep, true>>; cacheOwned?: boolean };
+type StoredHost = RuntimeHost & { pendingIdentity?: Identity; /** The device `pendingIdentity` takes over from; its cache is kept. */ replaces?: Pick<Identity, "deviceId" | "publicKey">; cleaned?: Partial<Record<ResetStep, true>>; cacheOwned?: boolean };
 interface Registry extends DBSchema {
   hosts: { key: string; value: StoredHost };
   meta: { key: string; value: string };
@@ -61,7 +61,7 @@ export type HostRemovalBackend = {
   wake?: (host: RuntimeHost) => Promise<void>;
   key: (keyRef: string) => Promise<void>;
 };
-function publicRecord({ pendingIdentity: _pendingIdentity, cleaned: _cleaned, cacheOwned: _cacheOwned, ...host }: StoredHost): RuntimeHost { return host; }
+function publicRecord({ pendingIdentity: _pendingIdentity, replaces: _replaces, cleaned: _cleaned, cacheOwned: _cacheOwned, ...host }: StoredHost): RuntimeHost { return host; }
 function hostName(value: string): string {
   const name = value.trim();
   if (!name || name.length > 100) throw new Error("invalid_host_name");
@@ -160,7 +160,8 @@ export class HostRegistry {
     if (record.state !== "preparing" || !record.pendingIdentity) throw new Error("invalid_host_setup");
     const cache = new ClientCache(record.databaseName);
     try {
-      await cache.initializeIdentity(record.pendingIdentity);
+      if (record.replaces) await cache.replaceIdentity(record.replaces, record.pendingIdentity);
+      else await cache.initializeIdentity(record.pendingIdentity);
       const ready: RuntimeHost = { ...publicRecord(record), state: "ready" };
       const db = await this.db, tx = db.transaction(["hosts", "meta"], "readwrite");
       void tx.done.catch(() => undefined);
@@ -197,6 +198,18 @@ export class HostRegistry {
       if (!network) await db.delete("meta", `dismissed:${id}`);
       this.changed();
       return this.finishSetup(record);
+    });
+  }
+  /** Same Host and same cache under a new device key. Stored as a preparing
+   * record first, so an interruption is finished by recoverPreparations. */
+  async replaceIdentity(id: string, registrationId: string, previous: Identity, next: Identity): Promise<void> {
+    await this.locked(id, async () => {
+      const db = await this.db, record = await db.get("hosts", id);
+      if (!record || record.state !== "ready" || record.registrationId !== registrationId || record.deviceId !== previous.deviceId || record.publicKey !== next.hubPublicKey) throw new Error("host_not_ready");
+      const { networkBlocked: _networkBlocked, ...host } = record;
+      const preparing: StoredHost = { ...host, deviceId: next.deviceId, keyRef: next.keyRef, state: "preparing", pendingIdentity: next, replaces: { deviceId: previous.deviceId, publicKey: previous.publicKey } };
+      await db.put("hosts", preparing); this.changed();
+      await this.finishSetup(preparing);
     });
   }
   /** Register the old database in place. Conflicts are explicit: returning a
