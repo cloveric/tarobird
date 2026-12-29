@@ -17,7 +17,7 @@ await Promise.all(caches.map((cache,index)=>cache.initializeIdentity(identities[
 const f=window.shareDrafts={id,caches,identities,read,calls:[],prepares:[],saveHeld:false,failSave:false,ClientCache};
 const native={setMaxFileBytes:async()=>{},list:async()=>({items:read()}),prepare:async({id,delivery})=>{f.prepares.push(delivery);const items=read(),item=items.find(x=>x.id===id);if(!item)throw Error('share_missing');item.delivery??=structuredClone(delivery);write(items);return structuredClone(item);},remove:async({id})=>write(read().filter(x=>x.id!==id)),clear:async()=>write([]),readChunk:async()=>{throw Error('no_file')}};
 const bots=[{id:'alpha',name:'Alpha',online:1},{id:'beta',name:'Beta',online:1}];
-const connections=caches.map((cache,index)=>({cache,identity:identities[index],state:{status:'online',bots},send:async frame=>{f.calls.push({host:index,frame});}}));
+const connections=caches.map((cache,index)=>({cache,identity:identities[index],state:{status:'online',bots},send:async frame=>{f.calls.push({host:index,frame});},createConversation:async frame=>{(f.created??=[]).push({host:index,frame});if(f.loseCreation){f.loseCreation=false;throw Error('response_lost');}return{id:'new_'+frame.clientActionId,type:'direct',title:frame.title,ownerId:'owner',botIds:frame.botIds,createdAt:2,archived:false};}}));
 const listeners = new Set();
 const remote = connections[1];
 remote.state.avatars = [];
@@ -234,4 +234,43 @@ test('changing pairing while native selection is saved cannot redirect to a same
   await expect(page.getByRole('alert').first()).toBeVisible();
   expect(await page.evaluate(() => (window as any).shareDrafts.prepares)).toEqual([]);
   expect(await page.evaluate(() => (window as any).shareDrafts.calls)).toEqual([]);
+});
+
+test('a Bot chosen for a new conversation survives reload and creates it once, only when the share is sent', async ({ page }) => {
+  await page.goto(url + '?both'); await open(page);
+  const bot = (host: string) => page.getByRole('button', { name: `新对话 · Beta · ${host}`, exact: true });
+  const send = page.getByRole('button', { name: '发送分享', exact: true });
+  const created = () => page.evaluate(() => (window as any).shareDrafts.created ?? []);
+  await target(page).click();
+  await expect(page.locator('.new-chat-bot')).toHaveCount(4);
+  await page.getByRole('searchbox').fill('laptop'); await expect(page.locator('.new-chat-bot')).toHaveCount(2);
+  await bot('Laptop').click();
+  await expect(target(page)).toContainText('新对话 · Beta'); await expect(target(page)).toContainText('Laptop');
+  await saved(page); await page.reload(); await open(page);
+  await expect(target(page)).toContainText('新对话 · Beta'); await expect(send).toBeEnabled();
+  // An older client must not mistake the choice for an existing conversation.
+  expect((await stored(page)).draft).toEqual({ text: '系统分享原文', recipient: '', mentions: [], newChat: { hubKey: 'hub_b', deviceId: 'device_b', botId: 'beta' } });
+
+  // Clearing it, or choosing an existing conversation, forgets the Bot.
+  await target(page).click(); await expect(bot('Laptop')).toHaveAttribute('aria-pressed', 'true'); await expect(bot('Studio')).toHaveAttribute('aria-pressed', 'false');
+  await page.getByRole('button', { name: '清空选择', exact: true }).click(); await expect(target(page)).toContainText('选择会话'); await expect(send).toBeDisabled();
+  await target(page).click(); await bot('Laptop').click();
+  await page.evaluate(() => (window as any).shareDrafts.status('online', 0)); await expect(send).toBeDisabled();
+  await target(page).click(); await expect(page.locator('.new-chat-bot')).toHaveCount(2);
+  await page.evaluate(() => window.dispatchEvent(new Event('tarocub-native-back', { cancelable: true })));
+  await page.evaluate(() => (window as any).shareDrafts.status('online')); await expect(send).toBeEnabled();
+  expect(await created()).toEqual([]);
+
+  // The reply to the first attempt is lost: the retry repeats the same action.
+  await page.evaluate(() => { (window as any).shareDrafts.loseCreation = true; });
+  await send.click(); await expect(page.getByRole('alert')).toContainText('重试会继续同一次创建');
+  expect(await page.evaluate(() => (window as any).shareDrafts.prepares)).toEqual([]);
+  await send.click(); await expect(pending(page)).toHaveCount(0);
+  const attempts = await created(); expect(attempts).toHaveLength(2); expect(attempts[1]).toEqual(attempts[0]);
+  expect(attempts[0]).toMatchObject({ host: 1, frame: { type: 'conversation.create', conversationType: 'direct', botIds: ['beta'], titleFromFirstPrompt: true } });
+  const conversationId = `new_${attempts[0].frame.clientActionId}`;
+  expect(await page.evaluate(() => { const f = (window as any).shareDrafts; return { calls: f.calls, prepares: f.prepares }; })).toMatchObject({
+    prepares: [{ hubKey: 'hub_b', deviceId: 'device_b', conversationId, text: '系统分享原文' }],
+    calls: [{ host: 1, frame: { type: 'message.send', conversationId, text: '系统分享原文' } }],
+  });
 });

@@ -9,12 +9,13 @@ import { formatFileLimit, uploadFile } from "./files.js";
 import { botLabels } from "./bot-references.js";
 import type { ForwardHostTarget } from "./cross-host-forward.js";
 import { shareInbox, supportsShareInbox } from "./share-inbox.js";
-import { readSharedListing, sendSharedItem, type SharedItem, type ShareBridge, type ShareDelivery } from "./share-controller.js";
+import { checkSharedItem, readSharedListing, sendSharedItem, type SharedItem, type ShareBridge, type ShareDelivery } from "./share-controller.js";
 import { HostLocation } from "./RuntimeHost.js";
 import { AvatarProvider, ConversationAvatar } from "./Avatar.js";
 import { FileTypeIcon } from "./FileTypeIcon.js";
 import "./share-review.css";
 import { useShareDraft } from "./share-drafts.js";
+import { createNewChat, matchNewChats, NewChatBots, newChatChoices, plannedChat, type NewChatChoice } from "./NewChatBots.js";
 import { compareRecentConversations, recentConversationOrder } from "./conversation-inbox.js";
 
 /** Same rule as the composer and Hub: an archived group also closes its topics. */
@@ -27,7 +28,7 @@ function targetTitle(conversations: Conversation[], target: Conversation): strin
   return `${parent ? `${parent.title} / ` : ""}${target.title}${archivedReason(conversations, target) ? ` · ${t("已归档")}` : ""}`;
 }
 type ShareHost = Pick<ForwardHostTarget, "id" | "name" | "connection" | "conversations" | "activity" | "currentHost">;
-type ShareRoute = Pick<ShareDelivery, "hubKey" | "deviceId" | "conversationId">;
+type ShareRoute = Pick<ShareDelivery, "hubKey" | "deviceId">;
 
 function pairedHost(host: ShareHost, route: ShareRoute) {
   const { identity } = host.connection;
@@ -49,14 +50,20 @@ function Directory({ host, children }: { host: ShareHost; children: ReactNode })
   return host.currentHost ? children : <AvatarProvider connection={host.connection} conversations={host.conversations}>{children}</AvatarProvider>;
 }
 type ShareSort = "host" | "history";
+// Like an existing destination, a new one needs a Bot that can answer now, and
+// a Host whose pairing the delivery can be pinned to.
+function shareChoices(hosts: ShareHost[]) {
+  return newChatChoices(hosts).filter(({ host, bot }) => bot.online > 0 && !!host.connection.identity.hubPublicKey);
+}
 
-function SharePicker({ hosts, selected, recipient, choose, sort, setSort }: {
-  hosts: ShareHost[]; selected?: ShareHost; recipient: string; choose: (host: ShareHost, id: string) => void;
+function SharePicker({ hosts, selected, recipient, newBot, choose, start, sort, setSort }: {
+  hosts: ShareHost[]; selected?: ShareHost; recipient: string; newBot?: string; choose: (host: ShareHost, id: string) => void; start: (choice: NewChatChoice<ShareHost>) => void;
   sort: ShareSort; setSort: (sort: ShareSort) => void;
 }) {
   const [query, setQuery] = useState("");
   const key = query.trim().toLowerCase();
   const history = sort === "history";
+  const newChats = matchNewChats(shareChoices(hosts), key);
   const sections = hosts.filter(reachable).map(host => {
     const bots = botLabels(host.connection.state.bots);
     const online = liveBotIds(host);
@@ -85,7 +92,10 @@ function SharePicker({ hosts, selected, recipient, choose, sort, setSort }: {
       <Search size={16} aria-hidden="true"/>
       <input aria-label={t("搜索会话、Bot 或主机")} type="search" placeholder={t("搜索会话、Bot 或主机")} value={query} onChange={e => setQuery(e.target.value)}/>
     </div>
+    <NewChatBots key={`new:${key}`} choices={newChats} showHost={hosts.length > 1} choose={start}
+      selected={selected && newBot ? { hostId: selected.id, botId: newBot } : undefined}/>
     <div className="share-sort" role="group" aria-label={t("排序方式")}>
+      <span className="chat-list-label">{t("已有对话")}</span>
       <button type="button" aria-pressed={!history} onClick={() => setSort("host")}>{t("按主机")}</button>
       <button type="button" aria-pressed={history} onClick={() => setSort("history")}>{t("按历史")}</button>
     </div>
@@ -96,7 +106,7 @@ function SharePicker({ hosts, selected, recipient, choose, sort, setSort }: {
       </Directory>) : sections.map(({ host, matches, bots, online }) => <Directory key={host.id} host={host}>
         {matches.map(chat => option(host, chat, bots, online))}
       </Directory>)}
-      {recipient && !key && <button type="button" className="share-clear" onClick={() => choose(hosts[0]!, "")}>{t("清空选择")}</button>}
+      {(recipient || newBot) && !key && <button type="button" className="share-clear" onClick={() => choose(hosts[0]!, "")}>{t("清空选择")}</button>}
     </div>
   </div>;
 }
@@ -106,8 +116,9 @@ function ShareDraft({ item, connection, hosts, refresh, native, picking, pick }:
   const saved = useShareDraft(item.id, item.text, connection.cache, connection.identity, item.createdAt);
   const { text, mentions } = saved.draft;
   const pinned = item.delivery;
-  const route = pinned ?? saved.draft.remote;
-  const recipient = route?.conversationId ?? saved.draft.recipient;
+  const newChat = pinned ? undefined : saved.draft.newChat;
+  const route = pinned ?? newChat ?? saved.draft.remote;
+  const recipient = newChat ? "" : pinned?.conversationId ?? saved.draft.remote?.conversationId ?? saved.draft.recipient;
   const destination = route ? hosts.find(host => pairedHost(host, route)) : hosts[0];
   const conversations = destination?.conversations ?? [];
   const labels = botLabels(destination?.connection.state.bots ?? []);
@@ -120,11 +131,14 @@ function ShareDraft({ item, connection, hosts, refresh, native, picking, pick }:
   useEffect(() => () => controller.current?.abort(), []);
   // A pinned delivery is the idempotent request: show and resend exactly it, never the editable draft.
   const available = conversations.filter((c) => !archivedReason(conversations, c));
-  const target = pinned ? conversations.find((c) => c.id === pinned.conversationId) : available.find((c) => c.id === recipient);
+  const newBot = destination?.connection.state.bots.find(bot => bot.id === newChat?.botId && !bot.deletedAt);
+  const target = newChat ? newBot && plannedChat({ bot: newBot, name: labels.get(newBot.id) ?? newBot.name })
+    : pinned ? conversations.find((c) => c.id === pinned.conversationId) : available.find((c) => c.id === recipient);
   const blocked = pinned && target ? archivedReason(conversations, target) : undefined;
   const group = target?.type === "group" ? target : undefined;
   const chosen = pinned ? pinned.mentions ?? [] : group ? mentions : [];
   const unavailable = !pinned && !!recipient && !target;
+  const newBotGone = !!newChat && !newBot;
   const unavailableBots = !!group && chosen.some(id => !group.botIds.includes(id));
   const shownText = pinned?.text ?? text;
   const foreign = !!pinned && !destination;
@@ -150,12 +164,20 @@ function ShareDraft({ item, connection, hosts, refresh, native, picking, pick }:
         try { await saved.flush(); } catch { return; }
       }
       if (!pinned && group && !chosen.length) throw new Error(t("请先选择回复的 Bot。"));
-      const delivery: ShareDelivery = pinned ?? { hubKey, deviceId, conversationId: target.id, text, ...(chosen.length ? { mentions: chosen } : {}) };
+      let created: Conversation | undefined;
+      if (newBot) {
+        // Nothing is created for a share that could not be sent anyway. A retry
+        // repeats the action ID and gets this same conversation back.
+        checkSharedItem(item, text, outgoing.state.maxFileBytes);
+        created = await createNewChat(outgoing, newBot, `share_${item.id}_${newBot.id}`);
+      }
+      const delivery: ShareDelivery = pinned ?? { hubKey, deviceId, conversationId: (created ?? target).id, text, ...(chosen.length ? { mentions: chosen } : {}) };
       // Checked before pinning/upload and again before the outbox write: an archived target keeps the native item and never enqueues.
       const stillOpen = () => {
         if (active.signal.aborted) throw new Error(t("上传已取消，已完成的分块会保留。"));
         const host = latest.current.find(h => h.connection === outgoing && pairedHost(h, delivery));
-        const current = host?.conversations.find(c => c.id === delivery.conversationId);
+        // A conversation created a moment ago may not have reached this list yet.
+        const current = host?.conversations.find(c => c.id === delivery.conversationId) ?? created;
         if (!host || !current) throw new Error(t("请选择可访问的会话"));
         const reason = archivedReason(host.conversations, current);
         if (reason) throw new Error(reason);
@@ -171,9 +193,15 @@ function ShareDraft({ item, connection, hosts, refresh, native, picking, pick }:
     } catch (e) { setError(e instanceof Error ? e.message : t("操作失败")); }
     finally { controller.current = null; setBusy(false); setRecovering(false); await refresh(); }
   }
-  if (picking) return <SharePicker hosts={hosts} selected={destination} recipient={recipient} sort={sort} setSort={setSort} choose={(host, id) => {
+  if (picking) return <SharePicker hosts={hosts} selected={destination} recipient={recipient} newBot={newChat?.botId} sort={sort} setSort={setSort} start={({ host, bot }) => {
+    const { hubPublicKey, deviceId } = host.connection.identity;
+    if (!editable || !hubPublicKey) return;
+    setError("");
+    saved.change({ text: saved.draft.text, recipient: "", mentions: [], newChat: { hubKey: hubPublicKey, deviceId, botId: bot.id } });
+    pick();
+  }} choose={(host, id) => {
     if (!editable) return;
-    if (id !== recipient || host !== destination) {
+    if (newChat || id !== recipient || host !== destination) {
       const { hubPublicKey, deviceId } = host.connection.identity;
       if (!host.currentHost && !hubPublicKey) return;
       setError("");
@@ -205,7 +233,7 @@ function ShareDraft({ item, connection, hosts, refresh, native, picking, pick }:
     {saved.error && !pinned && <p role="alert">{saveError}<button disabled={saved.saving} onClick={saved.retry}>{t("重试")}</button></p>}
     {offline && <p role="alert">{t("接收主机或 Bot 已离线，请在恢复后重试。")}</p>}
     {unavailable && <p role="alert">{t("原目标会话已不可用，请重新选择；草稿内容仍保留。")}</p>}
-    {unavailableBots && <p role="alert">{t("所选 Bot 已不可用，请检查分享目标。")}</p>}
+    {(unavailableBots || newBotGone) && <p role="alert">{t("所选 Bot 已不可用，请检查分享目标。")}</p>}
     {pinned && <p className="muted">{t("重试将继续发送到原会话。")}</p>}{foreign && <p role="alert">{t("这条分享属于另一设备身份，请丢弃后重新分享。")}</p>}{blocked && <p role="alert">{blocked}</p>}
     {(error || item.error) && (error || item.error) !== blocked && <p role="alert" className="error-text">{error || item.error}</p>}
     <div className="share-actions">{busy && <button onClick={() => controller.current?.abort()}>{t("取消上传")}</button>}<button disabled={busy} onClick={() => { setBusy(true); void saved.retire().then(() => native.remove({ id: item.id })).then(refresh).catch((e: unknown) => setError(String(e))).finally(() => setBusy(false)); }}>{t("丢弃分享")}</button>

@@ -9,7 +9,7 @@ import { HubError } from "../src/hub/errors.js";
 import { HostCliError, LocalHostClient } from "../src/host-cli/client.js";
 import { runConversationsCommand } from "../src/host-cli/conversations.js";
 import { startHubControl } from "../src/hub/service.js";
-import { firstPromptTitle } from "../src/hub/first-prompt-title.js";
+import { firstPromptTitle } from "../src/client-protocol/first-prompt-title.js";
 
 let root: string, hub: HubServer, client: LocalHostClient, stopControl: () => Promise<void>;
 beforeEach(async () => {

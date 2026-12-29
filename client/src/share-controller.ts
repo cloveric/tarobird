@@ -82,6 +82,12 @@ export function sameDelivery(a: ShareDelivery, b: ShareDelivery): boolean {
   return a.hubKey === b.hubKey && a.deviceId === b.deviceId && a.conversationId === b.conversationId && a.text === b.text
     && left.length === right.length && left.every((id, index) => id === right[index]);
 }
+/** Everything about an item that can be refused before it touches a destination. */
+export function checkSharedItem(item: SharedItem, text: string, maxFileBytes: number | undefined): void {
+  assertMessageTextSize(text);
+  if (item.error || (!text.trim() && !item.files.length)) throw new Error("share_empty_or_invalid");
+  for (const file of item.files) checkFileSize(file, maxFileBytes);
+}
 /** Persist the destination BEFORE any upload. A lost local acknowledgement reuses the same message ID. */
 export async function sendSharedItem(native: ShareBridge, item: SharedItem, delivery: ShareDelivery,
   getMaxFileBytes: () => number | undefined, upload: (file: UploadSource, index: number) => Promise<string>, send: (frame: ClientFrame) => Promise<void>): Promise<void> {
