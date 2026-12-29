@@ -9998,7 +9998,6 @@
   "在 Poke 的新建连接页粘贴这个地址": "Paste this address on Poke's new integration page",
   "打开这一页": "Open the page",
   "在终端运行这条命令": "Run this command in a terminal",
-  "在 Claude Code 里输入 /mcp，选 tarobird 登录。它会打开一个网页，显示 6 位数字": "In Claude Code, enter /mcp and sign in to tarobird. It opens a web page with six digits",
   "把这段加到 Cursor 的 mcp.json": "Add this to Cursor's mcp.json",
   "在 Cursor 的 MCP 设置里登录 tarobird。它会打开一个网页，显示 6 位数字": "Sign in to tarobird in Cursor's MCP settings. It opens a web page with six digits",
   "在助手里添加远程 MCP（Streamable HTTP），粘贴这个地址": "Add a remote MCP server (Streamable HTTP) in the assistant and paste this address",
@@ -10017,5 +10016,7 @@
   "已连接的助手": "Connected assistants",
   "还没有助手。点「连接助手」，按三步接上。": "No assistants yet. Press Connect an assistant and follow three steps.",
   "让 Grok Bot、ChatGPT 等给 Bot 派活": "Let Grok Bot, ChatGPT and others give Bots work",
-  "允许连接": "Allow connections"
+  "允许连接": "Allow connections",
+  "在终端运行这两条命令": "Run these two commands in a terminal",
+  "旧版没有 login，就在 Claude Code 里输入 /mcp 登录": "Older versions have no login command: enter /mcp in Claude Code instead"
 }

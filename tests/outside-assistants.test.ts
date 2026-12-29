@@ -1,5 +1,5 @@
 import { createHash, randomBytes } from "node:crypto";
-import { mkdir, mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import http from "node:http";
 import os from "node:os";
 import path from "node:path";
@@ -149,6 +149,12 @@ describe("a device older than the Host", () => {
     const mark = conversationSchema.shape.assistant;
     expect([mark.parse({ kind: "later", name: "New", more: 1 }), mark.parse("later"), mark.parse(undefined)]).toEqual([{ kind: "other", name: "New" }, undefined, undefined]);
   });
+});
+
+it("can be signed for by the App on every platform", async () => {
+  // Desktop, iPhone and Android sign outside the web view, each from its own list.
+  for (const signer of ["src-tauri/src/device_actions.rs", "ios/App/App/DeviceIdentity.swift", "android/app/src/main/java/com/tarobot/client/DeviceIdentity.java"])
+    expect(await readFile(path.join(import.meta.dirname, "../client", signer), "utf8"), signer).toContain("outside-assistants");
 });
 
 describe("the address", () => {

@@ -78,7 +78,7 @@ import { conversationsMatching } from "./conversation-query.js";
 import type { SidebarSlice } from "./ConversationList.js";
 import { SidebarBotSettingsProvider } from "./SidebarBotSettings.js";
 import { AvatarProvider } from "./Avatar.js";
-import { AssistantApprovals } from "./OutsideAssistants.js";
+import { AssistantApprovals } from "./AssistantApprovals.js";
 import { RetainedWorkspace } from "./RetainedWorkspace.js";
 import { useStableValue } from "./stable-value.js";
 import { BotReferences } from "./BotReferences.js";

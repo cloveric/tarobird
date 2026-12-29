@@ -33,7 +33,7 @@ test("an owner connects Grok Bot, sees its task as a normal conversation and end
     await expect(sheet.locator(".oa-copy code")).toContainText(`URL: ${relay}/mcp`);
     const local = await h.local();
     await sheet.getByText("Claude Code", { exact: true }).click();
-    await expect(sheet.locator(".oa-copy code")).toHaveText(`claude mcp add --transport http tarobird ${local}/mcp`);
+    await expect(sheet.locator(".oa-copy code")).toHaveText(`claude mcp add --scope user --transport http tarobird ${local}/mcp\nclaude mcp login tarobird`);
 
     // The assistant opens its page; the question appears here by itself.
     const grok = await signIn(local, GROK), approval = page.getByRole("dialog", { name: "Grok Bot 想连接 macmini", exact: true });

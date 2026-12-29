@@ -2,7 +2,7 @@ import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncEx
 import { Check, ChevronRight, Cloud, Copy, Grip, Monitor, Plus, Server } from "lucide-react";
 import { ASSISTANT_LEVELS, type AssistantAddress, type AssistantBots, type AssistantKind, type AssistantLevel, type AssistantRequest, type AssistantWay, type ConnectedAssistant, type OutsideAssistantsCommand, type OutsideAssistantsView } from "../../src/client-protocol/outside-assistants.js";
 import { timeoutSignal } from "./abort-signals.js";
-import { showAssistantRequest, putOffAssistantRequest, useAssistantRequest, type ApprovalHost } from "./assistant-approvals.js";
+import { putOffAssistantRequest, showAssistantRequest, type ApprovalHost } from "./assistant-requests.js";
 import { AssistantMark, assistantName } from "./assistant-brand.js";
 import { Avatar, AvatarProvider } from "./Avatar.js";
 import { BusyMark } from "./BusyMark.js";
@@ -148,7 +148,7 @@ function useBots(connection: HubConnection): readonly Bot[] {
 const NO_CONVERSATIONS: never[] = [];
 
 /** The question every owner device shows while an assistant waits. */
-function ApprovalDialog({ host, request }: { host: ApprovalHost; request: AssistantRequest }) {
+export function ApprovalDialog({ host, request }: { host: ApprovalHost; request: AssistantRequest }) {
   useLocale();
   const { connection } = host, bots = useBots(connection), name = assistantName(request);
   const [level, setLevel] = useState<AssistantLevel>("work"), [chosen, setChosen] = useState<AssistantBots>("all");
@@ -179,12 +179,6 @@ function ApprovalDialog({ host, request }: { host: ApprovalHost; request: Assist
     </CreationDialog>
   </AvatarProvider>;
 }
-/** Mounted once for the whole App, so the question reaches the owner anywhere. */
-export function AssistantApprovals({ hosts }: { hosts: readonly ApprovalHost[] }) {
-  const found = useAssistantRequest(hosts);
-  return found ? <ApprovalDialog key={`${found.host.id}:${found.request.id}`} host={found.host} request={found.request}/> : null;
-}
-
 function AssistantDialog({ assistant, bots, busy, online, error, run, close }: { assistant: ConnectedAssistant; bots: readonly Bot[]; busy?: string; online: boolean; error: string; run: Command; close: () => void }) {
   const known = new Set(bots.map(bot => bot.id));
   // Deleted Bots stay in the saved list; saving again leaves them out.
@@ -236,8 +230,7 @@ function Guide({ kind, view, ...rest }: { kind: AssistantKind; view: OutsideAssi
     case "claude": first = <>{t("在 Claude 的「设置 → 连接器」里选「添加自定义连接器」，粘贴这个地址")}{box()}</>; break;
     case "muse": first = <>{t("把这段话发给 Muse，它会自己建好连接")}{box(address && `Create a Custom Connector for a new remote MCP server, then connect to it:\nName: TaroBird\nTransport: remote streamable HTTP\nURL: ${address.url}\nAuth: OAuth`)}</>; break;
     case "poke": first = <>{t("在 Poke 的新建连接页粘贴这个地址")} <a href={POKE_PAGE} target="_blank" rel="noreferrer noopener">{t("打开这一页")}</a>{box()}</>; break;
-    case "claude-code": first = <>{t("在终端运行这条命令")}{local && <CopyBox text={`claude mcp add --transport http tarobird ${local}`}/>}</>;
-      second = t("在 Claude Code 里输入 /mcp，选 tarobird 登录。它会打开一个网页，显示 6 位数字"); break;
+    case "claude-code": first = <>{t("在终端运行这两条命令")}{local && <CopyBox text={`claude mcp add --scope user --transport http tarobird ${local}\nclaude mcp login tarobird`} note={t("旧版没有 login，就在 Claude Code 里输入 /mcp 登录")}/>}</>; break;
     case "codex": first = <>{t("在终端运行这条命令")}{local && <CopyBox text={`codex mcp add tarobird --url ${local}`}/>}</>; break;
     case "cursor": first = <>{t("把这段加到 Cursor 的 mcp.json")}{local && <CopyBox text={JSON.stringify({ mcpServers: { tarobird: { url: local } } }, null, 2)}/>}</>;
       second = t("在 Cursor 的 MCP 设置里登录 tarobird。它会打开一个网页，显示 6 位数字"); break;

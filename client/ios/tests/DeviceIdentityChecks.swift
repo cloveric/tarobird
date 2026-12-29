@@ -52,6 +52,11 @@ private final class Memory: DeviceIdentityStore {
         try verify(publicKey, identity.signAction(keyRef: id, statement: grantStatement), grantProof)
         var badGrant = grantStatement; badGrant["action"] = ["operation": "bot-message-grant", "target": "../bot"]
         rejects { _ = try identity.signAction(keyRef: id, statement: badGrant) }
+        var assistants = grantStatement; assistants["action"] = ["operation": "outside-assistants", "target": String(repeating: "a", count: 64)]
+        let assistantsProof = try DeviceIdentity.actionProof(assistants); check(assistantsProof.contains("\"outside-assistants\""), "outside assistants proof mismatch")
+        try verify(publicKey, identity.signAction(keyRef: id, statement: assistants), assistantsProof)
+        assistants["action"] = ["operation": "outside-assistants", "target": "not-a-digest"]
+        rejects { [assistants] in _ = try identity.signAction(keyRef: id, statement: assistants) }
         let authProof = "tarocub/device/v1\0\(id)\0\(n)\0\(c)", authSignature = try identity.sign(keyRef: id, deviceId: id, nonce: n, clientNonce: c)
         try verify(publicKey, authSignature, authProof)
         if CommandLine.arguments.count > 2 {
