@@ -223,6 +223,8 @@ tarobot start
 tarobot pair --browser
 # 2) 浏览器在其他设备（需配置受信任 HTTPS 并在 config.json 的 origins 加入精确来源）：
 # tarobot pair --browser --url https://hub.example.com:8443
+# 或在同一台电脑的 App 里使用（包括主机在 WSL、App 在 Windows）：
+# tarobot pair --local
 # 打开链接点击「配对此设备」后，在终端批准 8 位配对码：
 tarobot devices approve 12345678
 ```
@@ -533,6 +535,8 @@ tarobot pair --lan
 # 多个网卡地址时按命令列出的候选指定手机可达的地址：
 # tarobot pair --lan --address 192.168.1.2
 # 或 tarobot pair --tailscale
+# App 和主机在同一台电脑（包括主机在 WSL、App 在 Windows）：
+# tarobot pair --local
 tarobot devices invites          # 本 CLI 签发的限时邀请；不输出凭证
 tarobot devices revoke-invite INVITE_ID
 tarobot devices pending
@@ -547,6 +551,8 @@ tarobot devices revoke DEVICE_ID --yes
 其他访问设备可以用 `devices rename` 单独命名，不修改主机名称，也不改变授权。设备撤销若涉及组网成员，会同步到整个网络；这与主机退出网络是两个动作。撤销前按设备 ID 核对，不能仅凭同名设备判断。
 
 组网导入的设备通过已验证的成员身份跟随来源名称，旧“这台电脑”等默认名会在同步时修正；手机仍使用自己的名称。`devices rename` 保存的是此主机上的独立别名，之后不会被来源改名覆盖。目前没有恢复自动跟随的入口。历史自定义名称、没有可信身份关联的独立配对不会被猜测替换。参见[跨主机设备名称同步](client/network-device-name-sync-2026-10-19.md)。
+
+**同一台电脑上的 App**：`tarobot pair --local` 输出一条走 `127.0.0.1` 的连接信息，复制整行，在这台电脑的 App 里选择「粘贴连接信息」，再用 `tarobot devices approve` 批准 8 位码。主机装在 WSL、App 装在 Windows 时用它：WSL 的 mirrored 网络模式下两边共用同一个局域网地址，Windows 默认不能经这个地址连到 WSL，`pair --lan` 的连接码因此连不上，`127.0.0.1` 可以。手机和其他电脑用不了这条连接信息，仍用 `--lan` 或 `--tailscale`。WSL 停止运行时，里面的主机也会离线。
 
 `pair` 需要已运行的新版 Host 和已登记的本机 CLI 控制器；缺少控制器时先执行 `tarobot enroll`。CLI 已更新而后台仍是旧进程时，请在任务结束后执行 `tarobot restart`。每次 `pair` 都创建一份新邀请；短时间申请过多时，可用 `devices invites` 核对并撤销未使用的邀请。`--json`、`--out` 和终端二维码均含有效邀请，不能贴到公共日志或提交到仓库。
 

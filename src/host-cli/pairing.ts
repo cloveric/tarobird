@@ -158,6 +158,20 @@ export function hostPairingLink(
   return link;
 }
 
+/** For an App on this same computer. Windows and WSL reach each other at
+ * 127.0.0.1, but in WSL's mirrored networking not at the LAN address they
+ * share. No other device can use this link, so it stays out of shared routes. */
+export function localPairingRoutes(routeUrl: string): Route[] {
+  const routes = routesSchema.parse([{ name: "Direct", url: routeUrl }]), url = new URL(routes[0]!.url);
+  if (url.protocol !== "http:" || !["127.0.0.1", "localhost", "[::1]"].includes(url.hostname)) throw new Error("主机没有在本机地址（127.0.0.1）上监听，不能生成同一台电脑用的连接码。请改用 pair --lan、--tailscale 或 --routes FILE。");
+  return routes;
+}
+export function hostLocalPairingLink(publicKey: string, routeUrl: string, invite: string): string {
+  if (!/^[A-Za-z0-9+/]{59}=$/.test(publicKey)) throw new Error("主机身份公钥无效。");
+  const routes = localPairingRoutes(routeUrl);
+  return `tarocub://pair?data=${encodeURIComponent(JSON.stringify({ v: 1, kind: "connect", hubPublicKey: publicKey, routes }))}&invite=${pairingInviteTokenSchema.parse(invite)}`;
+}
+
 export async function terminalPairingQr(link: string): Promise<string> {
   return new Promise((resolve, reject) => { try { qrcode.generate(link, { small: true }, resolve); } catch (error) { reject(error); } });
 }
