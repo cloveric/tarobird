@@ -1272,7 +1272,7 @@ function HostAppSession({ Workspace, Pairing }: HostAppProps) {
       directories[id]?.registration === entries.find(entry => entry.host.id === id)?.host.registrationId ? directories[id] : undefined)
       .map(host => ({ ...host, publicKey: keys.get(host.id)! }));
     return {
-      hosts: projectHosts(hostsInScope(activeId, filter)), allHosts: projectHosts(hosts), sources: teamworkSources, lists: teamworkSidebarData.lists,
+      hosts: projectHosts(hostsInScope(activeId, filter)), allHosts: projectHosts(hosts), localHostKey, sources: teamworkSources, lists: teamworkSidebarData.lists,
       project: projectPage.id, pageOpen: projectPageOpen && !usageOverviewOpen,
       showPage: id => { setUsageOverviewOpen(false); setProjectPage({ open: true, id }); },
       current: activeId ? { hostId: activeId, conversationId: selected[activeId] ?? "" } : undefined,

@@ -13,6 +13,7 @@ import { getLocale, t, useLocale } from "./i18n.js";
 import { useLocalDay } from "./local-day.js";
 import { AddToProjectDialog, RepositoryDialog } from "./ProjectDialogs.js";
 import { useProjectConversationMenu } from "./ProjectConversationMenu.js";
+import { ProjectFiles } from "./ProjectFiles.js";
 import { ProjectWork, RowPulls } from "./ProjectWork.js";
 import { useProjectWork } from "./project-work.js";
 import { addToProject, buildProjects, filterProjects, openWork, projectCandidates, projectFilterTotals, projectSections, takeFromProject, type ProjectEntry, type ProjectHost, type ProjectView, type ProjectWorkflow, type PullRow } from "./project-model.js";
@@ -42,6 +43,8 @@ export type ProjectsControl = {
   /** Hosts in the chosen Host filter; `allHosts` ignores it. */
   hosts: ProjectHost[];
   allHosts: ProjectHost[];
+  /** The Host on this computer, in the desktop App. */
+  localHostKey: string;
   sources: readonly TeamworkListSource[];
   lists: ReturnType<typeof useTeamworkSidebarLists>["lists"];
   /** The project shown on the page, and whether the page is showing. */
@@ -215,7 +218,8 @@ export function ProjectPage({ control, sidebarToggle }: { control: ProjectsContr
   useLocalDay();
   const { projects, candidates } = useProjects(control);
   const conversations = useProjectConversationMenu(control.allHosts);
-  const [tab, setTab] = useState<typeof TABS[number]>("all");
+  const [shownTab, setTab] = useState<typeof TABS[number] | "files">("all");
+  const tab = shownTab === "files" ? "all" : shownTab;
   const [menu, setMenu] = useState<"new" | "project" | string>();
   const [dialog, setDialog] = useState<"pick" | "repositories" | "add" | "rename" | "remove">();
   const [exclusionLimit, setExclusionLimit] = useState(false);
@@ -235,6 +239,8 @@ export function ProjectPage({ control, sidebarToggle }: { control: ProjectsContr
       <button type="button" className="primary" onClick={() => setDialog("pick")}>{t("选择仓库")}</button></div>
     {dialog === "pick" && <RepositoryDialog hosts={control.allHosts} close={() => setDialog(undefined)} added={ids => { setDialog(undefined); unfold(...ids); if (ids[0]) control.showPage(ids[0]); }}/>}
   </main>;
+  // Files come from the repositories' checkouts, so a project without one has none.
+  const files = shownTab === "files" && project.repositories.length > 0;
   const count = (kind: typeof TABS[number]) => kind === "all" ? project.entries.length : project.entries.filter(entry => entry.kind === kind).length;
   const matching = tab === "all" ? project.entries : project.entries.filter(entry => entry.kind === tab);
   const withWork = github.offered && project.repositories.length > 0;
@@ -275,8 +281,10 @@ export function ProjectPage({ control, sidebarToggle }: { control: ProjectsContr
       </div>
     </header>
     {exclusionLimit && <div className="project-dialog-note" role="alert">{t("排除项已达 {0} 项，未能移出。重新加入一项后可再试。", PROJECT_ITEMS_LIMIT)} <button type="button" onClick={() => setExclusionLimit(false)}>{t("关闭")}</button></div>}
-    <div className="project-tabs" role="group" aria-label={t("显示")}>{TABS.map(kind => <button key={kind} type="button" aria-pressed={tab === kind} onClick={() => setTab(kind)}>{kind === "all" ? t("全部") : kind === "direct" ? t("对话") : kind === "group" ? t("群组") : "TeamWork"}<span>{count(kind)}</span></button>)}</div>
-    {rows.length > 0 ? <ul className="project-rows" data-pulls={rows.some(entry => pullsOf.has(entry.key)) || undefined}>{rows.map(entry => <li key={entry.key} data-item={entry.key} data-state={entry.state}>
+    <div className="project-tabs" role="group" aria-label={t("显示")}>{TABS.map(kind => <button key={kind} type="button" aria-pressed={!files && tab === kind} onClick={() => setTab(kind)}>{kind === "all" ? t("全部") : kind === "direct" ? t("对话") : kind === "group" ? t("群组") : "TeamWork"}<span>{count(kind)}</span></button>)}
+      {project.repositories.length > 0 && <button type="button" aria-pressed={files} onClick={() => setTab("files")}>{t("文件")}</button>}</div>
+    {files && <ProjectFiles key={project.id} project={project} hosts={control.allHosts} localHostKey={control.localHostKey} open={control.openConversation} start={draft => control.create("direct", project.id, draft)}/>}
+    {files ? null : rows.length > 0 ? <ul className="project-rows" data-pulls={rows.some(entry => pullsOf.has(entry.key)) || undefined}>{rows.map(entry => <li key={entry.key} data-item={entry.key} data-state={entry.state}>
       <button type="button" className="project-row" {...conversations.bind(entry)} onClick={() => openEntry(control, entry)}>
         <EntryPicture entry={entry} hosts={control.hosts} size={36}/>
         <span className="project-row-copy"><span className="project-row-title"><strong>{entry.title}</strong>{kindLabel(entry) && <em>{kindLabel(entry)}</em>}</span>{entry.teamwork ? <WorkflowSteps teamwork={entry.teamwork}/> : <small>{entry.row!.preview || entry.row!.botNames.join("、")}</small>}</span>
@@ -290,7 +298,7 @@ export function ProjectPage({ control, sidebarToggle }: { control: ProjectsContr
     </li>)}{rows.length < matching.length && <li className="project-rows-more"><button type="button" onClick={() => setAllRows(true)}>{t("查看全部 {0} 个", matching.length)}</button></li>}</ul> : <div className="project-empty"><p>{tab === "all" ? t("还没有内容。在这些仓库的文件夹里工作的对话会自动出现，也可以加入已有的。") : t("这里还没有内容。")}</p>
       <button type="button" onClick={() => setDialog("add")}>{t("加入已有的…")}</button></div>}
     {conversations.overlay}
-    {withWork && <ProjectWork bind={conversations.bind} key={project.id} project={project} work={work} snapshot={github.snapshot} loading={github.loading} retry={github.retry}
+    {withWork && !files && <ProjectWork bind={conversations.bind} key={project.id} project={project} work={work} snapshot={github.snapshot} loading={github.loading} retry={github.retry}
       picture={entry => <EntryPicture entry={entry} hosts={control.hosts} size={24}/>} hostLabel={hostLabel} open={control.openConversation} start={draft => control.create("direct", project.id, draft)}/>}
     {dialog === "repositories" && <RepositoryDialog hosts={control.allHosts} project={project} close={() => setDialog(undefined)} added={() => setDialog(undefined)}/>}
     {dialog === "add" && <AddToProjectDialog bind={conversations.bind} project={project} candidates={candidates} kind={kindLabel} picture={entry => <EntryPicture entry={entry} hosts={control.hosts} size={28}/>} close={() => setDialog(undefined)}/>}

@@ -338,6 +338,14 @@ export class HubWorkspaceFiles {
     return { root, name: path.basename(root) || "workspace" };
   }
 
+  /** Shows the workspace root in this computer's file manager. */
+  async openRoot(scope: Scope, signal: AbortSignal, authorize: () => Promise<unknown>, open: (folder: string) => Promise<boolean>): Promise<void> {
+    const { root } = await this.resolveWorkspaceRoot(scope, signal);
+    await authorize();
+    signal.throwIfAborted();
+    if (!await open(root)) throw new HubError("workspace_folder_open_failed", 409);
+  }
+
   /**
    * Resolve a relative path component-by-component inside `root`, rejecting any
    * symlink or traversal that leaves the canonical workspace root.

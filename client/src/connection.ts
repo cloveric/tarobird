@@ -73,7 +73,7 @@ import { addGlobalListener } from "./global-event-hub.js";
 import { conversationFoldersSchema, emptyConversationFolders, type ConversationFoldersState, type FolderEdit } from "../../src/client-protocol/conversation-folders.js";
 import { CONVERSATION_PINS_CAPABILITY, conversationPinsSchema, emptyConversationPins, type ConversationPinsState, type PinScope } from "../../src/client-protocol/conversation-pins.js";
 import { CROSS_HOST_FOLDER_ORDER_CAPABILITY, crossHostFolderOrderSchema, type CrossHostFolderOrderState } from "../../src/client-protocol/cross-host-folder-order.js";
-import { PROJECT_WORK_CAPABILITY, PROJECTS_CAPABILITY, projectLinksSchema, projectsStateSchema, projectRepositoriesSchema, projectWorkSchema, projectWorkspacesSchema, type ProjectLinks, type ProjectRecord, type ProjectRepositories, type ProjectsState, type ProjectWork } from "../../src/client-protocol/projects.js";
+import { PROJECT_FOLDERS_CAPABILITY, PROJECT_WORK_CAPABILITY, PROJECTS_CAPABILITY, projectFoldersSchema, type ProjectFolders, projectLinksSchema, projectsStateSchema, projectRepositoriesSchema, projectWorkSchema, projectWorkspacesSchema, type ProjectLinks, type ProjectRecord, type ProjectRepositories, type ProjectsState, type ProjectWork } from "../../src/client-protocol/projects.js";
 import { CALENDAR_CAPABILITY, calendarStateSchema, type CalendarPart, type CalendarRecord, type CalendarState } from "../../src/client-protocol/calendar.js";
 import { connectionTiming } from "./connection-timing.js";
 import { RoutePerformance, ROUTE_OBSERVATION_MS, ROUTE_DWELL_MS, ROUTE_STABLE_PROBE_MS, ROUTE_CANDIDATE_PROBE_MS } from "./route-performance.js";
@@ -1640,6 +1640,18 @@ export class HubConnection {
   get projectWorkAvailable(): boolean { return this.projectsAvailable && !!this.state.hostCapabilities?.includes(PROJECT_WORK_CAPABILITY); }
   async projectWork(repository: string): Promise<ProjectWork> {
     return projectWorkSchema.parse(await this.http(`/api/projects/work?${new URLSearchParams({ repository })}`, { signal: timeoutSignal(40_000) }));
+  }
+  /** This Host can also show the files of a repository's checkouts. */
+  get projectFoldersAvailable(): boolean {
+    return this.projectsAvailable && !!this.state.workspaceFilesAvailable && !!this.state.hostCapabilities?.includes(PROJECT_FOLDERS_CAPABILITY);
+  }
+  async projectFolders(repository: string, signal?: AbortSignal): Promise<ProjectFolders> {
+    const timeout = timeoutSignal(20_000);
+    return projectFoldersSchema.parse(await this.http(`/api/projects/folders?${new URLSearchParams({ repository })}`, { signal: signal ? anySignal([signal, timeout]) : timeout }));
+  }
+  /** Opens the folder a conversation works in, on the Host's own screen. */
+  async openWorkspaceFolder(conversationId: string, botId: string): Promise<void> {
+    await this.http(`/api/conversations/${encodeURIComponent(conversationId)}/workspace-files/open`, { method: "POST", body: JSON.stringify({ botId }), signal: timeoutSignal(20_000) });
   }
   async projectLinks(repository: string, numbers: { pulls: readonly number[]; issues: readonly number[] }): Promise<ProjectLinks> {
     const query = new URLSearchParams({ repository, pulls: numbers.pulls.join(","), issues: numbers.issues.join(",") });

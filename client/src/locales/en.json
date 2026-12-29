@@ -9917,5 +9917,18 @@
   "未能用 {0} 建立 Tailscale 连接，请重试。": "Could not set up a Tailscale connection at {0}. Try again.",
   "这台电脑的 Tailscale 地址": "This computer's Tailscale address",
   "用的是 Surge 等软件自带的 Tailscale？填写它分配给这台电脑的地址，并在该软件里允许其他设备访问本机（Surge 的选项叫 allow-peer-access，需 Mac 版 6.11 或更新）。": "Using the Tailscale built into an app such as Surge? Enter the address it gave this computer, and let other devices reach this computer in that app (in Surge the option is allow-peer-access, on Mac 6.11 or later).",
-  "例如 100.64.0.1": "For example 100.64.0.1"
+  "例如 100.64.0.1": "For example 100.64.0.1",
+  "复制失败": "Copy failed",
+  "正在找这个项目的文件夹…": "Looking for this project's folders…",
+  "暂时读不到这个项目的文件夹。": "This project's folders can't be read right now.",
+  "{0} 上的 TaroBird 需要更新，才能在这里看文件。": "Update TaroBird on {0} to see files here.",
+  "还没有对话在这个项目的文件夹里工作。在那里开一个对话后，文件会出现在这里。": "No conversation works in this project's folder yet. Start one there and its files appear here.",
+  "没能打开文件夹，请确认它还在原来的位置。": "The folder couldn't be opened. Check that it is still in the same place.",
+  "文件夹：{0}": "Folder: {0}",
+  "打开文件夹": "Open folder",
+  "选择文件夹": "Choose a folder",
+  "交给在这个文件夹里的对话": "Conversations in this folder",
+  "没有改动的文件": "No changed files",
+  "项目文件": "Project files",
+  "点左边的文件查看内容": "Choose a file on the left to see it here"
 }

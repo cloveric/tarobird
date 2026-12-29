@@ -103,6 +103,7 @@ import { HubGoogleAccount } from "./google-account.js";
 import { googleCalendarCreateSchema, googleCalendarEventIdSchema, googleCalendarRangeSchema, googleCalendarRemoveSchema, googleCalendarUpdateSchema } from "../client-protocol/calendar.js";
 import { calendarFeedAddSchema, calendarFeedRemoveSchema } from "../client-protocol/calendar-feeds.js";
 import { projectNumbersSchema, repositoryNameSchema } from "../client-protocol/projects.js";
+import { canOpenFolder, openFolder } from "./open-folder.js";
 import { HostProfile } from "./host-profile.js";
 import { TemporaryTasks } from "./temporary-tasks.js";
 import { TEMPORARY_TASKS_PATH, temporaryRequestSchema } from "../client-protocol/temporary-tasks.js";
@@ -262,7 +263,7 @@ function tailnetAddress(listener: HubTlsListener): string | undefined {
   return listener.managed && isLoopback(listener.host) && (typeof cert === "string" || Buffer.isBuffer(cert)) ? tailscaleAddressOf(cert) : undefined;
 }
 export interface HubTlsListener { exposure?: ListenerExposure; host: string; port: number; tls: TlsOptions; managed?: boolean }
-export interface HubServerOptions { /** Replaces the WeChat service and its timing in isolated tests. */ weixin?: Pick<HubWeixinOptions, "client" | "pause">; pluginArtifactsDir?: string; officialPluginCatalog?: OfficialPluginCatalogOptions; voiceSettings?: HubVoiceSettings; asrSetup?: QwenAsrSetup; /** Internal lease duration override for isolated tests. */ drainLeaseMs?: number; /** Max silence before a foreground client socket stops suppressing pushes. */ foregroundTimeoutMs?: number; pushSender?: PushSender; /** Loopback integration tests only. */ pushTestOrigin?: string; relayCertMonitor?: Omit<RelayCertMonitorOptions, "db" | "stateDir" | "hubPublicKey" | "getHostName" | "getSharedRoutes" | "onAlertsChanged" | "onAlertTriggered" | "onAudit" | "onWarning">; relaySources?: RelaySources; screenUdpRelay?: ConstructorParameters<typeof HubRemoteScreen>[4]; exposure?: ListenerExposure; maxFileBytes?: number; managedBots?: BotManagerOptions; hostResourcesSampler?: () => Promise<OsProcessSample[]>; hostResourcesBotPids?: () => Map<string, number>; hostResourcesTurnPids?: (botId: string) => ReadonlyMap<string, readonly number[]> | undefined; hostResourcesKillPid?: (pid: number) => Promise<void>; hostResourcesStopBotTurn?: (botId: string, conversationId: string, userId: string) => Promise<boolean>; hostResourcesDesktopAppPid?: number | (() => number | undefined); hostResourcesSampleCacheTtlMs?: number; hostResourcesNow?: () => number; hostTerminalSpawner?: (options: { cwd: string; cols: number; rows: number }) => Promise<TerminalProcessHandle>; hostTerminalDefaultWorkspace?: string; /** Isolated tests never start the real `gh`. */ githubCli?: Pick<GithubCli, "repositories" | "work">; hostTerminalIdleTimeoutMs?: number; stateDir: string; host?: string; port?: number; tls?: TlsOptions; instancePort?: number; edgePort?: number; tlsListeners?: HubTlsListener[]; push?: PushConfig; origins?: string[]; clientDir?: string; googleDocs?: () => Promise<GoogleDocs>; googleCalendar?: (hostKey: string) => Promise<GoogleCalendar>; /** Isolated tests never read a real calendar link. */ calendarLink?: CalendarLinkReader; onWarning?: (code: string) => void; networkExchange?: typeof exchangeNetworkPeer; selfCheckRoute?: HostRoutesOptions["selfCheckRoute"] }
+export interface HubServerOptions { /** Replaces the file manager in isolated tests. */ openFolder?: (folder: string) => Promise<boolean>; /** Replaces the WeChat service and its timing in isolated tests. */ weixin?: Pick<HubWeixinOptions, "client" | "pause">; pluginArtifactsDir?: string; officialPluginCatalog?: OfficialPluginCatalogOptions; voiceSettings?: HubVoiceSettings; asrSetup?: QwenAsrSetup; /** Internal lease duration override for isolated tests. */ drainLeaseMs?: number; /** Max silence before a foreground client socket stops suppressing pushes. */ foregroundTimeoutMs?: number; pushSender?: PushSender; /** Loopback integration tests only. */ pushTestOrigin?: string; relayCertMonitor?: Omit<RelayCertMonitorOptions, "db" | "stateDir" | "hubPublicKey" | "getHostName" | "getSharedRoutes" | "onAlertsChanged" | "onAlertTriggered" | "onAudit" | "onWarning">; relaySources?: RelaySources; screenUdpRelay?: ConstructorParameters<typeof HubRemoteScreen>[4]; exposure?: ListenerExposure; maxFileBytes?: number; managedBots?: BotManagerOptions; hostResourcesSampler?: () => Promise<OsProcessSample[]>; hostResourcesBotPids?: () => Map<string, number>; hostResourcesTurnPids?: (botId: string) => ReadonlyMap<string, readonly number[]> | undefined; hostResourcesKillPid?: (pid: number) => Promise<void>; hostResourcesStopBotTurn?: (botId: string, conversationId: string, userId: string) => Promise<boolean>; hostResourcesDesktopAppPid?: number | (() => number | undefined); hostResourcesSampleCacheTtlMs?: number; hostResourcesNow?: () => number; hostTerminalSpawner?: (options: { cwd: string; cols: number; rows: number }) => Promise<TerminalProcessHandle>; hostTerminalDefaultWorkspace?: string; /** Isolated tests never start the real `gh`. */ githubCli?: Pick<GithubCli, "repositories" | "work">; hostTerminalIdleTimeoutMs?: number; stateDir: string; host?: string; port?: number; tls?: TlsOptions; instancePort?: number; edgePort?: number; tlsListeners?: HubTlsListener[]; push?: PushConfig; origins?: string[]; clientDir?: string; googleDocs?: () => Promise<GoogleDocs>; googleCalendar?: (hostKey: string) => Promise<GoogleCalendar>; /** Isolated tests never read a real calendar link. */ calendarLink?: CalendarLinkReader; onWarning?: (code: string) => void; networkExchange?: typeof exchangeNetworkPeer; selfCheckRoute?: HostRoutesOptions["selfCheckRoute"] }
 export class HubServer {
   private readonly relaySources: RelaySources;
   private readonly fragmentSockets = new WeakSet<WebSocket>();
@@ -3888,6 +3889,17 @@ export class HubServer {
         } finally { res.off("close", cancel); this.downloads.delete(controller); }
         return;
       }
+      const openFolderRoute = route.match(/^\/api\/conversations\/([A-Za-z0-9_-]+)\/workspace-files\/open$/);
+      if (openFolderRoute && req.method === "POST") {
+        await requireOwner();
+        const { botId } = z.object({ botId: idSchema }).strict().parse(await this.jsonBody(req));
+        const scope = { conversationId: openFolderRoute[1]!, botId };
+        const authorize = () => serial(async () => { await this.store.requireOwner(userId); await this.store.requireMember(userId, scope.conversationId); await this.store.requireBot(botId, scope.conversationId); });
+        await authorize();
+        await this.workspaceFiles.openRoot(scope, AbortSignal.timeout(15_000), authorize, this.options.openFolder ?? openFolder);
+        await this.store.audit("workspace_files.folder_opened", session.deviceId, scope);
+        await reply(200, { ok: true }); return;
+      }
       if (route === "/api/bot-messages/mesh" && (req.method === "GET" || req.method === "POST")) {
         await requireOwner();
         if (req.method === "GET") await reply(200, await this.botMessages.readMesh(userId, validateInQueue));
@@ -4307,6 +4319,13 @@ export class HubServer {
         await this.store.db.serial(async () => { await validateInQueue(); await this.store.requireOwner(userId); });
         await reply(200, route === "/api/projects/repositories" ? await this.githubCli.repositories()
           : { conversations: await this.workspaceRepositories.conversations(await this.store.conversations(userId), botId => this.resolveBotDefaultWorkspace(botId)) });
+        return;
+      }
+      if (route === "/api/projects/folders" && req.method === "GET") {
+        await this.store.db.serial(async () => { await validateInQueue(); await this.store.requireOwner(userId); });
+        const repository = repositoryNameSchema.parse(url.searchParams.get("repository"));
+        await reply(200, { folders: await this.workspaceRepositories.folders(repository, await this.store.conversations(userId), botId => this.resolveBotDefaultWorkspace(botId)),
+          canOpen: !!this.options.openFolder || canOpenFolder() });
         return;
       }
       if ((route === "/api/projects/work" || route === "/api/projects/links") && req.method === "GET") {
