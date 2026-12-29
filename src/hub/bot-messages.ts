@@ -13,7 +13,7 @@ import { hostBalanceResourcesSchema, type HostBalanceResources } from "../client
 import { evaluateHostEngineCandidate, hostBalancePreferencesUpdateSchema, selectBalancedHost, type HostBalanceCandidate, type HostBalancePreference, type HostBalanceSelectionReason } from "../client-protocol/host-balancer.js";
 import { readHostBalanceResources } from "./host-balance-resources.js";
 import { networkCanonical, type NetworkHost } from "../client-protocol/private-network.js";
-import { anyRun, isRunActive, nativeRun, runOutcomeHint, runSummarySchema } from "../client-protocol/run.js";
+import { answerText, anyRun, isRunActive, nativeRun, runOutcomeHint, runSummarySchema } from "../client-protocol/run.js";
 import { hashSecret, parsePublicKey, type HubAuth } from "./auth.js";
 import { HubError, type HubStore } from "./store.js";
 import type { HubAttachments } from "./attachments.js";
@@ -1271,7 +1271,11 @@ export class BotMessages {
       const state = await this.inspectLocalTargetInTransaction(conversationId, botId, messageId, message.created_at), inputId = state.replies?.inputId ?? messageId;
       const delivery = await this.store.db.get<{ status: string }>("SELECT status FROM deliveries WHERE message_id=? AND bot_id=?", [inputId, botId]);
       const reply = delivery && await this.replyStateInTransaction(botId, conversationId, inputId, delivery.status);
-      result.push({ botId, status: state.status, text: reply?.text ?? state.replyExcerpt ?? "", files: reply?.files ?? [], updatedAt: state.updatedAt });
+      const messages = (await this.store.db.all<{ created_at: number; blocks_json: string }>("SELECT created_at,blocks_json FROM messages WHERE conversation_id=? AND author_type='bot' AND author_id=? AND reply_to=? AND status!='deleted' ORDER BY created_at,id LIMIT 200", [conversationId, botId, inputId]))
+        .map(entry => ({ at: entry.created_at, blocks: JSON.parse(entry.blocks_json) as Block[] }));
+      const runs = messages.flatMap(entry => entry.blocks.flatMap(block => { const run = block.type === "card" ? anyRun(block) : undefined; return run ? [run.endedAt ?? run.updatedAt] : []; }));
+      result.push({ botId, status: state.status, text: messages.map(entry => answerText(entry.blocks)).filter(Boolean).join("\n\n") || state.replyExcerpt || "", files: reply?.files ?? [],
+        updatedAt: Math.max(state.updatedAt, ...messages.map(entry => entry.at), ...runs) });
     }
     return result;
   }

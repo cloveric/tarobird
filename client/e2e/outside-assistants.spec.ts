@@ -27,6 +27,9 @@ test("an owner connects Grok Bot, sees its task as a normal conversation and end
     // Claude's servers reach port 443 only: this relay does not do.
     await sheet.getByText("Claude", { exact: true }).click();
     await expect(sheet).toContainText("Claude 只能连 443 端口的地址"); await expect(sheet).not.toContainText(relay);
+    // Icon, words and button of an address stay on one line inside the steps.
+    const offer = sheet.locator('.oa-row[data-way="tailscale"]'), tile = (await offer.locator(".oa-tile").boundingBox())!, action = (await offer.getByRole("button").boundingBox())!;
+    expect(Math.abs(tile.y + tile.height / 2 - action.y - action.height / 2)).toBeLessThan(2);
     await sheet.getByRole("button", { name: "开启 Tailscale 地址", exact: true }).click();
     await expect(sheet.locator(".oa-copy code")).toHaveText(`${TAILSCALE}/mcp`);
     await sheet.getByText("Muse", { exact: true }).click();

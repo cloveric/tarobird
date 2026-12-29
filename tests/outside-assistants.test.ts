@@ -360,14 +360,19 @@ describe("working with Bots", () => {
     expect(engine.mock.calls[0]![0].text).toContain("Check the login page");
     expect((await grok.call("get_task", { conversation_id: task.conversation_id, message_id: task.message_id })).status).toBe("running");
     const waiting = grok.call("get_task", { conversation_id: task.conversation_id, message_id: task.message_id, wait_seconds: 20 });
+    await new Promise(resolve => setTimeout(resolve, 300));
+    const finished = Date.now();
     finish({ text: "The login page works." });
-    expect(await waiting).toMatchObject({ status: "done", replies: [{ bot_id: "alpha", status: "done", text: expect.stringContaining("The login page works.") }] });
+    // Only the answer: the card's own status line is not part of it.
+    const done = await waiting;
+    expect(done).toMatchObject({ status: "done", replies: [{ bot_id: "alpha", status: "done", text: "The login page works." }] });
+    expect(Date.parse(done.replies[0].updated_at)).toBeGreaterThanOrEqual(finished);
     // An ordinary conversation of the owner that knows where it came from.
     const conversation = (await h.hub.store.conversations("owner")).find(entry => entry.id === task.conversation_id) as Conversation;
     expect(conversation.assistant).toEqual({ kind: "grok", name: "Grok Bot" });
     const { messages } = await h.hub.store.listMessages("owner", task.conversation_id), sent = messages.find(message => message.id === task.message_id)!;
     expect([sent.authorType, assistantOrigin(sent.clientMsgId)]).toEqual(["user", { kind: "grok", name: "Grok Bot" }]);
-    expect((await grok.call("read_conversation", { conversation_id: task.conversation_id })).messages).toEqual([expect.objectContaining({ from: "user", text: "Check the login page" }), expect.objectContaining({ from: "ALPHA" })]);
+    expect((await grok.call("read_conversation", { conversation_id: task.conversation_id })).messages).toEqual([expect.objectContaining({ from: "user", text: "Check the login page" }), expect.objectContaining({ from: "ALPHA", text: "The login page works." })]);
     expect((await h.owner.view()).assistants[0]).toMatchObject({ lastTool: "read_conversation" });
   });
   it("hands files over and takes files back", async () => {

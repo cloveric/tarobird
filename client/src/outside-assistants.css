@@ -94,7 +94,6 @@
 .oa-copy > .oa-button { align-self: start; min-height: 30px; height: 30px; }
 .oa-copy > small { grid-column: 1; color: var(--muted); font-size: 12px; }
 .oa-need { display: block; margin: 8px 0 8px; color: var(--muted); font-size: 13px; }
-.oa-steps .oa-card > li { display: block; padding: 0; }
 
 @media (max-width: 760px), (hover: none) and (pointer: coarse) {
   :is(.outside-assistants,.oa-dialog) .oa-button { min-height: 44px; height: 44px; }

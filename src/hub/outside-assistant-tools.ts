@@ -2,11 +2,12 @@ import { createHash, randomBytes } from "node:crypto";
 import { setTimeout as sleep } from "node:timers/promises";
 import { z } from "zod";
 import type { CreateBotInput } from "../client-protocol/bots.js";
-import { blocksText, type Block, type CardElement, type ClientFrame, type Conversation, type Message } from "../client-protocol/index.js";
+import { type Block, type CardElement, type ClientFrame, type Conversation, type Message } from "../client-protocol/index.js";
 import { assistantClientId, type AssistantPermission } from "../client-protocol/outside-assistants.js";
 import { quotaDirectorySchema } from "../client-protocol/engine-quota.js";
 import { scheduleResultSchema, scheduledTasksSchema } from "../client-protocol/schedules.js";
 import { searchPageSchema } from "../client-protocol/search.js";
+import { answerText } from "../client-protocol/run.js";
 import type { TeamworkDetail, TeamworkRun, TeamworkWorkflow } from "../client-protocol/teamwork.js";
 import { terminalOutputSchema, terminalSessionInfoSchema } from "../client-protocol/host-terminal.js";
 import { workspaceChangesSchema, workspaceFileDiffSchema } from "../client-protocol/workspace-diff.js";
@@ -84,7 +85,7 @@ function describeMessage(message: Message, names: ReadonlyMap<string, string>): 
     : block.type === "image" ? [{ file_id: block.attachmentId, name: block.title ?? "image", mime: "image/*" }] : block.type === "audio" ? [{ file_id: block.attachmentId, name: block.name ?? "audio", mime: "audio/*" }] : []);
   const card = message.authorType === "bot" ? openCard(message.blocks) : undefined;
   return { message_id: message.id, from: message.authorType === "bot" ? names.get(message.authorId) ?? message.authorId : message.authorType, ...(message.authorType === "bot" ? { bot_id: message.authorId } : {}),
-    at: time(message.createdAt), ...(message.replyTo ? { reply_to: message.replyTo } : {}), ...(message.status === "complete" ? {} : { status: message.status }), ...cut(blocksText(message.blocks), MESSAGE_CHARS),
+    at: time(message.createdAt), ...(message.replyTo ? { reply_to: message.replyTo } : {}), ...(message.status === "complete" ? {} : { status: message.status }), ...cut(answerText(message.blocks), MESSAGE_CHARS),
     ...(attached.length ? { files: attached } : {}), ...(card ? { waiting_for: describeCard(card) } : {}) };
 }
 
