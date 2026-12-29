@@ -13,7 +13,7 @@ import { blocksText, type Block } from "../../src/client-protocol/index.js";
 import { archiveAcceptanceThreads } from "../../tests/helpers/codex-acceptance.js";
 import { selectConversation, waitForClientOnline } from "./fixtures/mobile.js";
 
-type Observation = { at: number; type: string; method?: string; ok?: boolean; cleared?: boolean; goalPresent?: boolean; goalStatus?: string; status?: string; threadId?: string; turnId?: string; sourceRpcId?: string; goalId?: string; outcome?: string; source?: { rpcId?: string }; items?: Array<{ id: string; sourceRpcId?: string }> };
+type Observation = { at: number; type: string; method?: string; ok?: boolean; cleared?: boolean; goalPresent?: boolean; goalStatus?: string; status?: string; threadId?: string; turnId?: string; sourceRpcId?: string; outcome?: string; source?: { rpcId?: string }; items?: Array<{ id: string; sourceRpcId?: string }> };
 // Exclude the static objective banner as well as thinking/tool panels. The
 // banner repeats user text before any native worker has even started.
 const answerText = (blocks: Block[]) => blocks.flatMap((b) => b.type === "text" ? [b.text] : b.type === "card" ? b.elements.flatMap((e) => e.type === "markdown" && !/^🎯 \*\*(?:目标|Goal):/.test(e.text) ? [e.text] : []) : []).join("\n");
@@ -102,14 +102,13 @@ for (const engine of ["codex", "deepseek"] as const) test(`real ${engine} autono
       await expect.poll(async () => (await observations()).some((o) => o.type === "inbox" && o.items?.some((item) => item.sourceRpcId === requestId)), { timeout: 15_000 }).toBe(true);
       const ordinaryCard = async () => (await snapshot()).messages.find((m) => m.authorType === "bot" && m.replyTo === queued.id);
       await expect.poll(ordinaryCard).toBeTruthy();
-      // Steering reaches the goal's own round, as in the CLI; the ordinary
-      // input behind it stays in the native inbox.
-      await phone.getByRole("textbox", { name: "消息", exact: true }).fill("STEER-GOAL-CANARY 保持原来的主题继续写。");
+      // Explicit steering must never target the goal that is holding this
+      // ordinary input in the native inbox.
+      await phone.getByRole("textbox", { name: "消息", exact: true }).fill("STEER-QUEUED-CANARY 不要改变正在执行的目标。");
       await clickAppAction(phone, "引导当前任务", phone.getByRole("button", { name: "引导当前任务", exact: true }));
-      for (const device of [page, phone]) await expect(device.locator(".steering-receipt.accepted")).toHaveCount(1);
-      expect((await snapshot()).messages.flatMap((m) => m.blocks).filter((b) => b.type === "steering")).toContainEqual(expect.objectContaining({ outcome: "accepted" }));
-      const steers = (await observations()).filter((o) => o.type === "exact-steer-request");
-      expect(steers).toHaveLength(1); expect(steers[0]!.goalId).toBeTruthy(); expect(steers[0]!.sourceRpcId).toBeUndefined();
+      for (const device of [page, phone]) await expect(device.locator(".steering-receipt.rejected")).toContainText("这条消息仍在排队");
+      expect((await snapshot()).messages.flatMap((m) => m.blocks).filter((b) => b.type === "steering")).toContainEqual(expect.objectContaining({ outcome: "rejected", reason: "queued" }));
+      expect((await observations()).filter((o) => o.type === "exact-steer-request")).toHaveLength(0);
       await phone.getByRole("textbox", { name: "消息", exact: true }).fill("");
       const stopAt = Date.now(); await clickAppAction(phone, "停止当前轮次", phone.getByRole("button", { name: "停止当前轮次", exact: true }));
       const stopReceipt = async () => (await observations()).find((o) => o.type === "exact-stop-result" && o.sourceRpcId === requestId);
@@ -143,7 +142,7 @@ for (const engine of ["codex", "deepseek"] as const) test(`real ${engine} autono
       expect((await observations()).some((o) => o.type === "user/message" && o.source?.rpcId === requestId)).toBe(false);
       for (const device of [page, phone]) { await device.reload(); await waitForClientOnline(device); await selectConversation(device, conversation.title); await expect(device.locator(`[data-message-id="${(await reply())!.id}"]`)).toContainText("QUEUE-CLEAR-OK"); }
       receipt = { engine, version, flow, nativeQueuedIdentity: requestId, stopReceipt: await stopReceipt(), queuedPromptNeverConsumed: true,
-        steeringReachedGoalRoundOnly: true,
+        queuedSteeringRejectedOnBothClients: true, noNativeSteeringIntoGoal: true,
         nativeGoalContinuedAfterWithdrawal: true, noGlobalCancelDuringWithdrawal: true, sameNativeSession: true,
         activeOrdinaryCancelledByIdentity: true, subsequentOrdinaryReply: true, bothClientsReloaded: true, physicalDevices: false, native: await observations() };
       return;

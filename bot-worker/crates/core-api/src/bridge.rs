@@ -269,6 +269,8 @@ pub struct BridgeOpenSide {
 
 #[derive(Clone, Default)]
 pub struct BridgeSteer {
+    /// For the turn the engine runs for the conversation's goal.
+    pub goal: bool,
     pub media: Vec<Value>,
     pub scope: ConversationScope,
     pub text: String,
@@ -413,6 +415,10 @@ pub trait CoreBridge {
         false
     }
     async fn session_steer_ready(&self, chat_id: i64, conversation_key: &str) -> Res<bool> {
+        Ok(false)
+    }
+    /// The engine runs a turn for the conversation's goal, and it takes input now.
+    async fn goal_steer_ready(&self, chat_id: i64, conversation_key: &str) -> Res<bool> {
         Ok(false)
     }
     async fn steer_active_turn(&self, input: BridgeSteer) -> Res<bool> {

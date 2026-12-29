@@ -47,6 +47,8 @@ struct Fake {
     vision: Cell<bool>,
     /// Whether the native session can be steered now.
     ready: RefCell<Rc<dyn Fn() -> bool>>,
+    /// Whether the engine runs a turn for the goal now.
+    pursuing: Cell<bool>,
     native: Cell<Option<NativeInputCapability>>,
     /// Runs while the capability of the native session is read.
     during_capability: RefCell<Option<Box<dyn Fn()>>>,
@@ -68,6 +70,9 @@ impl CoreBridge for Fake {
     }
     async fn session_steer_ready(&self, _: i64, _: &str) -> Res<bool> {
         Ok(self.ready.borrow()())
+    }
+    async fn goal_steer_ready(&self, _: i64, _: &str) -> Res<bool> {
+        Ok(self.pursuing.get())
     }
     async fn steer_model_accepts_images(&self, _: i64, _: &str) -> Res<bool> {
         Ok(self.vision.get())
@@ -147,6 +152,7 @@ impl Fixture {
             supports: Cell::new(true),
             vision: Cell::new(false),
             ready: RefCell::new(Rc::new(|| true)),
+            pursuing: Cell::new(false),
             native: Cell::new(None),
             during_capability: RefCell::default(),
             review: RefCell::default(),
@@ -405,7 +411,7 @@ fn rejects_unsupported_idle_changed_runs_and_changed_bindings() {
 }
 
 #[test]
-fn a_goal_is_no_task_but_the_turn_beside_it_is() {
+fn a_goal_between_its_rounds_is_no_task_but_the_turn_beside_it_is() {
     run(async {
         let fixture = Fixture::running("codex").await;
         let goal = fixture.begin(Some("msg_goal"));
@@ -423,6 +429,108 @@ fn a_goal_is_no_task_but_the_turn_beside_it_is() {
         beside.preparing_media.set(false);
         beside.abort_controller.abort();
         assert_eq!(fixture.status().await["reason"], "idle");
+    });
+}
+
+/// A goal of the conversation, and the steers its card has shown.
+fn pursue(fixture: &Fixture, message_id: &str) -> (Rc<ActiveRun>, Rc<RefCell<Vec<SteerInputIdentity>>>) {
+    let (goal, marks) = (fixture.begin(None), Rc::<RefCell<Vec<SteerInputIdentity>>>::default());
+    goal.goal_watch.set(true);
+    goal.goal_message_id.replace(Some(message_id.into()));
+    let marked = marks.clone();
+    goal.mark_steer.replace(Some(Rc::new(move |identity| {
+        marked.borrow_mut().push(identity);
+        Box::pin(async { Ok(()) })
+    })));
+    fixture.bridge.pursuing.set(true);
+    (goal, marks)
+}
+
+#[test]
+fn an_owners_steer_reaches_every_round_of_one_goal_and_its_card() {
+    run(async {
+        let fixture = Fixture::running("codex").await;
+        let (_, marks) = pursue(&fixture, "msg_goal");
+        let status = fixture.status().await;
+        assert_eq!(status["attachmentMode"], "images");
+        // Exact stops go by the source of a run; a goal has its own.
+        assert!(status.prop("sourceMessageId").is_none());
+        let first = with(fixture.request().await, json!({ "requestId": "first" }));
+        assert_eq!(fixture.steer(&first).await, accepted_by("msg_goal"));
+        assert_eq!(fixture.steer(&first).await, accepted_by("msg_goal"));
+        // Between two rounds nothing takes the input. The next one is still the same goal.
+        fixture.bridge.pursuing.set(false);
+        assert_eq!(fixture.status().await["reason"], "idle");
+        assert_eq!(fixture.steer(&with(first.clone(), json!({ "requestId": "gap" }))).await, rejected("stale"));
+        fixture.bridge.pursuing.set(true);
+        assert_eq!(fixture.status().await["targetId"], first["targetId"]);
+        let image = json!([{ "mime": "image/png", "data": "YWJj" }]);
+        assert_eq!(fixture.steer(&with(first.clone(), json!({ "requestId": "second", "media": image }))).await, accepted_by("msg_goal"));
+        let steered = fixture.bridge.steered.borrow();
+        assert_eq!(steered.iter().map(|steer| (steer.goal, steer.media.len())).collect::<Vec<_>>(), [(true, 0), (true, 1)]);
+        let marked: Vec<_> = marks.borrow().iter().map(|mark| mark.request_id.clone()).collect();
+        assert_eq!(marked, ["first", "second"]);
+    });
+}
+
+#[test]
+fn a_steer_goes_to_the_goal_or_to_the_message_whichever_the_engine_runs() {
+    run(async {
+        let fixture = Fixture::running("codex").await;
+        let (_, marks) = pursue(&fixture, "msg_goal");
+        let to_goal = with(fixture.request().await, json!({ "requestId": "goal" }));
+        let beside = Rc::new(ActiveRun::default());
+        beside.source_message_id.replace(Some("msg_beside".into()));
+        fixture.beside_goal.replace(Some(beside));
+        // The message still waits behind the goal's round.
+        assert_eq!(fixture.steer(&to_goal).await, accepted_by("msg_goal"));
+        fixture.bridge.pursuing.set(false);
+        let to_message = with(fixture.request().await, json!({ "requestId": "message" }));
+        assert_eq!(fixture.steer(&to_message).await, accepted_by("msg_beside"));
+        // What was meant for the one never reaches the other.
+        assert_eq!(fixture.steer(&with(to_goal, json!({ "requestId": "goal_late" }))).await, rejected("stale"));
+        fixture.bridge.pursuing.set(true);
+        assert_eq!(fixture.steer(&with(to_message, json!({ "requestId": "message_late" }))).await, rejected("stale"));
+        assert_eq!(fixture.bridge.steered.borrow().iter().map(|steer| steer.goal).collect::<Vec<_>>(), [true, false]);
+        assert_eq!(marks.borrow().len(), 1);
+    });
+}
+
+#[test]
+fn a_stopped_paused_or_replaced_goal_takes_nothing() {
+    run(async {
+        let fixture = Fixture::running("codex").await;
+        let (goal, _) = pursue(&fixture, "msg_goal");
+        let request = fixture.request().await;
+        // Stopped while the binding is read.
+        fixture.during_binding.replace(Some(Box::new(move || goal.abort_controller.abort())));
+        assert_eq!(fixture.steer(&with(request.clone(), json!({ "requestId": "raced" }))).await, rejected("stale"));
+        fixture.during_binding.take();
+        assert_eq!(fixture.status().await["reason"], "idle");
+        assert_eq!(fixture.steer(&with(request.clone(), json!({ "requestId": "stopped" }))).await, rejected("stale"));
+        pursue(&fixture, "msg_next");
+        assert_eq!(fixture.steer(&with(request, json!({ "requestId": "replaced" }))).await, rejected("stale"));
+        let request = with(fixture.request().await, json!({ "requestId": "paused" }));
+        let pause = fixture.runtime.chat_queue.pause(KEY);
+        assert_eq!(fixture.status().await["reason"], "idle");
+        assert_eq!(fixture.steer(&request).await, rejected("stale"));
+        drop(pause);
+        assert_eq!(fixture.steered(), 0);
+    });
+}
+
+#[test]
+fn a_bots_message_never_steers_a_goal() {
+    run(async {
+        let fixture = Fixture::running("codex").await;
+        pursue(&fixture, "msg_goal");
+        same(&fixture.bot_status().await, &json!({ "supported": true, "reason": "no_active_turn" }), "goal");
+        for source in ["msg_turn", "msg_goal"] {
+            let request = with(fixture.bot_request(&format!("bm_{source}")).await, json!({ "sourceMessageId": source }));
+            assert!(request["targetId"].is_string());
+            assert_eq!(fixture.bot_steer(&request).await, rejected("stale"));
+        }
+        assert_eq!(fixture.steered(), 0);
     });
 }
 

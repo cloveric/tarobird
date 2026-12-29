@@ -6,7 +6,7 @@ use tb_js::json::ValueExt;
 use tb_js::time::sleep;
 use tb_js::{AbortSignal, Deferred, JsError, Res, Value};
 
-use super::types::{GoalWatcher, Worker};
+use super::types::{GoalWatcher, Worker, drop_pending_steers};
 use super::wire::to_codex_thread_goal;
 use super::*;
 use crate::omp_rpc_client::{OmpRpcErrorDetails, omp_rpc_command_error};
@@ -202,6 +202,7 @@ impl OmpRpcAdapter {
             goal: RefCell::default(),
             failure: RefCell::default(),
             abort_listener: RefCell::default(),
+            pending_steers: RefCell::default(),
         });
         if let Some(signal) = signal {
             let (worker, watcher_ref) = (worker.clone(), watcher.clone());
@@ -218,6 +219,7 @@ impl OmpRpcAdapter {
             worker.release_watcher(&watcher);
             watcher.abort_scope.abort();
             drop(watcher.abort_listener.take());
+            drop_pending_steers(&watcher.pending_steers, "not_started", None);
             return Err(error);
         }
         watcher.done.promise().await
@@ -247,7 +249,7 @@ impl OmpRpcAdapter {
         let dropped = worker.client.goal("drop", None, None).await;
         if let Some(watcher) = watcher {
             worker.release_watcher(&watcher);
-            watcher.finish(dropped.clone().map(|_| response(session_id.clone(), None)));
+            watcher.finish(dropped.clone().map(|_| response(session_id.clone(), None)), "stopped");
         }
         dropped?;
         worker.touch();
@@ -316,7 +318,7 @@ pub(super) fn settle_watcher(worker: &Worker) {
         Some(goal) if goal.status == GoalStatus::Active => goal,
         goal => {
             worker.release_watcher(&watcher);
-            return watcher.finish(Ok(response(session_id, goal)));
+            return watcher.finish(Ok(response(session_id, goal)), "not_started");
         }
     };
     // The model made no more progress, or could not answer. Nobody watches this goal from here on.
@@ -329,10 +331,11 @@ pub(super) fn settle_watcher(worker: &Worker) {
         };
         worker.release_watcher(&watcher);
         let failure = watcher.failure.take();
-        watcher.finish(match failure {
+        let result = match failure {
             Some(message) if !message.is_empty() => Err(JsError::new(message)),
             _ => Ok(response(session_id, goal)),
-        });
+        };
+        watcher.finish(result, "not_started");
     });
 }
 
@@ -357,6 +360,6 @@ fn stop_watching(worker: &Worker, watcher: &Rc<GoalWatcher>) {
         }
         let result = pausing.await.map(|answer| response(worker.session_key.clone(), goal_in(&worker.session_key, &answer)));
         worker.release_watcher(&watcher);
-        watcher.finish(result);
+        watcher.finish(result, "stopped");
     });
 }

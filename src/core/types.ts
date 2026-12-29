@@ -286,15 +286,11 @@ export interface CoreBridgeLike {
   changePiSession?(input: { chatId: number; conversationKey: string; isCurrentSession?: () => Promise<boolean> } & Pick<PiSessionChange, "expectedSession" | "action" | "value">): Promise<PiSessionResult>;
   stopTask?(input: { chatId: number; conversationKey: string; taskId: string; sourceInputId?: string; isCurrentSession?: () => Promise<boolean> }): Promise<EngineTaskControlResult>;
   recoverSession?(input: { chatId: number; conversationKey: string; token: string; isCurrentSession?: () => Promise<boolean> }): Promise<EngineTaskControlResult>;
-  /** The engine is running a turn for this conversation's goal, and it takes input now. */
-  goalSteerReady?(input: { chatId: number; conversationKey: string }): Promise<boolean>;
   steerActiveTurn?(input: {
     chatId: number;
     messageThreadId?: number;
     conversationKey?: string;
     text: string; media?: import("../client-protocol/steering-media.js").SteerMedia;
-    /** Address the goal's own running turn. */
-    goal?: true;
     isCurrentTurn?: () => boolean;
     throwOnError?: boolean;
     onOutcome?: (outcome: SteeringApplication, meta?: { live?: boolean }) => void; nativeInput?: NativeInputObserver;

@@ -83,13 +83,12 @@ pub fn answer_active_turn(
             });
             let outcome = split.clone();
             let steer = BridgeSteer {
-                media: Vec::new(),
                 scope: ConversationScope::new(stable_core_numeric_id(&key), key.as_str()),
                 text,
                 is_current_turn: Some(is_current_turn),
                 throw_on_error: true,
                 on_outcome: Some(Rc::new(move |application, live| outcome.on_outcome(application, live))),
-                native_input: None,
+                ..BridgeSteer::default()
             };
             let accepted = bridge.steer_active_turn(steer).await?;
             if accepted {

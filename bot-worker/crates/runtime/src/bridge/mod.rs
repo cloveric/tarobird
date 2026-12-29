@@ -260,6 +260,17 @@ impl EngineBridge {
         Ok(AccessDecision::Allow)
     }
 
+    /// The conversation's session, unless its running turn is another conversation's.
+    async fn steerable_session(&self, chat_id: i64, conversation_key: &str) -> Res<Option<String>> {
+        if !self.supports_steering() {
+            return Ok(None);
+        }
+        let scope = scope_of(chat_id, conversation_key);
+        let may_use = self.session_turn_access(&scope).await?;
+        let session = self.sessions().get_existing_session(&scope).await?;
+        Ok(session.filter(|session_id| may_use(session_id) && !self.shared().is_mutating(session_id)))
+    }
+
     /// A conversation may offer, steer or control the native turn of a session
     /// unless another conversation's turn drives it here (a session shared
     /// through "use this session" runs their turns in order).
@@ -735,13 +746,13 @@ impl CoreBridge for EngineBridge {
     }
 
     async fn session_steer_ready(&self, chat_id: i64, conversation_key: &str) -> Res<bool> {
-        if !self.supports_steering() {
-            return Ok(false);
-        }
-        let scope = scope_of(chat_id, conversation_key);
-        let may_use = self.session_turn_access(&scope).await?;
-        let Some(session_id) = self.sessions().get_existing_session(&scope).await? else { return Ok(false) };
-        Ok(may_use(&session_id) && !self.shared().is_mutating(&session_id) && self.adapter().supports_session_steering(&session_id).unwrap_or(true))
+        let session = self.steerable_session(chat_id, conversation_key).await?;
+        Ok(session.is_some_and(|session_id| self.adapter().supports_session_steering(&session_id).unwrap_or(true)))
+    }
+
+    async fn goal_steer_ready(&self, chat_id: i64, conversation_key: &str) -> Res<bool> {
+        let session = self.steerable_session(chat_id, conversation_key).await?;
+        Ok(session.is_some_and(|session_id| self.adapter().supports_goal_steering(&session_id)))
     }
 
     /// Injects a follow-up message into the chat's currently running engine turn
@@ -781,7 +792,7 @@ impl CoreBridge for EngineBridge {
             on_outcome: input.on_outcome.clone(),
             native_input: input.native_input.clone(),
         };
-        self.adapter().steer_active_turn(&session_id, steer).await
+        if input.goal { self.adapter().steer_goal_turn(&session_id, steer).await } else { self.adapter().steer_active_turn(&session_id, steer).await }
     }
 
     async fn can_start_queued_turn(&self, chat_id: i64, conversation_key: &str) -> Res<bool> {
@@ -806,7 +817,9 @@ impl CoreBridge for EngineBridge {
         let scope = scope_of(chat_id, conversation_key);
         let may_use = self.session_turn_access(&scope).await?;
         let session = self.sessions().get_existing_session(&scope).await?;
-        Ok(session.is_some_and(|session_id| may_use(&session_id) && self.adapter().supports_session_steering(&session_id) == Some(true)))
+        let adapter = self.adapter();
+        let ready = |session_id: &str| adapter.supports_session_steering(session_id) == Some(true) || adapter.supports_goal_steering(session_id);
+        Ok(session.is_some_and(|session_id| may_use(&session_id) && ready(&session_id)))
     }
 
     async fn native_input_capability(&self, chat_id: i64, conversation_key: &str) -> Res<Option<NativeInputCapability>> {

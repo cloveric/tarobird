@@ -461,6 +461,10 @@ impl EngineAdapter for DeepSeekHarnessAdapter {
         Some(self.0.supports_session_steering(session_id))
     }
 
+    fn supports_goal_steering(&self, session_id: &str) -> bool {
+        self.0.supports_goal_steering(session_id)
+    }
+
     async fn create_session(&self, _chat_id: i64) -> Res<String> {
         let _operation = self.0.use_harness();
         self.0.ensure_operational(None).await?;
@@ -479,6 +483,10 @@ impl EngineAdapter for DeepSeekHarnessAdapter {
 
     async fn steer_active_turn(&self, session_id: &str, input: SteerInput) -> Res<bool> {
         self.0.steer_active_turn(session_id, input).await
+    }
+
+    async fn steer_goal_turn(&self, session_id: &str, input: SteerInput) -> Res<bool> {
+        self.0.steer_goal_turn(session_id, input).await
     }
 
     async fn list_tasks(&self, session_id: &str) -> Res<TaskSnapshot> {

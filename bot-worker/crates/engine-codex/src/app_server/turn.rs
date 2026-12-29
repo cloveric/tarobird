@@ -253,6 +253,11 @@ impl GoalWatcher {
         }
     }
 
+    /// Nobody has stopped it.
+    pub fn is_pursuing(&self) -> bool {
+        !self.stopping.get() && !self.interactions.signal().is_aborted()
+    }
+
     pub fn is_active_turn(&self, turn_id: &str) -> bool {
         self.active_turn_id.borrow().as_deref() == Some(turn_id)
     }

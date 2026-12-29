@@ -177,8 +177,10 @@ struct Inner {
     review_turns: SharedMap<usize>,
 }
 
-/// Explicit steering is bound to one live run. It never falls back to the queue,
-/// never steers an autonomous goal, and doesn't inherit the automatic 30s window.
+/// Explicit steering is bound to one live run. It never falls back to the queue
+/// and doesn't inherit the automatic 30s window. While the engine runs a turn
+/// for the conversation's goal, the owner's steer reaches that turn, as in the
+/// engine's own CLI; a Bot's never does.
 /// An ordinary input sent to a background-review target is not a steer: it
 /// starts a new foreground turn, reachable only from the review's own
 /// conversation, whose prompt Claude admits natively. Claude may take it into
@@ -222,11 +224,37 @@ impl GatewaySteering {
         (!target.abort_controller.signal().is_aborted() && !target.preparing_media.get()).then_some(target)
     }
 
+    /// The goal the conversation pursues now.
+    fn current_goal(&self, conversation_id: &str) -> Option<Rc<ActiveRun>> {
+        let runtime = &self.0.runtime;
+        let key = build_core_conversation_key(conversation_id, None);
+        if runtime.chat_queue.paused_until(&key).is_some() {
+            return None;
+        }
+        runtime.active_runs.get(&key).filter(|run| run.goal_watch.get() && !run.abort_controller.signal().is_aborted())
+    }
+
+    /// The run the owner's input may be merged into now: the goal while the
+    /// engine runs a turn for it, else the ordinary turn. A message that waits
+    /// behind the goal's turn is not running.
+    async fn owner_target(&self, conversation_id: &str) -> Res<Option<Rc<ActiveRun>>> {
+        if let Some(goal) = self.current_goal(conversation_id) {
+            let (chat_id, key) = Self::chat(conversation_id);
+            if self.0.bridge.goal_steer_ready(chat_id, &key).await? && self.is_current(conversation_id, &goal)() {
+                return Ok(Some(goal));
+            }
+        }
+        Ok(self.current(conversation_id))
+    }
+
     /// A queued next turn must never inherit text meant for the run that just
     /// ended.
     fn is_current(&self, conversation_id: &str, run: &Rc<ActiveRun>) -> Rc<dyn Fn() -> bool> {
         let (steering, conversation_id, run) = (self.clone(), conversation_id.to_owned(), run.clone());
-        Rc::new(move || steering.current(&conversation_id).is_some_and(|current| Rc::ptr_eq(&current, &run)))
+        Rc::new(move || {
+            let current = if run.goal_watch.get() { steering.current_goal(&conversation_id) } else { steering.current(&conversation_id) };
+            current.is_some_and(|current| Rc::ptr_eq(&current, &run))
+        })
     }
 
     fn token(&self, run: &Rc<ActiveRun>) -> String {
@@ -508,13 +536,12 @@ impl GatewaySteering {
         });
         let outcome = split.clone();
         let steer = BridgeSteer {
-            media: Vec::new(),
             scope: Self::scope(conversation_id),
             text: bot_steer_text(&call["source"], text(call, "text")),
             is_current_turn: Some(is_current_turn),
             throw_on_error: true,
             on_outcome: Some(Rc::new(move |application, live| outcome.on_outcome(application, live))),
-            native_input: None,
+            ..BridgeSteer::default()
         };
         let sent = async {
             let accepted = bridge.steer_active_turn(steer).await?;
@@ -555,7 +582,7 @@ impl GatewaySteering {
             capability["sendNow"] = false.into();
             capability
         };
-        let run = self.current(conversation_id);
+        let run = self.owner_target(conversation_id).await?;
         if run.is_none()
             && steers
             && request.prop("backgroundReview").is_some()
@@ -669,11 +696,12 @@ impl GatewaySteering {
         let input = InputId::read(call)?;
         let conversation_id = input.conversation_id.as_str();
         let mode = call.str_prop("mode");
+        let run = self.owner_target(conversation_id).await?;
         let media = call.arr_prop("media").map(Vec::as_slice).unwrap_or_default();
         if !media.is_empty() {
             let Some(kind) = self.media_kind() else { return Ok(rejected("unsupported")) };
             let text = call.str_prop("text").unwrap_or("").trim_start();
-            if self.current(conversation_id).is_none()
+            if run.is_none()
                 || self.0.review_turns.has(conversation_id)
                 || call.str_prop("queueAttemptId").is_some()
                 || text.starts_with('/')
@@ -686,7 +714,7 @@ impl GatewaySteering {
         }
         // A review target never matches a run token. Without a live run it can
         // only start a new turn; with one, the caller's status is outdated.
-        let Some(run) = self.current(conversation_id) else {
+        let Some(run) = run else {
             let new_turn = mode == Some("message") && call.prop("messageId").is_some();
             return if new_turn { self.send_to_review(call).await } else { Ok(rejected("stale")) };
         };
@@ -705,7 +733,8 @@ impl GatewaySteering {
         }
         // Which run may now contain this input: the Hub stops design.open there
         // from reaching the run's original device until adoption is proven.
-        let source = valid_id(run.source_message_id.borrow().clone());
+        let goal = run.goal_watch.get();
+        let source = valid_id(if goal { run.goal_message_id.borrow().clone() } else { run.source_message_id.borrow().clone() });
         let reply_to = valid_id(run.reply_to_message_id.borrow().clone());
         let (chat_id, key) = Self::chat(conversation_id);
         if mode.is_some() && !(self.negotiated(NATIVE_INPUT_CAPABILITY) && bridge.native_input_capability(chat_id, &key).await?.is_some()) {
@@ -746,6 +775,7 @@ impl GatewaySteering {
         let (outcome, progress) = (split.clone(), split.clone());
         let mut steer = BridgeSteer {
             scope: Self::scope(conversation_id),
+            goal,
             text: steer_text,
             media: media.to_vec(),
             is_current_turn: Some(is_current_turn),

@@ -4827,16 +4827,6 @@ export class CodexAppServerAdapter implements CodexAdapter {
     return Boolean(this.pendingTurns.get(sessionId)?.turnId && this.child?.stdin);
   }
 
-  supportsGoalSteering(sessionId: string): boolean {
-    return Boolean(this.goalTurnId(sessionId) && this.child?.stdin);
-  }
-
-  /** The turn Codex started for this thread's goal, while it can still take input. */
-  private goalTurnId(threadId: string): string | undefined {
-    const watcher = this.goalWatchers.get(threadId);
-    return watcher && !watcher.stopping && !watcher.interactionAbortController.signal.aborted ? watcher.activeTurnId : undefined;
-  }
-
   /**
    * Inject additional user input into this session's currently running turn
    * (verified protocol method: turn/steer, requires threadId + expectedTurnId
@@ -4849,15 +4839,15 @@ export class CodexAppServerAdapter implements CodexAdapter {
    * so a brand-new chat whose first turn has not persisted a binding yet
    * simply misses here and queues normally.
    */
-  async steerActiveTurn(sessionId: string, input: { text: string; goal?: true; media?: import("../client-protocol/steering-media.js").SteerMedia; throwOnError?: boolean }): Promise<boolean> {
-    const turnId = input.goal ? this.goalTurnId(sessionId) : this.pendingTurns.get(sessionId)?.turnId;
-    if (!turnId || !this.child?.stdin) {
+  async steerActiveTurn(sessionId: string, input: { text: string; media?: import("../client-protocol/steering-media.js").SteerMedia; throwOnError?: boolean }): Promise<boolean> {
+    const pending = this.pendingTurns.get(sessionId);
+    if (!pending?.turnId || !this.child?.stdin) {
       return false;
     }
     try {
       await this.request("turn/steer", {
         threadId: sessionId,
-        expectedTurnId: turnId,
+        expectedTurnId: pending.turnId,
         input: [
           ...(input.text.trim() ? [{ type: "text", text: input.text }] : []),
           ...(input.media ?? []).map(({ mime, data }) => ({ type: "image", url: `data:${mime};base64,${data}` })),

@@ -2208,39 +2208,6 @@ describe("Issue #83: oh-my-pi (omp) RPC engine integration", () => {
     await adapter.destroy();
   });
 
-  it("steers omp's own goal run and reports whether it was taken", async () => {
-    const dir = await mkdtemp(path.join(os.tmpdir(), "omp-goal-steer-"));
-    dirs.push(dir);
-    let proc!: FakeOmpProcess, goal: Record<string, unknown> | null = null;
-    const adapter = new OmpRpcAdapter({ launch: { command: "omp", args: [] }, workspacePath: dir, stateDir: dir, childEnv: {}, spawnFn: () => {
-      proc = new FakeOmpProcess((cmd, p) => {
-        const reply = (data: unknown) => p.send({ id: cmd.id, type: "response", command: cmd.type, success: true, data });
-        if (cmd.type === "get_state") return reply({ ...defaultState(), isSettled: goal === null, isStreaming: goal !== null });
-        if (cmd.type === "open_session") return reply({ cancelled: false, resumed: false, sessionId: "s-goal" });
-        if (cmd.type === "goal") {
-          goal = cmd.op === "create" ? { objective: cmd.objective, status: "active", tokenBudget: null, tokensUsed: 0, timeUsedSeconds: 0 } : cmd.op === "drop" ? null : goal;
-          return reply({ goal });
-        }
-        reply({});
-      });
-      queueMicrotask(() => proc.send({ type: "ready", protocolVersion: 1, supportedProtocolVersions: [1, 2], maxFrameBytes: 1048576 }));
-      return proc as never;
-    } });
-    const watch = adapter.watchThreadGoal("conv-goal", { objective: "Keep going" });
-    await vi.waitFor(() => expect(adapter.supportsGoalSteering("conv-goal")).toBe(true));
-    expect(adapter.supportsSessionSteering("conv-goal")).toBe(false);
-    const outcomes: unknown[] = [], steer = (text: string) => adapter.steerActiveTurn("conv-goal", { text, goal: true, onOutcome: (outcome, meta) => outcomes.push([text, outcome.status, meta?.live]) });
-    expect(await steer("use staging")).toBe(true);
-    expect(proc.received).toContainEqual(expect.objectContaining({ type: "steer", message: "use staging" }));
-    proc.send({ type: "message_start", messageId: "u1", message: { role: "user", content: [{ type: "text", text: "use staging" }], timestamp: 1 } });
-    await vi.waitFor(() => expect(outcomes).toEqual([["use staging", "applied", true]]));
-    expect(await steer("too late")).toBe(true);
-    await adapter.clearThreadGoal("conv-goal"); await watch;
-    await vi.waitFor(() => expect(outcomes[1]).toEqual(["too late", "dropped", undefined]));
-    expect(adapter.supportsGoalSteering("conv-goal")).toBe(false);
-    await adapter.destroy();
-  });
-
   it("Bug #13: fatal OmpFrameError rejects pending commands immediately instead of swallowing as expected exit", async () => {
     const dir = await mkdtemp(path.join(os.tmpdir(), "omp-frame-err-"));
     dirs.push(dir);

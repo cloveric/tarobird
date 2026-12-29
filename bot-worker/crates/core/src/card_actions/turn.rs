@@ -128,12 +128,7 @@ impl CardTurn {
         if let Some(active) = self.runtime.active_runs.get(&scope.conversation_key).filter(|active| active.abort_controller.same(controller)) {
             active.has_run_card.set(run_card.is_some());
             *active.split_run_card.borrow_mut() = run_card.clone().map(split_of);
-            *active.mark_steer.borrow_mut() = run_card.clone().map(|card| -> tb_core_api::MarkSteer {
-                Rc::new(move |input| {
-                    let card = card.clone();
-                    Box::pin(async move { card.mark_steer(input).await })
-                })
-            });
+            *active.mark_steer.borrow_mut() = run_card.as_ref().map(crate::run_card::marks_steers);
         }
         let scoped_runs = Rc::new(create_scoped_run_presentation(ScopedRunContext {
             channel: self.channel.clone(),

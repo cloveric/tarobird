@@ -92,6 +92,7 @@ impl<A: Clone + 'static, R: 'static> Script<A, R> {
 pub struct Adapter {
     pub send: Script<(String, UserMessageInput), Reply<AdapterResponse>>,
     pub steer: Script<(String, SteerInput), Reply<bool>>,
+    pub steer_goal: Script<(String, SteerInput), Reply<bool>>,
     pub control_input: Script<(String, String, NativeInputAction), Reply<NativeInputControlResult>>,
     pub tasks: Script<String, Reply<TaskSnapshot>>,
     pub restart_tasks: Script<String, Reply<Vec<EngineTask>>>,
@@ -116,6 +117,7 @@ pub struct Adapter {
     pub capability: Cell<Option<NativeInputCapability>>,
     pub steers_in_flight: Cell<bool>,
     pub session_steering: Cell<Option<bool>>,
+    pub goal_steering: Cell<bool>,
     pub input_blocked: Cell<bool>,
     pub interruptible_history: Cell<bool>,
     pub no_turn_env: Cell<bool>,
@@ -185,6 +187,9 @@ impl EngineAdapter for Adapter {
     fn supports_session_steering(&self, _: &str) -> Option<bool> {
         self.session_steering.get()
     }
+    fn supports_goal_steering(&self, _: &str) -> bool {
+        self.goal_steering.get()
+    }
     fn is_session_input_blocked(&self, _: &str) -> bool {
         self.input_blocked.get()
     }
@@ -206,6 +211,9 @@ impl EngineAdapter for Adapter {
     }
     async fn steer_active_turn(&self, session_id: &str, input: SteerInput) -> Res<bool> {
         self.steer.call((session_id.to_owned(), input)).await
+    }
+    async fn steer_goal_turn(&self, session_id: &str, input: SteerInput) -> Res<bool> {
+        self.steer_goal.call((session_id.to_owned(), input)).await
     }
     async fn control_native_input(&self, session_id: &str, input_id: &str, action: NativeInputAction) -> Res<NativeInputControlResult> {
         self.control_input.call((session_id.to_owned(), input_id.to_owned(), action)).await

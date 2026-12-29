@@ -111,6 +111,10 @@ pub trait EngineAdapter {
     fn supports_session_steering(&self, session_id: &str) -> Option<bool> {
         None
     }
+    /// The engine runs a turn of its own for the session's goal, and that turn takes input now.
+    fn supports_goal_steering(&self, session_id: &str) -> bool {
+        false
+    }
     fn is_session_input_blocked(&self, session_id: &str) -> bool {
         false
     }
@@ -126,6 +130,10 @@ pub trait EngineAdapter {
     }
     async fn steer_active_turn(&self, session_id: &str, input: SteerInput) -> Res<bool> {
         missing(Method::SteerActiveTurn)
+    }
+    /// Adds input to the turn that `supports_goal_steering` is about, never to one that a message started.
+    async fn steer_goal_turn(&self, session_id: &str, input: SteerInput) -> Res<bool> {
+        if input.throw_on_error { Err(errors::steering_rejected("unsupported")) } else { Ok(false) }
     }
     fn steer_model_accepts_images(&self, _session_id: &str) -> bool {
         false

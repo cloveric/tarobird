@@ -19,7 +19,7 @@ use super::parse::{abort_error, deepseek_transient_retry_reason, object, whole};
 use super::state::{PendingTurn, clear};
 use super::stream::text_event;
 use super::{Adapter, DEEPSEEK_HARNESS_SEARCH_TOOL_NOTE, resolved};
-use crate::deepseek_app_tools::{DeepSeekAppToolBinding, DeepSeekPromptSteer, DeepSeekPromptStop, DeepSeekSteerInput};
+use crate::deepseek_app_tools::{DeepSeekAppToolBinding, DeepSeekPromptSteer, DeepSeekPromptStop, DeepSeekSteerInput, DeepSeekSteerTarget};
 use crate::deepseek_harness_failure::{FailureEvidence, FailureOrigin, run_failure};
 use crate::deepseek_harness_protocol::RPC_ERROR;
 
@@ -201,9 +201,40 @@ impl Adapter {
         }
         let open = self.open_turn(session_id).filter(|turn| pending.active_turns.borrow().contains(turn));
         let Some(expected_turn) = open else { return reject("stale") };
+        self.steer_open_turn(session_id, DeepSeekSteerTarget::Prompt(pending.claim.id.clone()), expected_turn, input).await
+    }
+
+    /// The goal of the session and its round that runs now.
+    fn goal_round(&self, session_id: &str) -> Option<(String, i64)> {
+        let watcher = self.watcher(session_id).filter(|watcher| !watcher.settled.get() && !watcher.abort.signal().is_aborted())?;
+        let turn = self.open_turn(session_id).filter(|turn| watcher.active_turns.borrow().contains(turn))?;
+        let goal_id = watcher.goal_id.borrow().clone()?;
+        Some((goal_id, turn))
+    }
+
+    pub(super) fn supports_goal_steering(&self, session_id: &str) -> bool {
+        !self.recovering.get() && self.gateway().steers_prompts() && self.goal_round(session_id).is_some()
+    }
+
+    pub(super) async fn steer_goal_turn(&self, session_id: &str, input: SteerInput) -> Res<bool> {
+        let _operation = self.use_harness();
+        self.assert_usable()?;
+        let reject = |reason| if input.throw_on_error { Err(steering_rejected(reason)) } else { Ok(false) };
+        let Some((goal_id, expected_turn)) = self.goal_round(session_id) else { return reject("stale") };
+        if self.recovering.get() {
+            return reject("not_ready");
+        }
+        if !self.gateway().steers_prompts() {
+            return reject("unsupported");
+        }
+        self.steer_open_turn(session_id, DeepSeekSteerTarget::Goal(goal_id), expected_turn, input).await
+    }
+
+    async fn steer_open_turn(&self, session_id: &str, target: DeepSeekSteerTarget, expected_turn: i64, input: SteerInput) -> Res<bool> {
+        let reject = |reason| if input.throw_on_error { Err(steering_rejected(reason)) } else { Ok(false) };
         let receipt = self.gateway().steer_prompt(DeepSeekSteerInput {
             session_id: session_id.to_owned(),
-            source_rpc_id: pending.claim.id.clone(),
+            target,
             expected_turn,
             request_id: hash::uuid(),
             text: input.text.clone(),

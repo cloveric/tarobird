@@ -897,11 +897,7 @@ impl DeepSeekHarnessGateway for Gateway {
         self.steers
     }
     async fn steer_prompt(&self, input: DeepSeekSteerInput) -> Res<DeepSeekPromptSteer> {
-        let payload = json!({
-            "sessionId": input.session_id, "sourceRpcId": input.source_rpc_id, "expectedTurn": input.expected_turn,
-            "requestId": input.request_id, "text": input.text, "clientTimeZone": input.client_time_zone,
-        });
-        let answer = self.ask("@steerPrompt", payload).await?;
+        let answer = self.ask("@steerPrompt", input.to_value()).await?;
         DeepSeekPromptSteer::of(Some(&answer))
     }
     fn pauses_goals_for_budget(&self) -> bool {

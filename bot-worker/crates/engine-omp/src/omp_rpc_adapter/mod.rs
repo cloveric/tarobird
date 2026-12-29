@@ -365,14 +365,16 @@ impl EngineAdapter for OmpRpcAdapter {
     }
 
     fn steer_model_accepts_images(&self, session_id: &str) -> bool {
-        self.live_worker(session_id).is_some_and(|worker| {
-            worker.state().prop("model").and_then(|model| model.arr_prop("input")).is_some_and(|kinds| kinds.iter().any(|k| k.as_str() == Some("image")))
-        })
+        self.live_worker(session_id).is_some_and(|worker| worker.model_accepts_images())
     }
 
     fn supports_session_steering(&self, session_id: &str) -> Option<bool> {
         let turn = self.live_worker(session_id).and_then(|worker| worker.active_turn());
         Some(turn.is_some_and(|turn| turn.session_publication.borrow().is_some() && !turn.is_over()))
+    }
+
+    fn supports_goal_steering(&self, session_id: &str) -> bool {
+        self.live_worker(session_id).is_some_and(|worker| worker.steerable_goal().is_some())
     }
 
     fn has_pending_native_work(&self) -> bool {
@@ -414,6 +416,11 @@ impl EngineAdapter for OmpRpcAdapter {
     async fn steer_active_turn(&self, session_id: &str, input: SteerInput) -> Res<bool> {
         let session_id = session_id.to_owned();
         start!(self, steer_turn(session_id, input)).await
+    }
+
+    async fn steer_goal_turn(&self, session_id: &str, input: SteerInput) -> Res<bool> {
+        let session_id = session_id.to_owned();
+        start!(self, steer_goal(session_id, input)).await
     }
 
     fn advertised_commands(&self) -> Option<Vec<(String, String)>> {

@@ -2550,10 +2550,13 @@ and the existing network/run/delete suites listed in that audit.
   ordinary `messages send/wait` path. See [delivery receipts](client/bot-delivery-receipts-2026-10-30.md);
   regression `host-cli-steering-delivery` covers real CLI/Hub/Gateway and
   late adoption readback, alongside `host-cli-tasks` and Bot-message suites.
-  Native boundary: `live-deepseek-steer-boundary`. [Evidence](client/deepseek-steering-2026-10-04.md).
-  Running goal: the owner's steer reaches the goal's own turn as in each CLI
-  (`goalSteerReady` → `supportsGoalSteering` → `steerActiveTurn({ goal: true })`);
-  regressions `gateway-steering`, and `goal-steer-real-cli` with the installed CLIs.
+  Native boundary: `live-deepseek-steer-boundary`; queued-goal rejection in
+  `live-goal` queued-stop. [Evidence](client/deepseek-steering-2026-10-04.md).
+  Running goal: only the native Bot worker lets the owner's steer reach the
+  goal's own turn, as each CLI does (`bot-worker/crates/gateway/src/steering.rs`
+  `owner_target` → `goal_steer_ready` → `steer_goal_turn` of Codex, DeepSeek and
+  OMP; Claude, Antigravity and OpenCode run `/goal` as an ordinary turn).
+  Regressions: `tests/steering.rs` of `tb-gateway` and the engine crates' tests.
 
 - Claude input during an owned background-result review uses the opt-in
   `claude.native-input.review.v1` target and the existing steering transcript.

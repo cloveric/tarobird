@@ -699,3 +699,38 @@ fn resuming_after_follow_preserves_a_non_standard_cli_default() {
         assert!(turn.await.is_err());
     });
 }
+
+#[test]
+fn a_steer_for_the_goal_names_the_goals_own_turn() {
+    use tb_engine_api::SteerInput;
+    run(async {
+        let steer = |text: &str| SteerInput { media: Vec::new(), text: text.into(), throw_on_error: true, on_outcome: None, native_input: None };
+        let peer = Peer::default();
+        let engine = adapter(&peer);
+        turn(&peer, &engine, "goal", says("hello")).0.await.unwrap();
+        engine.pretend_goal("goal");
+        let round = |event: &str, id: &str| peer.notifies(&format!("turn/{event}"), json!({ "threadId": "goal", "turn": { "id": id, "status": "completed" } }));
+        assert!(!engine.supports_goal_steering("goal") && !engine.steer_goal_turn("goal", steer("too early")).await.unwrap());
+        round("started", "round-1");
+        settle().await;
+        // The goal's turn is not that of a message.
+        assert!(engine.supports_goal_steering("goal") && engine.supports_session_steering("goal") == Some(false));
+        assert!(!engine.steer_active_turn("goal", steer("for a message")).await.unwrap());
+        assert!(engine.steer_goal_turn("goal", steer("new direction")).await.unwrap());
+        round("completed", "round-1");
+        settle().await;
+        assert!(!engine.supports_goal_steering("goal") && !engine.steer_goal_turn("goal", steer("in between")).await.unwrap());
+        round("started", "round-2");
+        settle().await;
+        assert!(engine.steer_goal_turn("goal", steer("once more")).await.unwrap());
+        let sent: Vec<_> = peer.requests("turn/steer").iter().map(|request| request["params"].clone()).collect();
+        assert_eq!(
+            sent,
+            [("round-1", "new direction"), ("round-2", "once more")]
+                .map(|(turn, text)| { json!({ "threadId": "goal", "expectedTurnId": turn, "input": [{ "type": "text", "text": text }] }) })
+        );
+        engine.goal_watcher("goal").unwrap().stopping.set(true);
+        assert!(!engine.supports_goal_steering("goal") && !engine.steer_goal_turn("goal", steer("stopped")).await.unwrap());
+        assert_eq!(peer.requests("turn/steer").len(), 2);
+    });
+}

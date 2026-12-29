@@ -51,31 +51,6 @@ function fixture() {
 afterEach(() => { vi.useRealTimers(); vi.restoreAllMocks(); });
 
 describe("Codex native goal protocol alignment", () => {
-  it("steers the turn Codex runs for the goal, and only while it runs", async () => {
-    const f = fixture();
-    try {
-      (f.adapter as unknown as { child: unknown }).child = { stdin: {} };
-      const watch = f.watching(); await flush();
-      expect(f.adapter.supportsGoalSteering(THREAD)).toBe(false);
-      expect(await f.adapter.steerActiveTurn(THREAD, { text: "early", goal: true })).toBe(false);
-      f.emit("turn/started", { turn: { id: "goal-turn-1" } });
-      expect(f.adapter.supportsGoalSteering(THREAD)).toBe(true);
-      expect(f.adapter.supportsSessionSteering(THREAD)).toBe(false);
-      expect(await f.adapter.steerActiveTurn(THREAD, { text: "ordinary target" })).toBe(false);
-      expect(await f.adapter.steerActiveTurn(THREAD, { text: "use staging", goal: true })).toBe(true);
-      f.emit("turn/completed", { turn: { id: "goal-turn-1", status: "completed", items: [] } });
-      expect(f.adapter.supportsGoalSteering(THREAD)).toBe(false);
-      f.emit("turn/started", { turn: { id: "goal-turn-2" } });
-      expect(await f.adapter.steerActiveTurn(THREAD, { text: "next round", goal: true })).toBe(true);
-      expect(f.request.mock.calls.filter(([method]) => method === "turn/steer").map(([, params]) => params)).toEqual([
-        { threadId: THREAD, expectedTurnId: "goal-turn-1", input: [{ type: "text", text: "use staging" }] },
-        { threadId: THREAD, expectedTurnId: "goal-turn-2", input: [{ type: "text", text: "next round" }] },
-      ]);
-      await f.adapter.clearThreadGoal(THREAD); await watch;
-      expect(f.adapter.supportsGoalSteering(THREAD)).toBe(false);
-    } finally { (f.adapter as unknown as { child: unknown }).child = null; f.adapter.destroy(); }
-  });
-
   it.each(["active", "paused", "blocked", "usageLimited", "budgetLimited", "complete"])("reads native %s without inventing an empty goal", async status => {
     const f = fixture();
     try { f.setRecord(goal(status)); expect((await f.adapter.getThreadGoal(THREAD)).goal).toEqual(goal(status)); }

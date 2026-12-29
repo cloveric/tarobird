@@ -44,6 +44,8 @@ pub struct GoalWatcher {
     /// Why the last answer of the model failed.
     pub failure: RefCell<Option<String>>,
     pub abort_listener: RefCell<Option<ListenerGuard>>,
+    /// Input for the goal's own run that omp has not taken yet.
+    pub pending_steers: RefCell<Vec<Rc<PendingSteer>>>,
 }
 
 impl GoalWatcher {
@@ -51,10 +53,23 @@ impl GoalWatcher {
         self.goal.borrow().as_ref().and_then(Option::as_ref).is_some_and(|goal| goal.status == GoalStatus::Active)
     }
 
-    pub fn finish(&self, result: Res<ThreadGoalResponse>) {
+    /// `left` says why omp never took the input that still waits.
+    pub fn finish(&self, result: Res<ThreadGoalResponse>, left: &str) {
         self.abort_scope.abort();
         drop(self.abort_listener.take());
+        drop_pending_steers(&self.pending_steers, left, None);
         self.done.settle(result);
+    }
+}
+
+/// The run ends without the messages that OMP accepted but did not use.
+/// `reason` is `stopped`, `turn_failed`, `not_started` or `engine_exit`.
+pub fn drop_pending_steers(steers: &RefCell<Vec<Rc<PendingSteer>>>, reason: &str, live: Option<bool>) {
+    let steers = steers.borrow().clone();
+    for steer in steers.iter().filter(|steer| steer.confirmed.get()) {
+        if !steer.settled.get() {
+            steer.dropped(reason, live);
+        }
     }
 }
 
@@ -309,6 +324,17 @@ impl OmpWorker {
 
     pub fn is_live(&self) -> bool {
         !self.closed.get() && self.client.alive()
+    }
+
+    pub fn model_accepts_images(&self) -> bool {
+        self.state().prop("model").and_then(|model| model.arr_prop("input")).is_some_and(|kinds| kinds.iter().any(|kind| kind.as_str() == Some("image")))
+    }
+
+    /// The goal that OMP works on, unless the run also answers a message.
+    pub fn steerable_goal(&self) -> Option<Rc<GoalWatcher>> {
+        let watcher = self.unsettled_watcher().filter(|_| self.is_live() && self.active_turn().is_none())?;
+        let has_goal = matches!(&*watcher.goal.borrow(), Some(Some(_)));
+        has_goal.then_some(watcher)
     }
 
     pub fn state(&self) -> Rc<Value> {

@@ -12,7 +12,7 @@ use tb_locale::host_t;
 use tokio::time::Instant;
 
 use super::goals::settle_watcher;
-use super::types::{ActiveOmpTurn, HistoryInput, PendingSteer, PromptResult, UserEvent, Worker};
+use super::types::{ActiveOmpTurn, HistoryInput, PendingSteer, PromptResult, UserEvent, Worker, drop_pending_steers};
 use super::wire::{BranchEntry, Entries, PriorEntries, extract_message_text, is_deep_strict_equal, prepare_attachments};
 use super::worker::HeldWorker;
 use super::*;
@@ -90,17 +90,6 @@ impl OmpRpcAdapter {
         self.abort_active_turn(worker, turn);
     }
 
-    /// The turn ends without the messages that OMP accepted but did not use.
-    /// `reason` is `stopped`, `turn_failed`, `not_started` or `engine_exit`.
-    pub(super) fn drop_pending_steers(&self, turn: &ActiveOmpTurn, reason: &str, live: Option<bool>) {
-        let steers = turn.pending_steers.borrow().clone();
-        for steer in steers.iter().filter(|steer| steer.confirmed.get()) {
-            if !steer.settled.get() {
-                steer.dropped(reason, live);
-            }
-        }
-    }
-
     /// OMP may adopt a steering message without announcing it. The finished
     /// transcript is the proof.
     fn reconcile_steers_from_history(&self, turn: &ActiveOmpTurn, branch: &[BranchEntry]) {
@@ -143,7 +132,7 @@ impl OmpRpcAdapter {
         }
         turn.clear_timers();
         turn.abort_scope.abort();
-        self.drop_pending_steers(turn, "stopped", None);
+        drop_pending_steers(&turn.pending_steers, "stopped", None);
         let (owner, target, aborted) = (turn.clone(), worker.clone(), worker.client.abort_and_restore_queue());
         tb_js::spawn(async move {
             if let Err(error) = aborted.await
@@ -368,7 +357,7 @@ impl OmpRpcAdapter {
                 // Synchronous local slash command completed without invoking agent.
                 if invoked == Some(false) && !turn.settled.get() && !turn.finalizing.get() {
                     turn.settled.set(true);
-                    self.drop_pending_steers(&turn, "not_started", None);
+                    drop_pending_steers(&turn.pending_steers, "not_started", None);
                     worker.release_turn(&turn);
                     worker.touch();
                     let text = self.present_command_output(&turn.joined_command_output());
@@ -383,7 +372,7 @@ impl OmpRpcAdapter {
             Err(error) => {
                 if !turn.settled.get() && !turn.finalizing.get() {
                     turn.settled.set(true);
-                    self.drop_pending_steers(&turn, "turn_failed", None);
+                    drop_pending_steers(&turn.pending_steers, "turn_failed", None);
                     worker.release_turn(&turn);
                     turn.reject(errors::with_failed_turn_usage(error, turn.usage.borrow().as_ref()));
                 }
@@ -483,45 +472,25 @@ impl OmpRpcAdapter {
         {
             *history.user_event.borrow_mut() = UserEvent::Unclear;
         }
-        if !input.media.is_empty()
-            && !worker
-                .state()
-                .prop("model")
-                .and_then(|model| model.arr_prop("input"))
-                .is_some_and(|kinds| kinds.iter().any(|kind| kind.as_str() == Some("image")))
-        {
+        if !input.media.is_empty() && !worker.model_accepts_images() {
             return reject("unsupported");
         }
-        let images = input.media.iter().map(|item| obj! { "type": "image", "mimeType": &item["mime"], "data": &item["data"] }).collect();
-        let entry = PendingSteer::new(input.text.clone(), input.on_outcome.clone());
-        // Register before awaiting steer() so a synchronous message_start arriving in the same stdout chunk is never missed.
-        turn.pending_steers.borrow_mut().push(entry.clone());
-        match worker.client.steer(&input.text, images, None).await {
-            Ok(()) => {
-                entry.confirmed.set(true);
-                if entry.settled.get() {
-                    return Ok(true);
-                }
-                if turn.settled.get() || turn.aborting.get() {
-                    entry.dropped(if turn.aborting.get() { "stopped" } else { "not_started" }, None);
-                    return Ok(false);
-                }
-                Ok(true)
-            }
-            Err(error) => {
-                turn.pending_steers.borrow_mut().retain(|steer| !Rc::ptr_eq(steer, &entry));
-                if error.is(OMP_RPC_COMMAND_ERROR) {
-                    return reject(if matches!(error.code(), Some("session_idle" | "no_active_turn")) { "stale" } else { "not_ready" });
-                }
-                if input.throw_on_error {
-                    return Err(error);
-                }
-                if !entry.settled.get() {
-                    entry.dropped("turn_failed", None);
-                }
-                Ok(false)
-            }
+        let ended = || if turn.aborting.get() { Some("stopped") } else { turn.settled.get().then_some("not_started") };
+        send_steer(&worker, &turn.pending_steers, ended, input).await
+    }
+
+    /// Steers the run that OMP does for the session's goal.
+    pub(super) async fn steer_goal(self, session_id: String, input: SteerInput) -> Res<bool> {
+        let reject = |reason: &'static str| if input.throw_on_error { Err(errors::steering_rejected(reason)) } else { Ok(false) };
+        let running = self.live_worker(&session_id).and_then(|worker| Some((worker.steerable_goal()?, worker)));
+        let Some((watcher, worker)) = running else { return reject("stale") };
+        if trim(&input.text).is_empty() {
+            return reject("not_ready");
         }
+        if !input.media.is_empty() && !worker.model_accepts_images() {
+            return reject("unsupported");
+        }
+        send_steer(&worker, &watcher.pending_steers, || watcher.settled.get().then_some("not_started"), input).await
     }
 
     /// Queue 1: Steer an active OMP turn natively.
@@ -583,7 +552,7 @@ impl OmpRpcAdapter {
             _ => None,
         };
         if let Some((reason, error)) = failure {
-            self.drop_pending_steers(turn, reason, None);
+            drop_pending_steers(&turn.pending_steers, reason, None);
             turn.settled.set(true);
             worker.release_turn(turn);
             worker.touch();
@@ -614,7 +583,7 @@ impl OmpRpcAdapter {
     async fn finish_answered_turn(self, worker: Worker, turn: Rc<ActiveOmpTurn>, mut response: AdapterResponse) {
         // A failed refresh of the metadata is not a failed turn.
         let _ = self.refresh_after_turn(&worker, &turn, &response.text).await;
-        self.drop_pending_steers(&turn, "not_started", Some(false));
+        drop_pending_steers(&turn.pending_steers, "not_started", Some(false));
         turn.settled.set(true);
         worker.release_turn(&turn);
         worker.touch();
@@ -723,4 +692,40 @@ fn plain_prompt(input: &UserMessageInput, extra_files: &[String], host_tools_reg
     let prompt = prepend_private_turn_instructions(&base_text, Some(&combined.join("\n\n")));
     // Escape ordinary prose starting with "/" so omp never mistakes paths like "/etc/hosts" for slash commands.
     if prompt.starts_with('/') { format!("\n{prompt}") } else { prompt }
+}
+
+/// Sends input for a run that keeps it in `steers` until omp takes it.
+/// `ended` says why the run can no longer take it.
+async fn send_steer(worker: &Worker, steers: &RefCell<Vec<Rc<PendingSteer>>>, ended: impl Fn() -> Option<&'static str>, input: SteerInput) -> Res<bool> {
+    let images = input.media.iter().map(|item| obj! { "type": "image", "mimeType": &item["mime"], "data": &item["data"] }).collect();
+    let entry = PendingSteer::new(input.text.clone(), input.on_outcome.clone());
+    // Register before awaiting steer() so a synchronous message_start arriving in the same stdout chunk is never missed.
+    steers.borrow_mut().push(entry.clone());
+    match worker.client.steer(&input.text, images, None).await {
+        Ok(()) => {
+            entry.confirmed.set(true);
+            if entry.settled.get() {
+                return Ok(true);
+            }
+            if let Some(reason) = ended() {
+                entry.dropped(reason, None);
+                return Ok(false);
+            }
+            Ok(true)
+        }
+        Err(error) => {
+            steers.borrow_mut().retain(|steer| !Rc::ptr_eq(steer, &entry));
+            if error.is(OMP_RPC_COMMAND_ERROR) {
+                let reason = if matches!(error.code(), Some("session_idle" | "no_active_turn")) { "stale" } else { "not_ready" };
+                return if input.throw_on_error { Err(errors::steering_rejected(reason)) } else { Ok(false) };
+            }
+            if input.throw_on_error {
+                return Err(error);
+            }
+            if !entry.settled.get() {
+                entry.dropped("turn_failed", None);
+            }
+            Ok(false)
+        }
+    }
 }
