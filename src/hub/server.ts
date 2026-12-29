@@ -115,6 +115,10 @@ import { PrivateNetwork } from "./private-network.js";
 import { tailscaleAddressOf } from "./desktop-tls.js";
 import { certificateAuthorityFromChain, lanInterfaceKey, HostRoutes, type HostRoutesOptions, type ManagedListener } from "./host-routes.js";
 import { HOST_ROUTES_PATH, HOST_LAN_SELECTION_PATH, HOST_ROUTE_FIREWALL_PATH, HOST_ROUTE_SELF_CHECK_PATH, managedLanSelectionSchema } from "../client-protocol/host-routes.js";
+import { OUTSIDE_ASSISTANTS_FRAME, OUTSIDE_ASSISTANTS_PATH } from "../client-protocol/outside-assistants.js";
+import { HubOutsideAssistants, type OutsideAssistantsOptions } from "./outside-assistants.js";
+import { outsideAssistantTools, uploadDigest, type AssistantHost } from "./outside-assistant-tools.js";
+import { inProcessRequest, InProcessResponse } from "./in-process-http.js";
 import { HOST_CLOUDFLARE_PATH, HOST_CLOUDFLARE_QUICK_PATH, cloudflareQuickActionProofText, cloudflareQuickActionSchema, cloudflareUpdateProofText, cloudflareUpdateSchema } from "../client-protocol/cloudflare.js";
 import { HubCloudflareTunnel } from "./cloudflare-tunnel.js";
 import { HOST_WEIXIN_PATH, weixinCommandProofText, weixinCommandSchema } from "../client-protocol/weixin.js";
@@ -263,7 +267,7 @@ function tailnetAddress(listener: HubTlsListener): string | undefined {
   return listener.managed && isLoopback(listener.host) && (typeof cert === "string" || Buffer.isBuffer(cert)) ? tailscaleAddressOf(cert) : undefined;
 }
 export interface HubTlsListener { exposure?: ListenerExposure; host: string; port: number; tls: TlsOptions; managed?: boolean }
-export interface HubServerOptions { /** Replaces the file manager in isolated tests. */ openFolder?: (folder: string) => Promise<boolean>; /** Replaces the WeChat service and its timing in isolated tests. */ weixin?: Pick<HubWeixinOptions, "client" | "pause">; pluginArtifactsDir?: string; officialPluginCatalog?: OfficialPluginCatalogOptions; voiceSettings?: HubVoiceSettings; asrSetup?: QwenAsrSetup; /** Internal lease duration override for isolated tests. */ drainLeaseMs?: number; /** Max silence before a foreground client socket stops suppressing pushes. */ foregroundTimeoutMs?: number; pushSender?: PushSender; /** Loopback integration tests only. */ pushTestOrigin?: string; relayCertMonitor?: Omit<RelayCertMonitorOptions, "db" | "stateDir" | "hubPublicKey" | "getHostName" | "getSharedRoutes" | "onAlertsChanged" | "onAlertTriggered" | "onAudit" | "onWarning">; relaySources?: RelaySources; screenUdpRelay?: ConstructorParameters<typeof HubRemoteScreen>[4]; exposure?: ListenerExposure; maxFileBytes?: number; managedBots?: BotManagerOptions; hostResourcesSampler?: () => Promise<OsProcessSample[]>; hostResourcesBotPids?: () => Map<string, number>; hostResourcesTurnPids?: (botId: string) => ReadonlyMap<string, readonly number[]> | undefined; hostResourcesKillPid?: (pid: number) => Promise<void>; hostResourcesStopBotTurn?: (botId: string, conversationId: string, userId: string) => Promise<boolean>; hostResourcesDesktopAppPid?: number | (() => number | undefined); hostResourcesSampleCacheTtlMs?: number; hostResourcesNow?: () => number; hostTerminalSpawner?: (options: { cwd: string; cols: number; rows: number }) => Promise<TerminalProcessHandle>; hostTerminalDefaultWorkspace?: string; /** Isolated tests never start the real `gh`. */ githubCli?: Pick<GithubCli, "repositories" | "work">; hostTerminalIdleTimeoutMs?: number; stateDir: string; host?: string; port?: number; tls?: TlsOptions; instancePort?: number; edgePort?: number; tlsListeners?: HubTlsListener[]; push?: PushConfig; origins?: string[]; clientDir?: string; googleDocs?: () => Promise<GoogleDocs>; googleCalendar?: (hostKey: string) => Promise<GoogleCalendar>; /** Isolated tests never read a real calendar link. */ calendarLink?: CalendarLinkReader; onWarning?: (code: string) => void; networkExchange?: typeof exchangeNetworkPeer; selfCheckRoute?: HostRoutesOptions["selfCheckRoute"] }
+export interface HubServerOptions { /** Port and address helpers of outside assistants in isolated tests. */ outsideAssistants?: Pick<OutsideAssistantsOptions, "port" | "funnel" | "cloudflare">; /** Replaces the file manager in isolated tests. */ openFolder?: (folder: string) => Promise<boolean>; /** Replaces the WeChat service and its timing in isolated tests. */ weixin?: Pick<HubWeixinOptions, "client" | "pause">; pluginArtifactsDir?: string; officialPluginCatalog?: OfficialPluginCatalogOptions; voiceSettings?: HubVoiceSettings; asrSetup?: QwenAsrSetup; /** Internal lease duration override for isolated tests. */ drainLeaseMs?: number; /** Max silence before a foreground client socket stops suppressing pushes. */ foregroundTimeoutMs?: number; pushSender?: PushSender; /** Loopback integration tests only. */ pushTestOrigin?: string; relayCertMonitor?: Omit<RelayCertMonitorOptions, "db" | "stateDir" | "hubPublicKey" | "getHostName" | "getSharedRoutes" | "onAlertsChanged" | "onAlertTriggered" | "onAudit" | "onWarning">; relaySources?: RelaySources; screenUdpRelay?: ConstructorParameters<typeof HubRemoteScreen>[4]; exposure?: ListenerExposure; maxFileBytes?: number; managedBots?: BotManagerOptions; hostResourcesSampler?: () => Promise<OsProcessSample[]>; hostResourcesBotPids?: () => Map<string, number>; hostResourcesTurnPids?: (botId: string) => ReadonlyMap<string, readonly number[]> | undefined; hostResourcesKillPid?: (pid: number) => Promise<void>; hostResourcesStopBotTurn?: (botId: string, conversationId: string, userId: string) => Promise<boolean>; hostResourcesDesktopAppPid?: number | (() => number | undefined); hostResourcesSampleCacheTtlMs?: number; hostResourcesNow?: () => number; hostTerminalSpawner?: (options: { cwd: string; cols: number; rows: number }) => Promise<TerminalProcessHandle>; hostTerminalDefaultWorkspace?: string; /** Isolated tests never start the real `gh`. */ githubCli?: Pick<GithubCli, "repositories" | "work">; hostTerminalIdleTimeoutMs?: number; stateDir: string; host?: string; port?: number; tls?: TlsOptions; instancePort?: number; edgePort?: number; tlsListeners?: HubTlsListener[]; push?: PushConfig; origins?: string[]; clientDir?: string; googleDocs?: () => Promise<GoogleDocs>; googleCalendar?: (hostKey: string) => Promise<GoogleCalendar>; /** Isolated tests never read a real calendar link. */ calendarLink?: CalendarLinkReader; onWarning?: (code: string) => void; networkExchange?: typeof exchangeNetworkPeer; selfCheckRoute?: HostRoutesOptions["selfCheckRoute"] }
 export class HubServer {
   private readonly relaySources: RelaySources;
   private readonly fragmentSockets = new WeakSet<WebSocket>();
@@ -291,6 +295,7 @@ export class HubServer {
   readonly profile: HostProfile;
   readonly network: PrivateNetwork;
   readonly hostRoutes: HostRoutes;
+  readonly outsideAssistants: HubOutsideAssistants;
   readonly relayCertMonitor: RelayCertMonitor;
   private readonly systemPushTimers = new Set<ReturnType<typeof setTimeout>>();
   readonly cloudflare: HubCloudflareTunnel;
@@ -584,6 +589,15 @@ export class HubServer {
       // When the edge listener could not bind, status still names the configured port.
       loopbackTarget: () => this.edgeHttp.listening ? this.edgeUrl : `http://127.0.0.1:${options.edgePort ?? 0}`,
       listenerUnavailable: () => this.edgeListenerError,
+    });
+    this.outsideAssistants = new HubOutsideAssistants({
+      store, version: detectHostVersion, tools: outsideAssistantTools(this.assistantHost()),
+      capabilities: [CROSS_HOST_GROUPS_CAPABILITY, GROUP_PARALLEL_CAPABILITY],
+      fixedOrigins: () => this.publicOrigins(),
+      authorize: (session, target, proof) => auth.consumeAssistantAction(session, target, proof),
+      changed: () => { for (const client of this.clients) if (client.isOwner && client.readySent) this.publishClient(client, { v: 1, type: OUTSIDE_ASSISTANTS_FRAME, requests: this.outsideAssistants.waiting().length }); },
+      removed: id => { this.trackTask(this.hostTerminal.revokeDevice(id)); for (const [controller, session] of this.downloads) if (session.deviceId === id) controller.abort(new HubError("device_revoked", 401)); },
+      onWarning: options.onWarning, ...options.outsideAssistants,
     });
     this.weixin = new HubWeixin({
       stateDir: options.stateDir, version: detectHostVersion, ...options.weixin,
@@ -1175,6 +1189,7 @@ export class HubServer {
       await hub.groupDiscussions.reconcile();
       await hub.cloudflare.load();
       for (const listener of hub.listeners) await hub.bindListener(listener);
+      await hub.outsideAssistants.start();
       await hub.crossHostGroups.init();
       const runningHub = hub;
       const retryListeners = setInterval(() => {
@@ -1259,6 +1274,7 @@ export class HubServer {
     await errors.run("push.stop", () => this.pushWorker.stop());
     await errors.run("weixin.close", () => this.weixin.close());
     await errors.run("cloudflare.close", () => this.cloudflare.close());
+    await errors.run("outside-assistants.close", () => this.outsideAssistants.close());
     for (const dispose of this.disposers.splice(0)) await errors.run("subscription.close", dispose);
     await errors.run("listeners.finish", () => Promise.allSettled([...this.listenerStarts.values()]));
     for (const ws of this.sockets.clients) await errors.run("websocket.close", () => ws.terminate());
@@ -3223,6 +3239,8 @@ export class HubServer {
   private async request(req: IncomingMessage, res: ServerResponse, instanceAllowed: boolean, edgeProxy = false): Promise<void> {
     const source = this.requestSource(req, edgeProxy);
     const url = new URL(req.url ?? "/", this.url); const route = url.pathname;
+    // Before the App's own origin rules: assistants are not pages of this Host.
+    if ((route === "/mcp" || route.startsWith("/mcp/") || route.startsWith("/.well-known/oauth-")) && await this.outsideAssistants.handle(req, res, source)) return;
     const isCanvasAgentBridgeRoute = /^\/api\/canvas-agent\/(?:state|activate|result)$/.test(route);
     const isPluginAgentBridgeRoute = /^\/api\/plugin-agent\/(?:state|activate|result)$/.test(route);
     if (!this.originAllowed(req) || (route.startsWith("/api/canvas-agent/") || route.startsWith("/api/plugin-agent/")) && req.headers.origin === "null") throw new HubError("origin_forbidden", 403);
@@ -3448,8 +3466,67 @@ export class HubServer {
     }
     if (!route.startsWith("/api/")) { await this.staticFile(route, req, res); return; }
     const token = req.headers.authorization?.replace(/^Bearer /, "");
-    const session = await this.auth.authorize(token, source);
-    const userId = session.userId;
+    await this.sessionRequest(req, res, { url, source, token, session: await this.auth.authorize(token, source), instanceAllowed, edgeProxy });
+  }
+  /** Public HTTPS addresses of this Host that any program can verify. */
+  private async publicOrigins(): Promise<{ way: "relay" | "cloudflare"; url: string }[]> {
+    const found = new Map<string, "relay" | "cloudflare">();
+    for (const { route } of (await this.hostRoutes.view()).routes) {
+      if (route.name !== "VPS" && route.name !== "Cloudflare" || route.certificateAuthority) continue;
+      try { const { origin, protocol } = new URL(route.url); if (protocol === "https:") found.set(origin, route.name === "VPS" ? "relay" : "cloudflare"); } catch { /* not an address */ }
+    }
+    return [...found].map(([url, way]) => ({ way, url }));
+  }
+  /** What the tools of outside assistants may use: the App's own requests, in
+   * this process, with a session that holds only until the owner ends it. */
+  private assistantHost(): AssistantHost {
+    const request = async (session: AuthSession, method: string, path: string, body?: Buffer, signal?: AbortSignal): Promise<Buffer> => {
+      const res = new InProcessResponse(), cancel = () => res.destroy();
+      signal?.addEventListener("abort", cancel, { once: true });
+      try {
+        // Never local and never an instance: controls of this computer stay closed.
+        try { await this.sessionRequest(inProcessRequest(method, path, body), res as unknown as ServerResponse, { url: new URL(path, this.url), source: session.deviceId, session, instanceAllowed: false, edgeProxy: true }); }
+        catch (error) { this.respondError(res as unknown as ServerResponse, error); }
+        const answer = await res.finished;
+        if (res.statusCode < 400) return answer;
+        let code = "request_failed";
+        try { code = z.object({ error: z.string().max(200) }).parse(JSON.parse(answer.toString("utf8"))).error; } catch { /* keep the general code */ }
+        throw new HubError(code, res.statusCode);
+      } finally { signal?.removeEventListener("abort", cancel); }
+    };
+    return {
+      store: this.store,
+      request: async (session, method, path, body, signal) => {
+        const answer = await request(session, method, path, body === undefined ? undefined : Buffer.from(JSON.stringify(body)), signal);
+        return answer.length ? JSON.parse(answer.toString("utf8")) : undefined;
+      },
+      frame: async (session, frame) => {
+        // Acknowledgements have nobody to read them; a failure is thrown.
+        const ws = { readyState: WebSocket.OPEN, send: (_data: unknown, ...rest: unknown[]) => { const done = rest.at(-1); if (typeof done === "function") done(); }, close: () => undefined, terminate: () => undefined } as unknown as WebSocket;
+        await this.clientFrame({ foreground: false, lastSeenAt: Date.now(), ws, session, capabilities: [...session.capabilities ?? []], cursors: {}, syncLineages: {}, conversationIds: new Set(), readySent: true, pendingPublications: [], syncing: false, pendingSync: new Set(), syncingConversations: new Set(), syncFailures: new Set(), streams: new Map() }, frame);
+      },
+      task: (session, conversationId, messageId) => this.store.db.serial(async () => {
+        await this.auth.validateSessionInTransaction(session); await this.store.requireMember(session.userId, conversationId);
+        return (await this.botMessages.inputProgressInTransaction(conversationId, messageId))?.map(entry => ({ ...entry, status: entry.status === "steered" ? "running" as const : entry.status }));
+      }),
+      upload: async (session, conversationId, file) => {
+        const inQueue = async () => { await this.auth.validateSessionInTransaction(session); }, validate = () => this.store.db.serial(inQueue);
+        const { id, chunkBytes } = await this.attachments.create(session.userId, { conversationId, name: file.name, mime: file.mime, size: file.data.length, sha256: uploadDigest(file.data) }, inQueue);
+        for (let index = 0; index * chunkBytes < file.data.length; index++) await this.attachments.putChunk(session.userId, id, index, file.data.subarray(index * chunkBytes, (index + 1) * chunkBytes), validate);
+        return (await this.attachments.complete(session.userId, id, validate)).id;
+      },
+      readFile: async (session, id, limit) => {
+        const { row, path: file } = await this.attachments.download({ userId: session.userId }, id), about = { name: row.name, mime: row.mime, size: row.size };
+        if (row.size > limit) return about;
+        const data = await readFile(file);
+        await this.auth.validateSession(session);
+        return { ...about, data };
+      },
+    };
+  }
+  /** Everything a signed-in device or connected assistant can ask for. */
+  private async sessionRequest(req: IncomingMessage, res: ServerResponse, { url, source, token, session, instanceAllowed, edgeProxy }: { url: URL; source: string; token?: string | undefined; session: AuthSession; instanceAllowed: boolean; edgeProxy: boolean }): Promise<void> {
+    const route = url.pathname, userId = session.userId;
     let ownerRequired = false;
     let messageControllerRequired = false;
     const validateInQueue = async () => {
@@ -3487,6 +3564,15 @@ export class HubServer {
           await reply(200, { deleted: true }); return;
         }
         throw new HubError("method_not_allowed", 405);
+      }
+      if (route === OUTSIDE_ASSISTANTS_PATH && (req.method === "GET" || req.method === "POST")) {
+        await requireOwner();
+        // An assistant can neither see nor change who is connected.
+        if (session.assistant) throw new HubError("owner_required", 403);
+        if (req.method === "GET" && url.searchParams.get("requests") === "1") { await reply(200, { requests: this.outsideAssistants.waiting() }); return; }
+        if (req.method === "GET") { await reply(200, await this.outsideAssistants.view(validateInQueue)); return; }
+        const input = z.object({ command: z.unknown(), proof: deviceActionProofSchema.optional() }).strict().parse(await this.jsonBody(req, 64 * 1024));
+        await reply(200, await this.outsideAssistants.command(session, input.command, input.proof)); return;
       }
       if (route === "/api/plugins/local-file-proof") {
         if (req.method !== "POST") throw new HubError("method_not_allowed", 405);

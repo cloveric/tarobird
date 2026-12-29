@@ -13,7 +13,7 @@ import { hostBalanceResourcesSchema, type HostBalanceResources } from "../client
 import { evaluateHostEngineCandidate, hostBalancePreferencesUpdateSchema, selectBalancedHost, type HostBalanceCandidate, type HostBalancePreference, type HostBalanceSelectionReason } from "../client-protocol/host-balancer.js";
 import { readHostBalanceResources } from "./host-balance-resources.js";
 import { networkCanonical, type NetworkHost } from "../client-protocol/private-network.js";
-import { anyRun, isRunActive, nativeRun, runOutcomeHint, runSummarySchema } from "../client-protocol/run.js";
+import { answerText, anyRun, isRunActive, nativeRun, runOutcomeHint, runSummarySchema } from "../client-protocol/run.js";
 import { hashSecret, parsePublicKey, type HubAuth } from "./auth.js";
 import { HubError, type HubStore } from "./store.js";
 import type { HubAttachments } from "./attachments.js";
@@ -1280,6 +1280,27 @@ export class BotMessages {
     } catch (error) {
       await this.store.audit("bot-message.rejected", p?.source.botId ?? null, { stage: "target", reason: error instanceof HubError ? error.code : "invalid_request" }); throw error instanceof TargetResolutionError ? new HubError(error.message, 409) : error;
     }
+  }
+
+  /** One input of the owner for an outside assistant: how far each Bot is, with
+   * its whole answer. Undefined when the message is not an input there. */
+  async inputProgressInTransaction(conversationId: string, messageId: string): Promise<{ botId: string; status: BotCommStatus; text: string; files: ReplyState["files"]; updatedAt: number }[] | undefined> {
+    const message = await this.store.db.get<{ created_at: number; blocks_json: string }>("SELECT created_at,blocks_json FROM messages WHERE id=? AND conversation_id=? AND author_type='user' AND status!='deleted'", [messageId, conversationId]);
+    if (!message) return undefined;
+    const deliveries = await this.store.db.all<{ bot_id: string }>("SELECT bot_id FROM deliveries WHERE message_id=? ORDER BY bot_id", [messageId]);
+    const steered = (JSON.parse(message.blocks_json) as Block[]).find(block => block.type === "steering");
+    const botIds = deliveries.length ? deliveries.map(delivery => delivery.bot_id) : steered ? [steered.botId] : [], result = [];
+    for (const botId of botIds) {
+      const state = await this.inspectLocalTargetInTransaction(conversationId, botId, messageId, message.created_at), inputId = state.replies?.inputId ?? messageId;
+      const delivery = await this.store.db.get<{ status: string }>("SELECT status FROM deliveries WHERE message_id=? AND bot_id=?", [inputId, botId]);
+      const reply = delivery && await this.replyStateInTransaction(botId, conversationId, inputId, delivery.status);
+      const messages = (await this.store.db.all<{ created_at: number; blocks_json: string }>("SELECT created_at,blocks_json FROM messages WHERE conversation_id=? AND author_type='bot' AND author_id=? AND reply_to=? AND status!='deleted' ORDER BY created_at,id LIMIT 200", [conversationId, botId, inputId]))
+        .map(entry => ({ at: entry.created_at, blocks: JSON.parse(entry.blocks_json) as Block[] }));
+      const runs = messages.flatMap(entry => entry.blocks.flatMap(block => { const run = block.type === "card" ? anyRun(block) : undefined; return run ? [run.endedAt ?? run.updatedAt] : []; }));
+      result.push({ botId, status: state.status, text: messages.map(entry => answerText(entry.blocks)).filter(Boolean).join("\n\n") || state.replyExcerpt || "", files: reply?.files ?? [],
+        updatedAt: Math.max(state.updatedAt, ...messages.map(entry => entry.at), ...runs) });
+    }
+    return result;
   }
 
   /** The replies to one input message, as `messages wait` reports them. */

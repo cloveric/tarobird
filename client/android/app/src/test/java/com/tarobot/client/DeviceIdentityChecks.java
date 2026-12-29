@@ -53,6 +53,9 @@ public final class DeviceIdentityChecks {
         check(identity.signAction(id, grantStatement).equals(messageGrant.getString("signature")), "message grant signature mismatch");
         JSONObject badGrant = new JSONObject(grantStatement.toString()); badGrant.getJSONObject("action").put("target", "../bot");
         rejects(() -> identity.signAction(id, badGrant));
+        JSONObject assistants = new JSONObject(grantStatement.toString()); assistants.getJSONObject("action").put("operation", "outside-assistants");
+        check(DeviceIdentity.actionProof(assistants).contains("\"outside-assistants\""), "outside assistants proof mismatch"); identity.signAction(id, assistants);
+        assistants.getJSONObject("action").put("target", "not-a-digest"); rejects(() -> identity.signAction(id, assistants));
         String n = "n".repeat(43), c = "c".repeat(43);
         if (args.length > 1) {
             org.json.JSONArray nonces = new org.json.JSONArray(new String(Files.readAllBytes(Paths.get(args[1])), StandardCharsets.UTF_8));

@@ -1,3 +1,4 @@
+import { AssistantTitleMark } from "./assistant-brand.js";
 import { beginPinFocus, cancelPinFocus, restorePinFocus } from "./conversation-pin-focus.js";
 import { SidebarListHeading, SidebarListSettings } from "./SidebarListOptions.js";
 import { emptyInboxFilterMessage } from "./SidebarLayoutSwitch.js";
@@ -505,7 +506,7 @@ const ConversationRow = memo(function ConversationRow({
   const rowBot = c.type === "direct" ? bot : undefined;
   const timestamp = inbox && <time dateTime={inbox.activityAt ? new Date(inbox.activityAt).toISOString() : undefined}>{formatRowTime(inbox.activityAt, locale)}</time>;
   const inboxTitle = inbox && <span className="inbox-row-title">
-    <strong title={c.title}>{c.title}</strong>
+    <strong title={c.title}>{c.title}</strong><AssistantTitleMark assistant={c.assistant}/>
     {rowBot && <span className="inbox-row-bot" title={selection ? botLabel ?? rowBot.name : undefined}>
       <BotName id={rowBot.id} name={botLabel ?? rowBot.name} bot={rowBot} compact/>
     </span>}
@@ -531,7 +532,7 @@ const ConversationRow = memo(function ConversationRow({
         size={avatarSize} fallback={c.parentId ? <Hash size={15}/> : c.type === "direct" && !c.botIds.length ? <MessageSquare size={15}/> : undefined}/>}
       <i className={online ? "online" : ""}/>
     </AgentAvatar>}
-    <span className="row-text">{inboxTitle ?? <strong>{c.title}{(tree?.globallyPinned || tree?.pinned) && <Pin className="conversation-pin-mark" size={11} aria-label={tree?.globallyPinned ? t("已全局置顶") : t("已分组置顶")}/>}</strong>}{inbox && sourceHost ? <span className="inbox-row-detail">{preview}{sourceHost}</span> : preview}</span>
+    <span className="row-text">{inboxTitle ?? <strong>{c.title}<AssistantTitleMark assistant={c.assistant}/>{(tree?.globallyPinned || tree?.pinned) && <Pin className="conversation-pin-mark" size={11} aria-label={tree?.globallyPinned ? t("已全局置顶") : t("已分组置顶")}/>}</strong>}{inbox && sourceHost ? <span className="inbox-row-detail">{preview}{sourceHost}</span> : preview}</span>
     {selection && attention && <span className="adhd-picker-attention" title={attention.kind === "question" ? t("待回答") : t("待批准")}>{attention.kind === "question" ? t("待回答") : t("待批准")}</span>}
     {inbox ? <span className={`inbox-row-meta${hostUnderTime ? " has-host" : ""}`}>
       {timestamp}{hostUnderTime && <span className="inbox-row-host" title={t("运行于 {0}", hostName!)}>{hostName}</span>}{badge}

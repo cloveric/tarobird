@@ -80,6 +80,7 @@ import { conversationsMatching } from "./conversation-query.js";
 import type { SidebarSlice } from "./ConversationList.js";
 import { SidebarBotSettingsProvider } from "./SidebarBotSettings.js";
 import { AvatarProvider } from "./Avatar.js";
+import { AssistantApprovals } from "./AssistantApprovals.js";
 import { RetainedWorkspace } from "./RetainedWorkspace.js";
 import { useStableValue } from "./stable-value.js";
 import { BotReferences } from "./BotReferences.js";
@@ -1114,6 +1115,7 @@ function HostAppSession({ Workspace, Pairing }: HostAppProps) {
   const allHosts = useMemo(() => state.hosts.map((entry) => ({ ...entry, host: { ...entry.host, name: state.hosts.filter((other) => other.host.name === entry.host.name).length > 1 ? `${entry.host.name} · ${entry.host.id.slice(4, 12)}` : entry.host.name } })), [state.hosts]);
   const hosts = allHosts.filter(entry => !networkHostBlocked(entry, localHostKey));
   const noConnection = !pairingVisible && !!state.hosts.length && !hosts.some(entry => entry.connection) && !historyHostId;
+  const approvalHosts = useMemo(() => allHosts.flatMap(entry => entry.connection && !networkHostBlocked(entry, localHostKey) ? [{ id: entry.host.id, name: entry.host.name, connection: entry.connection }] : []), [allHosts, localHostKey]);
   const quickChat = usePhoneQuickChat(hosts, (id, chat) => command(id, { kind: "select", conversationId: chat.id, focusComposer: true }));
   const teamworkHostsRef = useRef<Array<ConnectedHost & { directory?: HostDirectory; blocked?: boolean; local?: boolean }>>([]);
   teamworkHostsRef.current = allHosts.map(entry => ({
@@ -1748,6 +1750,7 @@ function HostAppSession({ Workspace, Pairing }: HostAppProps) {
       : <NetworkPageDialog computer={networkComputer} page={networkPage} close={closeNetwork}/>)}
     {networkDeviceHost && <RuntimeHostContext.Provider value={networkDeviceHost.host.name}><Suspense fallback={null}><PreferencesPanel key={`${networkDeviceHost.host.registrationId}:${networkDeviceMode}:${networkDeviceRevoke ?? ""}`} initialRevoke={networkDeviceRevoke} connection={networkDeviceHost.connection!} preferences={preferences} update={setPreferences} initialSection="devices" initialComputerInvite={networkDeviceMode === "computer"} initialPairingStep={networkDeviceMode === "manage" ? undefined : networkDeviceMode === "approve" ? 1 : 0} singleSection backLabel={t("返回设备与网络")} close={() => setNetworkDeviceHostKey(undefined)} forget={async () => setNetworkDeviceHostKey(undefined)}/></Suspense></RuntimeHostContext.Provider>}
     {savedRemoval.dialog}
+    {!pairingVisible && <AssistantApprovals hosts={approvalHosts}/>}
     {approvedDevice && <DeviceApprovedNotice key={approvedDevice.deviceId ?? approvedDevice.hostKey} device={approvedDevice} close={dismissApproved} revoke={approvedDevice.deviceId && state.hosts.some(entry => entry.host.publicKey === approvedDevice.hostKey && entry.connection) ? () => {
       setApprovedDevice(undefined); setNetworkDeviceRevoke(approvedDevice.deviceId); setNetworkDeviceMode("manage"); setNetworkDeviceHostKey(approvedDevice.hostKey);
     } : undefined}/>}</WorkbenchLibraryContext.Provider></BotMessageHostsContext.Provider></NetworkPageContext.Provider></AddDeviceContext.Provider></LocalHostKeyContext.Provider></SidebarProjectsContext.Provider></SidebarOverviewContext.Provider>;

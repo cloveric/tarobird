@@ -29,7 +29,7 @@ import { MobileRailKeptPicker } from "./MobileRailKeptPicker.js";
 import { normalizeRailKept } from "./mobile-rail-kept.js";
 import { useBackAction } from "./back-navigation.js";
 import { useCallback, useContext, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactNode, type RefObject } from "react";
-import { ArrowLeft, AudioLines, Bell, Database, FolderOpen, Check, ChevronLeft, ChevronRight, Globe, Info, Keyboard, Link, MessageCircle, Monitor, Puzzle, QrCode, RefreshCw, ScanLine, Settings2, ShieldCheck, Gauge, X } from "lucide-react";
+import { ArrowLeft, AudioLines, Bell, Database, FolderOpen, Check, ChevronLeft, ChevronRight, Globe, Info, Keyboard, Link, MessageCircle, Monitor, Plug, Puzzle, QrCode, RefreshCw, ScanLine, Settings2, ShieldCheck, Gauge, X } from "lucide-react";
 import { KeyboardShortcutsSettings } from "./KeyboardShortcutsSettings.js";
 import { PluginsView } from "./PluginsPanel.js";
 import { DEVICE_PLUGIN_SCOPE, getPluginRegistry } from "./plugin-registry.js";
@@ -62,10 +62,11 @@ import "./desktop-preferences.css";
 import { BotMessageGrants } from "./BotMessageGrants.js";
 import { LEAVE_SETTINGS_EVENT } from "./leave-settings.js";
 import { AboutSettings, type AboutNavigationState } from "./AboutSettings.js";
+import { OutsideAssistantsSettings } from "./OutsideAssistants.js";
 import { LoadBalancingSettings, useLoadBalancingHosts } from "./LoadBalancingSettings.js";
 import { CloudMembershipSettings, useCloudAccountSurface } from "./CloudMembershipSettings.js";
 
-type Section = "workbench" | "plugins" | "backups" | "general" | "shortcuts" | "network" | "notifications" | "devices" | "botMessages" | "voice" | "engines" | "quota" | "about" | "cloudAccount" | "weixin";
+type Section = "workbench" | "plugins" | "backups" | "general" | "shortcuts" | "network" | "notifications" | "devices" | "botMessages" | "voice" | "engines" | "quota" | "about" | "cloudAccount" | "weixin" | "assistants";
 /** `created_at`/`last_seen` come from the host; 0 or missing means never recorded. */
 type Device = { id: string; name: string; nameSource?: "host"; platform: string; revoked: number; created_at?: number | string | null; last_seen?: number | string | null };
 /** Messages appear beside the control that produced them, not at the page end. */
@@ -160,7 +161,7 @@ export function PreferencesPanel({ connection, preferences, update, close, forge
   const pendingNavigation = useRef<(() => void) | undefined>(undefined);
   const [notificationDirty, setNotificationDirty] = useState(false), [notificationBusy, setNotificationBusy] = useState(false);
   const [backupDirty, setBackupDirty] = useState(false), [backupBusy, setBackupBusy] = useState(false);
-  const [widgetBusy, setWidgetBusy] = useState(false), [weixinBusy, setWeixinBusy] = useState(false);
+  const [widgetBusy, setWidgetBusy] = useState(false), [weixinBusy, setWeixinBusy] = useState(false), [assistantsBusy, setAssistantsBusy] = useState(false);
   const [engineBusy, setEngineBusy] = useState(false), [engineDirty, setEngineDirty] = useState(false);
   const [libraryBusy, setLibraryBusy] = useState(false);
   const [voiceDirty, setVoiceDirty] = useState(false), [voiceBusy, setVoiceBusy] = useState(false);
@@ -169,7 +170,7 @@ export function PreferencesPanel({ connection, preferences, update, close, forge
   const [deviceDrafts, setDeviceDrafts] = useState<Record<string, boolean>>({});
   const deviceDirty = Object.values(deviceDrafts).some(Boolean);
   const deviceDraftChange = useCallback((id: string, value: boolean) => setDeviceDrafts(previous => previous[id] === value ? previous : { ...previous, [id]: value }), []);
-  const dirty = notificationDirty || deviceDirty || messageGrantsDirty || voiceDirty || backupDirty || engineDirty || networkState.dirty, settingsBusy = libraryBusy || notificationBusy || messageGrantsBusy || terminalBusy || voiceBusy || widgetBusy || weixinBusy || backupBusy || engineBusy || networkState.busy;
+  const dirty = notificationDirty || deviceDirty || messageGrantsDirty || voiceDirty || backupDirty || engineDirty || networkState.dirty, settingsBusy = libraryBusy || notificationBusy || messageGrantsBusy || terminalBusy || voiceBusy || widgetBusy || weixinBusy || assistantsBusy || backupBusy || engineBusy || networkState.busy;
   const [scan, setScan] = useState(false);
   const [devices, setDevices] = useState<Device[]>([]), [code, setCode] = useState("");
   const [selectedDevice, setSelectedDevice] = useState<string>(), [discardDeviceDraft, setDiscardDeviceDraft] = useState(false);
@@ -193,6 +194,7 @@ export function PreferencesPanel({ connection, preferences, update, close, forge
   const quotaPage = engineQuotaPageVisible(state.user?.role);
   // Linking happens on the computer that runs the Host, never from a phone.
   const weixinPage = !phone && state.weixinAvailable === true && state.user?.role === "owner";
+  const assistantsPage = state.outsideAssistantsAvailable === true && state.user?.role === "owner";
   const sections = [
     { id: "general" as const, title: t("通用"), detail: t("语言、外观与个人头像"), icon: Settings2 },
     ...(!phone ? [{ id: "shortcuts" as const, title: t("快捷键"), detail: t("桌面语音与常用操作快捷键"), icon: Keyboard }] : []),
@@ -205,12 +207,13 @@ export function PreferencesPanel({ connection, preferences, update, close, forge
     { id: "backups" as const, title: t("数据与备份"), detail: t("自动备份、保留天数与空间占用"), icon: Database },
     { id: "voice" as const, title: t("语音转写"), detail: t("本地语音与通义长录音转写"), icon: AudioLines },
     ...(weixinPage ? [{ id: "weixin" as const, title: t("微信"), detail: t("用自己的微信和一个 Bot 聊天"), icon: MessageCircle }] : []),
+    ...(assistantsPage ? [{ id: "assistants" as const, title: t("外部助手"), detail: t("让 Grok Bot、ChatGPT 等给 Bot 派活"), icon: Plug }] : []),
     { id: "notifications" as const, title: t("通知"), detail: t("此设备的提醒与勿扰时段"), icon: Bell },
     { id: "devices" as const, title: singleSection ? t("手机和其他设备") : t("安全"), detail: t("远程终端与应用锁"), icon: ShieldCheck },
     { id: "botMessages" as const, title: t("Bot 消息授权"), detail: t("管理本机与跨主机 Bot 的直接消息权限"), icon: Link },
     { id: "about" as const, title: t("关于"), detail: t("版本、协议与开源致谢"), icon: Info },
   ];
-  useEffect(() => { if ((section === "quota" && !quotaPage) || (section === "shortcuts" && phone) || (section === "weixin" && !weixinPage)) { setSection("general"); setOverview(true); } }, [section, quotaPage, weixinPage, phone]);
+  useEffect(() => { if ((section === "quota" && !quotaPage) || (section === "shortcuts" && phone) || (section === "weixin" && !weixinPage) || (section === "assistants" && !assistantsPage)) { setSection("general"); setOverview(true); } }, [section, quotaPage, weixinPage, assistantsPage, phone]);
   const requestClose = () => {
     if (settingsBusy || busy) return;
     if (dirty) { setConfirmation({ kind: "discard" }); return; }
@@ -587,6 +590,7 @@ export function PreferencesPanel({ connection, preferences, update, close, forge
         <section hidden={section !== "backups"} aria-label={t("数据与备份")}><h3>{t("数据与备份")}</h3><BackupSettings key={connection.identity.hubPublicKey} connection={connection} active={section === "backups" && (!phone || !overview)} onDirty={setBackupDirty} onBusy={setBackupBusy}/></section>
         <section hidden={section !== "voice"} aria-label={t("语音转写")}><h3>{t("语音转写")}</h3><VoiceSettings key={connection.identity.hubPublicKey} connection={connection} active={section === "voice" && (!phone || !overview)} onDirty={setVoiceDirty} onBusy={setVoiceBusy}/></section>
         {weixinPage && <section hidden={section !== "weixin"} aria-label={t("微信")}><h3>{t("微信")}</h3><WeixinSettings key={connection.identity.hubPublicKey} connection={connection} active={section === "weixin"} onBusy={setWeixinBusy} openDraft={openDraft && ((conversation, savedText) => { close(); openDraft(conversation, savedText); })}/></section>}
+        {assistantsPage && <section hidden={section !== "assistants"} aria-label={t("外部助手")}><OutsideAssistantsSettings key={connection.identity.hubPublicKey} connection={connection} active={section === "assistants" && (!phone || !overview)} onBusy={setAssistantsBusy} openNetwork={() => select("network")}/></section>}
         <section hidden={section !== "botMessages"} aria-label={t("Bot 消息授权")}>
           <h3>{t("Bot 消息授权")}</h3>
           {hostName && <p className="device-host-scope">{t("管理主机：{0}", hostName)}</p>}

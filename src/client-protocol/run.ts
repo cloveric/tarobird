@@ -1,5 +1,5 @@
 import { z } from "zod";
-import type { Block } from "./index.js";
+import { blocksText, type Block } from "./index.js";
 
 // Details are a bounded, separately fetched journal, never a repeated message payload.
 export const RUN_CAPABILITY = "runs.v1";
@@ -105,4 +105,8 @@ export function runFinalAnswer(block: Extract<Block, { type: "card" }>): string 
   if (run && nativeRun(block)?.phase !== "done") return;
   return block.elements.find(element => element.type === "markdown" &&
     element.name === RUN_FINAL_ANSWER_ELEMENT)?.text?.trim();
+}
+/** What a message says, without the status line and steps of a finished run. */
+export function answerText(blocks: Block[]): string {
+  return blocks.map(block => block.type === "card" && runFinalAnswer(block) || blocksText([block])).filter(Boolean).join("\n");
 }

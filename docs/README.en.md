@@ -19,6 +19,7 @@
 | Discuss, visualize or review code | [Group modes](client/group-discussion-2026-10-20.md) · [Interactive replies](client/inline-widgets-2026-10-22.md) · [Recorded run changes](client/run-diff-2026-10-20.md) |
 | Adjust avatars, density or themes | [Conversation avatars](client/conversation-avatars-2026-10-13.md) · [Density](client/layout-density-2026-10-13.md) · [CLI/Pixel](client/cli-pixel-themes-2026-10-12.md) |
 | Chat with a Bot from my own WeChat | [WeChat — 中文](client/weixin.md) |
+| Let Grok Bot, ChatGPT, Claude, Muse and others work with my Bots | [Outside assistants — 中文](client/outside-assistants.md) |
 | Configure notifications, voice or search | [Voice routing settings](client/voice-transcription-settings-2026-10-21.md) · [Notification requirements](client/message-notifications-2026-10-14.md) · [Integrations](integrations.md) |
 | Compare engines and trust boundaries | [Capability map](client/capability-map.md) · [Permissions](permissions.md) · [Security](client/security.md) |
 | Develop or release | [Entrypoint map](entrypoint-map.md) · [CLI parity rule](../AGENTS.md#desktop-mobile-and-cli-evolve-together) · [Release checklist](release-checklist.md) · [Docs index](README.en.md) |

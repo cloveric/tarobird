@@ -75,6 +75,8 @@ function envAllowedOrigins(): string[] {
 export interface HubCloudflareOptions {
   store: HubStore;
   loopbackTarget: () => string;
+  /** Where this tunnel keeps its settings; a second tunnel needs its own place. */
+  metaKey?: string;
   /** Reason the dedicated edge-proxy listener is unavailable for this run, if any. */
   listenerUnavailable?: () => string | undefined;
   detect?: () => Promise<CloudflaredBinary>;
@@ -100,8 +102,10 @@ export class HubCloudflareTunnel {
   private readonly spawnProcess: typeof spawn;
   private readonly startTimeoutMs: number;
   private readonly stopTimeoutMs: number;
+  private readonly metaKey: string;
 
   constructor(private readonly options: HubCloudflareOptions) {
+    this.metaKey = options.metaKey ?? CLOUDFLARE_META_KEY;
     this.detect = options.detect ?? detectCloudflared;
     this.spawnProcess = options.spawnProcess ?? spawn;
     this.startTimeoutMs = options.startTimeoutMs ?? 20_000;
@@ -155,7 +159,7 @@ export class HubCloudflareTunnel {
 
   async load(): Promise<CloudflareConfig> {
     if (this.loaded) return this.config;
-    const row = await this.options.store.db.get<{ value: string }>("SELECT value FROM meta WHERE key=?", [CLOUDFLARE_META_KEY]);
+    const row = await this.options.store.db.get<{ value: string }>("SELECT value FROM meta WHERE key=?", [this.metaKey]);
     if (row) {
       try { this.config = cloudflareConfigSchema.parse(JSON.parse(row.value)); }
       catch { this.config = defaultCloudflareConfig(); }
@@ -168,7 +172,7 @@ export class HubCloudflareTunnel {
     const parsed = cloudflareConfigSchema.parse(next);
     await this.options.store.db.run(
       "INSERT INTO meta(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
-      [CLOUDFLARE_META_KEY, JSON.stringify(parsed)],
+      [this.metaKey, JSON.stringify(parsed)],
     );
     return parsed;
   }
@@ -222,7 +226,7 @@ export class HubCloudflareTunnel {
     const patch = cloudflareUpdateSchema.parse(raw);
     const committed = await this.options.store.db.transaction(async () => {
       await authorizeInTransaction?.();
-      const row = await this.options.store.db.get<{ value: string }>("SELECT value FROM meta WHERE key=?", [CLOUDFLARE_META_KEY]);
+      const row = await this.options.store.db.get<{ value: string }>("SELECT value FROM meta WHERE key=?", [this.metaKey]);
       let current = defaultCloudflareConfig();
       if (row) {
         try { current = cloudflareConfigSchema.parse(JSON.parse(row.value)); }

@@ -1,3 +1,4 @@
+import { AssistantTitleMark } from './assistant-brand.js';
 import { pairingState, pairingStateLabel } from './pairing-state.js';
 import { AgentAvatar } from "./AgentAvatar.js";
 import { isDispatcher, useTicketConversationsVisible } from "./dispatcher.js";
@@ -899,7 +900,7 @@ function ConversationRow({ nested, row, connection, conversations, dispatcher, d
       </AgentAvatar>}
       <span className="mh-row-main">
         <span className="mh-row-top">
-          <span className="mh-row-title">{title}</span>
+          <span className="mh-row-title">{title}</span><AssistantTitleMark assistant={conversation.assistant}/>
           {nested && row.agent.state === 'working' && <span className="mh-bot-working" role="img" aria-label={t('工作中')}>•••</span>}
           {!nested && tag && <span className="mh-row-tag">{isGroup || conversation.parentId ? tag : <BotName id={botId ?? ""} name={tag} compact/>}</span>}
           {(row.pinned || row.globallyPinned) && (
