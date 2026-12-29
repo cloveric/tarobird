@@ -10007,6 +10007,7 @@
   "含 Dot": "incl. Dot",
   "支持 MCP 就行": "anything with MCP",
   "临时地址，重启后要重新连接": "Temporary address: connect again after a restart",
+  "Muse 只能连域名加 443 端口的地址，现有的地址不行。再开启一个：": "Muse reaches domain names on port 443 only, and none of the current addresses is one. Turn on another one:",
   "Claude 只能连 443 端口的地址，现有的地址不行。再开启一个：": "Claude reaches port 443 only, and none of the current addresses uses it. Turn on another one:",
   "{0} 在云端运行，先开启一个公网地址：": "{0} runs in the cloud. Turn on a public address first:",
   "云端的助手": "A cloud assistant",

@@ -32,8 +32,9 @@ test("an owner connects Grok Bot, sees its task as a normal conversation and end
     expect(Math.abs(tile.y + tile.height / 2 - action.y - action.height / 2)).toBeLessThan(2);
     await sheet.getByRole("button", { name: "开启 Tailscale 地址", exact: true }).click();
     await expect(sheet.locator(".oa-copy code")).toHaveText(`${TAILSCALE}/mcp`);
+    // Muse needs the same port, so it gets this address and not the relay.
     await sheet.getByText("Muse", { exact: true }).click();
-    await expect(sheet.locator(".oa-copy code")).toContainText(`URL: ${relay}/mcp`);
+    await expect(sheet.locator(".oa-copy code")).toContainText(`URL: ${TAILSCALE}/mcp`);
     const local = await h.local();
     await sheet.getByText("Claude Code", { exact: true }).click();
     await expect(sheet.locator(".oa-copy code")).toHaveText(`claude mcp add --scope user --transport http tarobird ${local}/mcp\nclaude mcp login tarobird`);
@@ -73,6 +74,21 @@ test("an owner connects Grok Bot, sees its task as a normal conversation and end
     await row.click(); await card.getByRole("button", { name: "断开连接", exact: true }).click(); await card.getByRole("button", { name: "断开", exact: true }).click();
     await expect(card).toHaveCount(0); await expect(row).toHaveCount(0);
     expect((await callTool(local, token, "list_bots")).status).toBe(401);
+    expect(h.errors).toEqual([]);
+  } finally { await h.close(); }
+});
+
+test("Muse is not handed a relay that is a bare IP address, even on port 443", async ({ page }) => {
+  const relay = "https://203.0.113.9", h = await assistantsHost(page, { fixedOrigins: async () => [{ way: "relay", url: relay }] });
+  try {
+    await h.open(); await page.getByRole("switch", { name: "外部助手", exact: true }).click();
+    await h.panel.getByRole("button", { name: "连接助手", exact: true }).click();
+    const sheet = page.getByRole("dialog", { name: "连接助手", exact: true }), offered = sheet.locator(".oa-copy code");
+    await sheet.getByText("Claude", { exact: true }).click(); await expect(offered).toHaveText(`${relay}/mcp`);
+    await sheet.getByText("Muse", { exact: true }).click();
+    await expect(sheet).toContainText("Muse 只能连域名加 443 端口的地址"); await expect(offered).toHaveCount(0);
+    await sheet.getByRole("button", { name: "开启 Tailscale 地址", exact: true }).click();
+    await expect(offered).toContainText(`URL: ${TAILSCALE}/mcp`);
     expect(h.errors).toEqual([]);
   } finally { await h.close(); }
 });

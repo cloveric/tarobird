@@ -207,8 +207,11 @@ const LOCAL = new Set<AssistantKind>(["claude-code", "codex", "cursor"]);
 const choiceName = (kind: AssistantKind) => kind === "other" ? t("其他") : assistantName({ kind, name: "" });
 const choiceNote = (kind: AssistantKind) => kind === "chatgpt" ? t("含 Dot") : LOCAL.has(kind) ? t("本机") : kind === "other" ? t("支持 MCP 就行") : "";
 const POKE_PAGE = "https://poke.com/settings/connections/integrations/new";
-/** Claude's servers call port 443 only. */
-const reachable = (kind: AssistantKind, url: string) => { try { return kind !== "claude" || new URL(url).port === ""; } catch { return false; } };
+/** Claude's and Muse's servers call port 443 only. Muse also refuses to sign in at a bare IP address. */
+const reachable = (kind: AssistantKind, url: string) => {
+  if (kind !== "claude" && kind !== "muse") return true;
+  try { const { port, hostname } = new URL(url); return port === "" && (kind === "claude" || !/^[\d.]+$|^\[/.test(hostname)); } catch { return false; }
+};
 /** The address to hand out: one that survives a restart first. */
 export function publicAddress(kind: AssistantKind, addresses: readonly AssistantAddress[]): AssistantAddress | undefined {
   const ready = addresses.filter(entry => entry.way !== "local" && entry.state === "ready" && entry.url);
@@ -223,7 +226,7 @@ function Guide({ kind, view, ...rest }: { kind: AssistantKind; view: OutsideAssi
   const open = view.addresses.filter(entry => entry.way === "tailscale" || entry.way === "cloudflare" && !entry.fixed);
   const narrowed = !address && view.addresses.some(entry => entry.way !== "local" && entry.state === "ready");
   const note = address && (address.fixed ? `${wayName(address.way)} · ${t("固定地址")}` : t("临时地址，重启后要重新连接"));
-  const missing = <><span className="oa-need">{narrowed ? t("Claude 只能连 443 端口的地址，现有的地址不行。再开启一个：") : t("{0} 在云端运行，先开启一个公网地址：", kind === "other" ? t("云端的助手") : name)}</span>
+  const missing = <><span className="oa-need">{narrowed ? kind === "muse" ? t("Muse 只能连域名加 443 端口的地址，现有的地址不行。再开启一个：") : t("Claude 只能连 443 端口的地址，现有的地址不行。再开启一个：") : t("{0} 在云端运行，先开启一个公网地址：", kind === "other" ? t("云端的助手") : name)}</span>
     <ul className="oa-card">{open.map(entry => <AddressRow key={entry.way} address={entry} {...rest}/>)}</ul></>;
   const box = (text = address?.url) => text ? <CopyBox text={text} note={note}/> : missing;
   let first: ReactNode, second: ReactNode = t("它会打开一个网页，显示 6 位数字");

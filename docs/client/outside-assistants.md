@@ -24,7 +24,7 @@
 | Tailscale | 装好并登录 Tailscale。第一次要在它的网页上允许公网入口（Funnel） | 不变 |
 | Cloudflare | 装好 cloudflared，不用账号 | 会变，助手要重新连接 |
 
-- Claude 的网页版和桌面版只能连 443 端口。中转用的是别的端口时，给 Claude 另开一个 Tailscale 或 Cloudflare 地址，页面会提示。
+- Claude 的网页版和桌面版只能连 443 端口，Muse 还要求是域名，不能是 IP。中转不符合时，给它们另开一个 Tailscale 或 Cloudflare 地址，页面会提示。
 - Mac 上要用命令行版 Tailscale，应用商店版不带公网入口。
 - Muse 的自定义连接由 Meta 提供，可用地区以 Meta 为准。
 
