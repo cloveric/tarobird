@@ -1,3 +1,4 @@
+import { existsSync } from "node:fs";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -135,6 +136,17 @@ it("rejects an installation that stops being managed while the owner check yield
   expect(f.run).not.toHaveBeenCalled();
 });
 
+it("updates a CLI that was found under another letter case than the one on disk", async context => {
+  const f = await fixture();
+  // Windows appends PATHEXT, so agy.exe is discovered as agy.EXE.
+  const found = path.join(f.root, path.basename(f.file).toUpperCase());
+  if (!existsSync(found)) return context.skip(); // case-sensitive disk
+  f.row.executable = found;
+  const update = (await f.installer.list(false)).updates[0]!;
+  const request = cliInstallRequestSchema.parse({engine:update.engine, installed:update.installed, latest:update.latest, installId:update.installId});
+  await expect(f.installer.install(request, async () => {})).resolves.toEqual({engine:"codex", installed:"2.0.0"});
+  expect(f.run).toHaveBeenCalledOnce();
+});
 it("does not accept a version from a different installation behind the same launcher", async () => {
   const f = await fixture();
   const check = vi.fn(async () => false);
