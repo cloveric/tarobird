@@ -196,6 +196,35 @@ it("suppresses Private-profile Windows firewall warning in CLI output on Domain 
   expect(warnings.mock.calls.flat().join("\n")).toContain("New-NetFirewallRule -Profile Private");
 });
 
+it.each(["100.64.0.1", "Host.Example.TS.NET."])("pairs with explicit %s without an interface, including --new-port", async address => {
+  const f = await pairingFixture([], false, "tailscale");
+  const host = address.toLowerCase().replace(/\.$/, "");
+  await writeFile(path.join(f.directory, "desktop-network-port.json"), "8790");
+  vi.spyOn(lifecycle, "waitForHostIdle").mockResolvedValue("pair_lease");
+  vi.spyOn(lifecycle, "captureDrainedStopGuard").mockResolvedValue({ drainId: "pair_lease", pid: process.pid, publicKey: key });
+  await runHostCli(["pair", "--tailscale", "--address", address, "--new-port", ...f.args]);
+  const { routes } = JSON.parse(f.output.mock.calls[0]![0]);
+  const port = JSON.parse(await readFile(path.join(f.directory, "desktop-network-port.json"), "utf8"));
+  expect(port).not.toBe(8790);
+  expect(routes).toEqual([{ name: "Tailscale", url: `https://${host}:${port}`, certificateAuthority: "A".repeat(120) }]);
+  expect(f.verifyRoute).toHaveBeenCalledWith(routes[0].url, routes[0].certificateAuthority, key, { name: "Tailscale", dialAddress: "127.0.0.1" });
+  expect(tls.desktopTls).toHaveBeenCalledWith(f.directory, [host], "tailnet");
+  expect(f.host).toHaveBeenCalledWith("restart", f.directory, expect.any(String), expect.objectContaining({ requireDrained: true }));
+});
+
+it("never substitutes an interface address for an explicit CLI peer or accepts a domain for LAN", async () => {
+  const f = await pairingFixture(["100.64.0.1"], false, "tailscale");
+  for (const value of ["", "host.example.com", "100.064.0.1", "host.example.ts.net:8443"]) {
+    await expect(runHostCli(["pair", "--tailscale", "--address", value, ...f.args])).rejects.toThrow("--address");
+  }
+  await expect(runHostCli(["pair", "--tailscale", "--address", "host.example.ts.net", ...f.args])).rejects.toThrow("指定地址不在可用线路中");
+  vi.mocked(tls.desktopLanAddresses).mockReturnValue(["192.168.1.2"]);
+  await expect(runHostCli(["pair", "--lan", "--address", "host.example.ts.net", ...f.args])).rejects.toThrow("指定地址不在可用线路中");
+  expect(tls.desktopTls).not.toHaveBeenCalled();
+  expect(f.host).not.toHaveBeenCalled();
+  expect(f.connect).not.toHaveBeenCalled();
+});
+
 it("pairs a dual-stack Tailscale interface through its unique IPv4 by default and honors explicit IPv6", async () => {
   const ipv6 = "fd7a:115c:a1e0::1234", ipv4 = "100.101.102.103";
   const f = await pairingFixture([ipv6, ipv4], false, "tailscale");

@@ -4,6 +4,7 @@ import { annotateAndRankRoutes } from "./network-discovery.js";
 import { inspectWindowsMobileFirewall } from "./windows-network-check.js";
 import { readHubConfig, type HubConfig } from "./config.js";
 import { isLoopback, isTailscaleAddress } from "./network.js";
+import { parseManualTailscaleAddress } from "../client-protocol/network-candidates.js";
 import { desktopNetworkFile } from "./host-routes.js";
 import { hostRouteSelfCheckEntrySchema, type HostRouteSelfCheckEntry } from "../client-protocol/host-routes.js";
 import { chmod, mkdir, readFile, stat, unlink, writeFile } from "node:fs/promises";
@@ -64,7 +65,7 @@ async function typedTailscaleAddress(directory: string, config: HubConfig): Prom
 }
 /** Loopback for a userspace Tailscale. An official client that detection did not
  * recognize does hold the address, and then only a direct bind is reachable. */
-const typedBinds = (address: string) => ["127.0.0.1", ...(holdsAddress(address) ? [address] : [])];
+const typedBinds = (address: string) => ["127.0.0.1", ...(isIPv4(address) && holdsAddress(address) ? [address] : [])];
 async function enabledNetworks(directory: string, config: HubConfig): Promise<Networks> {
   const owned = config.tlsListeners.filter(listener => listener.tls.cert === desktopCertificate(directory, "server"));
   const enabled = async (mode: keyof Networks) => owned.some(listener => isTailscaleAddress(listener.host) === (mode === "tailscale")) || await readFile(desktopNetworkFile(directory, mode), "utf8").then(v => v.trim() === "true", () => false);
@@ -87,7 +88,9 @@ async function desktopListeners(directory: string, addresses: string[], typed: s
   };
 }
 async function networkPort(directory: string, found: string[], typed: string | undefined, existing?: number, options?: { reallocate?: boolean }): Promise<number> {
-  const addresses = [...found, ...(typed ? ["127.0.0.1", typed] : [])];
+  // A MagicDNS name belongs to the peer-facing certificate. The host may
+  // have neither a local DNS resolver for it nor an interface to bind it on.
+  const addresses = [...found, ...(typed ? ["127.0.0.1", ...(isIPv4(typed) ? [typed] : [])] : [])];
   const file = path.join(directory, "desktop-network-port.json");
   const saved: unknown = await readFile(file, "utf8").then((text) => JSON.parse(text), () => undefined);
   const validSaved = Number.isInteger(saved) && Number(saved) > 0 && Number(saved) < 65536 ? Number(saved) : undefined;
@@ -195,7 +198,7 @@ export async function desktopHost(action: string, directory: string, entrypoint:
   const directoryState = await hostDirectoryState(directory);
   const setup = command === "start" ? startSchema.parse(input ?? {}) : undefined;
   const rawStopOptions = ["stop", "network", "tailscale"].includes(command)
-    ? z.object({ drainedStop: drainedStopGuardSchema.optional(), requireDrained: z.boolean().optional(), force: z.boolean().optional(), reallocatePort: z.boolean().optional(), ifBusy: z.literal("report").optional(), tailscaleAddress: z.string().refine(value => isIPv4(value) && isTailscaleAddress(value), "desktop_host_invalid_tailscale_address").optional() }).strict().parse(input ?? {})
+    ? z.object({ drainedStop: drainedStopGuardSchema.optional(), requireDrained: z.boolean().optional(), force: z.boolean().optional(), reallocatePort: z.boolean().optional(), ifBusy: z.literal("report").optional(), tailscaleAddress: z.string().transform(parseManualTailscaleAddress).refine(value => value !== undefined, "desktop_host_invalid_tailscale_address").optional() }).strict().parse(input ?? {})
     : {};
   if (rawStopOptions.force && command !== "stop") throw new Error("host_force_only_explicit_stop");
   if (rawStopOptions.reallocatePort && command === "stop") throw new Error("host_reallocate_port_only_network");
@@ -380,7 +383,7 @@ export async function desktopHost(action: string, directory: string, entrypoint:
       const checks = await Promise.allSettled(routes.map(route => typed && command === "tailscale"
         // Only this end can be checked from here: the listener, its certificate and
         // this Host's identity. Whether peers get in is up to the other app.
-        ? verifyNetworkRoute(route.url, route.certificateAuthority, status.publicKey, { dialAddress: "127.0.0.1" })
+        ? verifyNetworkRoute(route.url, route.certificateAuthority, status.publicKey, { name: "Tailscale", dialAddress: "127.0.0.1" })
         : verifyNetworkRoute(route.url, route.certificateAuthority, status.publicKey)));
       const failed = checks.filter((check): check is PromiseRejectedResult => check.status === "rejected");
       const routeConflicts = failed.map(entry => extractRouteConflict(entry.reason)).filter((item): item is HostRouteSelfCheckEntry => !!item);

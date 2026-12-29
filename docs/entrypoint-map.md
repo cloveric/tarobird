@@ -4860,15 +4860,17 @@ See [evidence and limits](client/lan-pairing-2026-10-11.md).
 
 `DesktopHostInvite.tsx` offers explicit LAN and Tailscale choices. Native
 `desktop_host.rs` admits the fixed `tailscale` action; `src/hub/desktop.ts`
-prepares listeners only on detected Tailscale IPs with private exposure and a
+prepares listeners on detected Tailscale IPs with private exposure and a
 QR-scoped CA. Enabled LAN/Tailscale modes share a stable port and CA, survive
 offline startup independently, and preserve unrelated listeners. Failed network
 restarts restore the prior config and leaf certificate. `connection-routes.ts`
 retains a scanned Tailscale name and CA for the same origin. Existing phones use
 `RepairHostRoute.tsx`, keeping enrollment and relays. No Tailscale login, Serve
 configuration, firewall change, or actual remote-device approval is automated.
-When no interface is found, `TailscaleAddressField.tsx` takes this computer's
-address (Surge, userspace `tailscaled`); `typedTailscaleAddress` in
+When no interface is found, `TailscaleAddressField.tsx` and CLI
+`pair --tailscale --address` accept this computer's IPv4 or full MagicDNS name
+(Surge, userspace `tailscaled`) via `parseManualTailscaleAddress`.
+`typedTailscaleAddress` in
 `src/hub/desktop.ts` serves it on loopback under its own leaf, and
 `HubServer.socketSource` keeps those peers apart from local callers. Regression:
 `tailscale-typed-address`.

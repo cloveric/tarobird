@@ -104,8 +104,10 @@ DNS name is printed. It is a host-side snapshot and never gates publication.
   QR or route repair.
 - Nothing here tells a phone whether its own Tailscale is on, whether ACLs allow
   it, or whether a path is direct or relayed.
-- The desktop leaf has IP SANs only; MagicDNS names are not supported unless the
-  user provisions a certificate for them.
+- A userspace Tailscale listener can advertise the single MagicDNS name in
+  its dedicated leaf. Its loopback bind stays private. Changing to or from a
+  managed DNS name also requires the exact previous managed URL. Merely
+  sharing a `.ts.net` URL does not put it under desktop management.
 - Evidence is unit and fixture level only (`hub-host-routes`, `hub-private-network`,
   `host-cli-tailscale-status`, `host-cli-network-command`, client `host-route-sync`).
   No real tailnet, phone, cellular network, sleep/wake or DHCP change was exercised.

@@ -79,6 +79,24 @@ export function isTailscaleIpAddress(address: string): boolean {
   return /^fd7a:115c:a1e0:/i.test(normalized);
 }
 
+/** An explicitly entered userspace peer, never a URL or a socket bind.
+ * IPv6 stays available through interface discovery. Quad100 is a DNS service. */
+export function parseManualTailscaleAddress(value: string): string | undefined {
+  const host = value.trim();
+  if (!host || host.length > 254 || !/^[a-zA-Z0-9.-]+$/.test(host)) return;
+  const octets = parseIPv4Octets(host);
+  if (octets) {
+    if (octets.join(".") === host && isTailscaleIpAddress(host) && !octets.every(n => n === 100)) return host;
+    return;
+  }
+  const name = host.toLowerCase().replace(/\.$/, "");
+  const labels = name.split(".");
+  // Use plain ASCII labels. Hosts and phone URL parsers can disagree on
+  // malformed IDNA labels, so do not issue a certificate for those names.
+  if (name.length <= 253 && labels.length >= 4 && name.endsWith(".ts.net")
+    && labels.every(label => !label.startsWith("xn--") && /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(label))) return name;
+}
+
 export function isPrivateLanIPv4(address: string): boolean {
   const octets = parseIPv4Octets(address);
   if (!octets) return false;

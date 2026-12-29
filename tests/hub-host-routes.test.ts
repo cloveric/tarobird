@@ -28,6 +28,32 @@ const lanOnly = { lan: true, tailscale: false };
 function tick(record: HostRoutesRecord, listeners: ManagedListener[], at: number, enabled = lanOnly) { return observeHostRoutes(record, listeners, enabled, at); }
 
 describe("host route observation", () => {
+  it("tracks MagicDNS only through managed loopback and rotates only the previously managed origin", () => {
+    const dns = (host: string) => ({ ...listener(host), dialAddress: "127.0.0.1" });
+    const first = dns("one.example.ts.net"), second = dns("two.example.ts.net"), ip = listener("100.64.0.7");
+    const route = (l: ManagedListener) => tailscale(`https://${l.host}:8443`);
+    expect(tick(emptyHostRoutesRecord(), [listener(first.host)], 1000, both).record.modes.tailscale).toBeUndefined();
+    const start = tick(emptyHostRoutesRecord(), [first], 1000, both).record;
+    expect(start.modes.tailscale?.route).toEqual(route(first));
+    const together = [ip, first];
+    const pending = tick(start, together, HOST_ROUTE_COOLDOWN_MS + 1000, both).record;
+    expect(tick(pending, together, HOST_ROUTE_COOLDOWN_MS + 2000, both).record.modes.tailscale?.route).toEqual(route(first));
+    expect(observeHostRoutes(emptyHostRoutesRecord(), together, both, 1000, [route(first)]).record.modes.tailscale?.route).toEqual(route(first));
+    let record = start, now = 1000;
+    for (const [old, next] of [[first, second], [second, ip], [ip, first]] as const) {
+      const live = [next], shared = [route(old), vps];
+      now += HOST_ROUTE_COOLDOWN_MS;
+      record = observeHostRoutes(record, live, both, now, shared).record;
+      expect(sharedRouteReplacement(shared, record, live)).toBeUndefined();
+      record = observeHostRoutes(record, live, both, ++now, shared).record;
+      expect(sharedRouteReplacement(shared, record, live)).toEqual([route(next), vps]);
+      expect(sharedRouteReplacement(shared, record, [...live, old])).toBeUndefined();
+      expect(sharedRouteReplacement(shared, record, [{ ...next, authority: OTHER_CA }])).toBeUndefined();
+      expect(sharedRouteReplacement([direct(route(old).url)], record, live)).toBeUndefined();
+      expect(sharedRouteReplacement([tailscale("https://other.example.ts.net:8443")], record, live)).toBeUndefined();
+    }
+  });
+
   it("publishes the first unique Tailscale IPv4 at once and never loopback, unspecified or unverified listeners", () => {
     const { record, notices } = tick(emptyHostRoutesRecord(), [listener("fd7a:115c:a1e0::7"), listener("100.64.0.7"), listener("127.0.0.1"), listener("0.0.0.0"), listener("192.0.2.40", true, "")], 1000, both);
     expect(record.modes.tailscale).toEqual({ route: tailscale("https://100.64.0.7:8443"), seen: 1 });

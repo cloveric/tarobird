@@ -16,7 +16,7 @@ import { timeoutSignal } from "./abort-signals.js";
 import { isPortConflict, parseDesktopHostTlsConflict, routeSelfCheckConflictMessage } from "./route-self-check.js";
 import { networkCanonical } from "../../src/client-protocol/private-network.js";
 import {
-  isTailscaleIpAddress,
+  parseManualTailscaleAddress,
   networkCandidateMetaSchema,
   selectPrimaryPairingRoute,
   windowsFirewallStatusSchema,
@@ -166,8 +166,9 @@ export function useDesktopHostAccess({
   async function prepare(work: "ask" | "interrupt" = "ask", after?: Promise<unknown>) {
     if (preparing.current || operationBusy || disabled) return;
     const changePort = changeTailscalePort && purpose === "pairing" && method === "tailscale";
-    const typed = method === "tailscale" && !changePort ? tailscaleAddress.trim() : "";
-    if (typed && (typed.includes(":") || !isTailscaleIpAddress(typed))) { setError(t("请填写这台电脑的 Tailscale 地址，例如 100.64.0.1。")); return; }
+    const entered = method === "tailscale" && !changePort ? tailscaleAddress.trim() : "";
+    const typed = parseManualTailscaleAddress(entered);
+    if (entered && !typed) { setError(t("请填写这台电脑的 Tailscale 地址，使用 IPv4 或完整的 MagicDNS 名称。")); return; }
     preparing.current = true; const current = ++operation.current;
     if (work === "interrupt") { setBlocked(undefined); setWaiting(false); }
     setBusy(true); setPortConflict(false); setError(""); setPublicationFailed(false); setRoutes([]); setCandidates([]); setWindowsFirewall(undefined); setRouteConflicts([]);

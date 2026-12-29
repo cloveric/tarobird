@@ -66,7 +66,15 @@ interface, so there is nothing to detect and nothing to bind. Both deliver a
 peer's connection to the same port on this computer's loopback address
 ([Surge](https://manual.nssurge.com/policies/tailscale.html), Mac 6.11.0+ with
 `allow-peer-access`). Only when detection finds nothing does the App ask for this
-computer's Tailscale IPv4 address; only addresses in 100.64/10 are accepted.
+computer's Tailscale IPv4 address (100.64/10 excluding the Quad100 resolver)
+or full ASCII MagicDNS name, in the form `<device>.<tailnet>.ts.net`. Omit the scheme,
+port and path. Use IPv4 if the phone cannot resolve MagicDNS or a label
+starts with `xn--`. The manual field accepts only plain ASCII labels to avoid
+inconsistent IDNA handling across runtimes.
+
+The CLI accepts the same input with `tarobot pair --tailscale --address HOST`.
+With no interface, `tarobot pair --tailscale` reuses the saved address.
+With an interface, an explicit address must match a detected IP.
 
 - The address goes into a leaf of its own, `desktop-tls/tailnet.pem`, under the
   same private CA, and into the QR. The listener for it is `127.0.0.1` with
@@ -87,5 +95,5 @@ computer's Tailscale IPv4 address; only addresses in 100.64/10 are accepted.
 - An interface found by a later explicit setup replaces the typed address.
   Background maintenance never does.
 
-`*.ts.net` names, `tarobot pair` and IPv6 are not covered. Tests stand in for the
-other app with a local TCP forwarder; Surge itself was not available here.
+IPv6 remains available through interface discovery. Tests use a local TCP
+forwarder to simulate the other app. They do not exercise Surge itself.

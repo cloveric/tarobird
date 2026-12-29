@@ -12,7 +12,7 @@ import {
   type HostRoutesView,
 } from "../client-protocol/host-routes.js";
 import { isLoopbackOrUnspecified } from "../client-protocol/loopback-address.js";
-import type { WindowsFirewallStatus } from "../client-protocol/network-candidates.js";
+import { parseManualTailscaleAddress, type WindowsFirewallStatus } from "../client-protocol/network-candidates.js";
 import { networkCanonical, sharedRoutesSchema } from "../client-protocol/private-network.js";
 import { isDirectRoute, isRelayRoute, MAX_VPS_ROUTES, routeSchema, type Route } from "../client-protocol/routes.js";
 import { DEFAULT_ROUTE_SELF_CHECK_TIMEOUT_MS, selfCheckNetworkRoute } from "./desktop-network.js";
@@ -55,9 +55,10 @@ export function certificateAuthorityFromChain(chain: unknown): string | undefine
   } catch { return; }
 }
 
-/** Managed listeners are created only from detected LAN/Tailscale addresses;
- * loopback, unspecified or non-literal binds are never published. */
-export function managedRouteMode(host: string): HostRouteMode | undefined {
+/** A DNS name is managed only when the dedicated loopback listener supplies
+ * it from its tailnet leaf. A manually configured URL alone proves nothing. */
+export function managedRouteMode(host: string, dialAddress?: string): HostRouteMode | undefined {
+  if (dialAddress === "127.0.0.1" && parseManualTailscaleAddress(host) === host) return "tailscale";
   if (!isIP(host) || isLoopbackOrUnspecified(host)) return;
   if (isTailscaleAddress(host)) return "tailscale";
   // Match desktopLanAddresses exactly. An owner can configure a public Direct
@@ -96,8 +97,11 @@ export function observeHostRoutes(previous: HostRoutesRecord, listeners: readonl
   for (const mode of MODES) {
     if (!enabled[mode]) continue;
     let entry = record.modes[mode];
-    const live = listeners.filter(listener => listener.listening && listener.authority && managedRouteMode(listener.host) === mode);
-    const preferred = mode === "tailscale" && live.some(listener => isIPv4(listener.host)) ? live.filter(listener => isIPv4(listener.host)) : live;
+    const live = listeners.filter(listener => listener.listening && listener.authority && managedRouteMode(listener.host, listener.dialAddress) === mode);
+    // Prefer IPv4 to discovered IPv6, but keep a still-served userspace
+    // origin until the owner explicitly switches to the detected interface.
+    const preferred = mode === "tailscale" && live.some(listener => isIPv4(listener.host))
+      ? live.filter(listener => isIPv4(listener.host) || listener.dialAddress) : live;
     const routeListeners = new Map(preferred.map(listener => [managedOrigin(listener.host, listener.port), listener]));
     const routes = [...routeListeners.values()].map(listener => managedRoute(mode, listener));
     // An explicit shared direct route that is currently listening wins over
@@ -105,7 +109,7 @@ export function observeHostRoutes(previous: HostRoutesRecord, listeners: readonl
     // If that configured origin is absent, do not seed from a different adapter.
     const selected = shared.find(route =>
       route.name === (mode === "tailscale" ? "Tailscale" : "Direct")
-      && managedRouteMode(new URL(route.url).hostname.replace(/^\[|\]$/g, "")) === mode,
+      && (routeListeners.has(route.url) || managedRouteMode(new URL(route.url).hostname.replace(/^\[|\]$/g, "")) === mode),
     );
     const chosen = selected && routes.find(route => route.url === selected.url && route.certificateAuthority === selected.certificateAuthority);
     // Remember ambiguity across disconnects/restarts. A bridge becoming the
@@ -135,7 +139,7 @@ export function observeHostRoutes(previous: HostRoutesRecord, listeners: readonl
     } else {
       const candidate = candidates[0]!, seen = entry.candidate?.url === candidate.url ? Math.min(entry.candidate.seen + 1, HOST_ROUTE_CONFIRMATIONS) : 1;
       if (seen >= HOST_ROUTE_CONFIRMATIONS && now - record.changedAt >= HOST_ROUTE_COOLDOWN_MS) {
-        record.modes[mode] = { route: candidate, seen: HOST_ROUTE_CONFIRMATIONS, ...(mode === "lan" ? { interfaceKey: entry.interfaceKey, replaces: entry.route.url } : {}) }; record.changedAt = now;
+        record.modes[mode] = { route: candidate, seen: HOST_ROUTE_CONFIRMATIONS, ...(mode === "lan" ? { interfaceKey: entry.interfaceKey } : {}), replaces: entry.route.url }; record.changedAt = now;
       } else {
         record.modes[mode] = { ...entry, seen: 0, candidate: { url: candidate.url, seen } };
         notices.push("replacement_pending");
@@ -151,14 +155,21 @@ export function observeHostRoutes(previous: HostRoutesRecord, listeners: readonl
 export function sharedRouteReplacement(shared: readonly Route[], record: HostRoutesRecord, listeners: readonly ManagedListener[]): Route[] | undefined {
   const direct = shared.find(isDirectRoute);
   if (!direct) return;
-  const url = new URL(direct.url), mode = managedRouteMode(url.hostname.replace(/^\[|\]$/g, ""));
+  const url = new URL(direct.url), host = url.hostname.replace(/^\[|\]$/g, "");
+  const mode = managedRouteMode(host) ?? (direct.name === "Tailscale" && parseManualTailscaleAddress(host) === host ? "tailscale" : undefined);
   const entry = mode && record.modes[mode];
   if (!entry || entry.seen < HOST_ROUTE_CONFIRMATIONS || entry.route.url === direct.url) return;
+  // Changing to or from MagicDNS also needs a prior managed origin. Do
+  // not take over a different owner-supplied hostname on the same CA/port.
+  if (mode === "tailscale" && (!isIP(host) || !isIP(new URL(entry.route.url).hostname.replace(/^\[|\]$/g, "")))
+    && (direct.name !== "Tailscale" || entry.replaces !== direct.url)) return;
   if (mode === "lan" && (!entry.interfaceKey || entry.replaces !== direct.url || !listeners.some(listener => listener.listening && managedOrigin(listener.host, listener.port) === entry.route.url && listener.interfaceKey === entry.interfaceKey))) return;
   if (url.port !== new URL(entry.route.url).port || !direct.certificateAuthority || direct.certificateAuthority !== entry.route.certificateAuthority) return;
-  const listening = new Set(listeners.filter(listener => listener.listening).map(listener => managedOrigin(listener.host, listener.port)));
+  const live = listeners.filter(listener => listener.listening);
   // The owner's chosen address is still served: never second-guess it.
-  if (listening.has(direct.url) || !listening.has(entry.route.url)) return;
+  if (live.some(listener => managedOrigin(listener.host, listener.port) === direct.url)
+    || !live.some(listener => managedRouteMode(listener.host, listener.dialAddress) === mode
+      && listener.authority === entry.route.certificateAuthority && managedOrigin(listener.host, listener.port) === entry.route.url)) return;
   return sharedRoutesSchema.parse(shared.map(route => route === direct ? { ...direct, url: entry.route.url } : route));
 }
 
@@ -197,7 +208,7 @@ export class HostRoutes {
   }
   private async enabled(listeners: readonly ManagedListener[]): Promise<Record<HostRouteMode, boolean>> {
     const optIn = await desktopNetworkOptIn(this.options.stateDir);
-    return { lan: optIn.lan || listeners.some(listener => managedRouteMode(listener.host) === "lan"), tailscale: optIn.tailscale || listeners.some(listener => managedRouteMode(listener.host) === "tailscale") };
+    return { lan: optIn.lan || listeners.some(listener => managedRouteMode(listener.host) === "lan"), tailscale: optIn.tailscale || listeners.some(listener => managedRouteMode(listener.host, listener.dialAddress) === "tailscale") };
   }
   refresh(): Promise<void> {
     return this.running ??= this.serialize(() => this.observe()).finally(() => { this.running = undefined; });
@@ -211,7 +222,7 @@ export class HostRoutes {
     return this.options.listeners().some(listener =>
       listener.listening
       && !!listener.authority
-      && managedRouteMode(listener.host) === expectedMode
+      && managedRouteMode(listener.host, listener.dialAddress) === expectedMode
       && managedOrigin(listener.host, listener.port) === route.url
       && listener.authority === route.certificateAuthority
     );
@@ -286,7 +297,7 @@ export class HostRoutes {
         if (!routes.some(item => item.route.url === route.url)) routes.push({ source: "managed", route });
       }
     }
-    const listening = (mode: HostRouteMode) => listeners.some(listener => listener.listening && managedRouteMode(listener.host) === mode);
+    const listening = (mode: HostRouteMode) => listeners.some(listener => listener.listening && managedRouteMode(listener.host, listener.dialAddress) === mode);
     return hostRoutesViewSchema.parse({ v: 1, hostPublicKey: this.options.publicKey, routes,
       local: { lan: { enabled: enabled.lan, listening: listening("lan") }, tailscale: { enabled: enabled.tailscale, listening: listening("tailscale") } },
       notices, observedAt: this.observedAt });

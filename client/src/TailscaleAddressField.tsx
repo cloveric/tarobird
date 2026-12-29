@@ -19,7 +19,7 @@ export function TailscaleAddressField({ access, disabled = false, error }: {
   if (!shown) return null;
   return <div className="tailscale-typed-address">
     <label htmlFor={id}>{t("这台电脑的 Tailscale 地址")}</label>
-    <input ref={input} id={id} type="text" inputMode="decimal" autoComplete="off" spellCheck={false} maxLength={15} placeholder={t("例如 100.64.0.1")}
+    <input ref={input} id={id} type="text" inputMode="url" autoCapitalize="none" autoComplete="off" spellCheck={false} placeholder={t("100.64.0.1 或完整的 MagicDNS 名称")}
       aria-invalid={!!error || undefined} aria-describedby={`${id}-hint`} disabled={access.operationBusy || disabled} value={access.tailscaleAddress}
       onChange={event => access.setTailscaleAddress(event.target.value)}
       onKeyDown={event => { if (event.key === "Enter" && !event.nativeEvent.isComposing) { event.preventDefault(); void access.prepare(); } }}/>
