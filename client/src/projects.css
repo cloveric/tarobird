@@ -89,6 +89,25 @@
 .project-steps i[data-state=completed]{background:var(--green,#2f9e58)}
 .project-steps i:is([data-state=running],[data-state=waiting]){background:#2b6ce5}
 .project-steps i[data-state=failed]{background:var(--red)}
+/* 文件: the tree and the open file fill the page and scroll on their own. */
+.project-page:has(>.project-files){overflow:hidden}
+.project-page>.project-files{display:flex;flex:1;flex-direction:column;min-height:0;padding-bottom:24px}
+.project-files-note{display:flex;flex:1;flex-direction:column;align-items:center;justify-content:center;gap:12px;padding-bottom:12%;color:var(--muted);font-size:13px;line-height:1.6;text-align:center}
+.project-files-note p{max-width:420px;margin:0}
+.project-files-problem{margin:0 0 10px;color:var(--red);font-size:12.5px}
+.project-files-folder,.project-files-open{display:inline-flex;flex:none;align-items:center;gap:7px;min-height:32px;padding:0 11px;border:1px solid var(--border);border-radius:var(--radius);background:var(--raised);color:var(--text);font-size:12.5px;white-space:nowrap}
+.project-files-folder{flex:0 1 auto;min-width:0}
+.project-files-folder>strong{overflow:hidden;font-weight:500;text-overflow:ellipsis}
+.project-files-folder>small{overflow:hidden;min-width:0;color:var(--muted);font-size:12px;text-overflow:ellipsis}
+.project-files-folder>svg,.project-files-open>svg{flex:none;color:var(--muted)}
+.project-files-open{margin-left:auto}
+button:is(.project-files-folder,.project-files-open){cursor:pointer}
+button:is(.project-files-folder,.project-files-open):is(:hover,[aria-expanded=true]){background:var(--canvas-hover)}
+.desktop-menu.project-files-menu{width:min(420px,calc(100vw - 16px))}
+.project-files-choice{display:flex;flex:1;flex-direction:column;min-width:0;text-align:left}
+.project-files-choice>*{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.project-files-choice>small{color:var(--muted);font-size:11.5px}
+
 /* What is open on GitHub, below the conversations. */
 .project-page>.project-rows:has(~.project-work,~.project-work-note,~.project-gh){margin-bottom:26px}
 .project-empty:has(~.project-work,~.project-work-note,~.project-gh){padding-block:36px}

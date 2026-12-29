@@ -1,7 +1,10 @@
-import { emptyProjectsState, isProject, mergeProjects, PROJECTS_LIMIT, projectsChangeSchema, projectsStateSchema, type ProjectsState } from "../client-protocol/projects.js";
+import { realpath } from "node:fs/promises";
+import path from "node:path";
+import { emptyProjectsState, isProject, mergeProjects, PROJECTS_LIMIT, projectsChangeSchema, projectsStateSchema, sameRepository, type ProjectFolder, type ProjectsState } from "../client-protocol/projects.js";
 import type { Conversation } from "../client-protocol/index.js";
 import type { HubDatabase } from "./database.js";
 import { HubError } from "./store.js";
+import { homeRelativePath } from "./workspace-files.js";
 import { createWorkspaceGitRunner, resolveWorkspaceGit, type WorkspaceGitCommand } from "./workspace-diff.js";
 
 /** The owner's projects. Every Host keeps the whole list, so it is there whichever
@@ -40,6 +43,7 @@ export function githubRepository(remote: string): string | undefined {
   return match && !/^\.+$/.test(match[2]!) ? `${match[1]}/${match[2]}` : undefined;
 }
 
+type DefaultWorkspace = (botId: string) => Promise<string | undefined>;
 const CACHE_MS = 60_000, CACHE_SIZE = 1000, DEADLINE_MS = 10_000, WORKERS = 6;
 
 /** Which GitHub repositories the workspaces belong to, from each checkout's own remotes. */
@@ -77,10 +81,10 @@ export class WorkspaceRepositories {
     return found;
   }
 
-  /** Conversation → repositories. A conversation without a folder of its own works in its Bot's default folder. */
-  async conversations(conversations: readonly Conversation[], defaultWorkspace: (botId: string) => Promise<string | undefined>): Promise<Record<string, string[]>> {
+  /** The folder each conversation works in. Without one of its own, that is its Bot's default folder. */
+  private async working(conversations: readonly Conversation[], defaultWorkspace: DefaultWorkspace): Promise<{ conversation: Conversation; own?: string }[]> {
     const defaults = new Map<string, Promise<string | undefined>>();
-    const folders = new Map<string, string[]>();
+    const result: { conversation: Conversation; own?: string }[] = [];
     for (const conversation of conversations) {
       if (conversation.archived) continue;
       let own = conversation.ticket?.workspace ?? conversation.workspacePath;
@@ -89,6 +93,33 @@ export class WorkspaceRepositories {
         if (!defaults.has(bot)) defaults.set(bot, defaultWorkspace(bot).catch(() => undefined));
         own = await defaults.get(bot);
       }
+      result.push({ conversation, own });
+    }
+    return result;
+  }
+
+  /** The checkouts of one repository that conversations work in. A folder only used beside another
+   * one is left out: files are read through a conversation's own folder. */
+  async folders(repository: string, conversations: readonly Conversation[], defaultWorkspace: DefaultWorkspace): Promise<ProjectFolder[]> {
+    const working = (await this.working(conversations, defaultWorkspace)).filter(item => item.own && item.conversation.botIds[0]);
+    const repositories = await this.find(working.map(item => item.own!));
+    const real = new Map<string, Promise<string | undefined>>(), found = new Map<string, ProjectFolder>();
+    for (const { conversation, own } of working) {
+      if (!repositories.get(own!)?.some(name => sameRepository(name, repository))) continue;
+      if (!real.has(own!)) real.set(own!, realpath(own!).catch(() => undefined));
+      const root = await real.get(own!);
+      if (!root) continue;
+      const folder = found.get(root) ?? { path: homeRelativePath(root), name: path.basename(root) || root, conversations: [] };
+      if (folder.conversations.length < 100) folder.conversations.push({ id: conversation.id, botId: conversation.botIds[0]! });
+      found.set(root, folder);
+    }
+    return [...found.values()].slice(0, 200);
+  }
+
+  /** Conversation → repositories. */
+  async conversations(conversations: readonly Conversation[], defaultWorkspace: DefaultWorkspace): Promise<Record<string, string[]>> {
+    const folders = new Map<string, string[]>();
+    for (const { conversation, own } of await this.working(conversations, defaultWorkspace)) {
       const all = [...(own ? [own] : []), ...(conversation.extraWorkspacePaths ?? [])];
       if (all.length) folders.set(conversation.id, all);
     }

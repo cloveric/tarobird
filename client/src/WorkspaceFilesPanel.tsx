@@ -35,6 +35,7 @@ import type { Message } from "../../src/client-protocol/index.js";
 import type { HubConnection } from "./connection.js";
 import { canOpenAttachmentExternally, openAttachmentExternally } from "./attachment-export.js";
 import { HubHttpError } from "./http-error.js";
+import { CopyFileButton, NumberedCode, textLines } from "./FileText.js";
 import { DiffCounts } from "./DiffCounts.js";
 import { DiffViewerTrigger } from "./DiffViewerTrigger.js";
 import { SidePanelResize } from "./SidePanelResize.js";
@@ -207,8 +208,11 @@ export function WorkspaceFilesPanel({
   onClose,
   changesMessage,
   focusChanges,
+  page,
 }: {
   id: string;
+  /** On a project's page: the tree and the open file side by side, with these around the filter. */
+  page?: { start: ReactNode; end: ReactNode };
   /** Desktop side panel: the shared tab row replaces this panel's own close button. */
   tabRow?: ReactNode;
   navigation?: Map<string, FilesNavigation>;
@@ -221,7 +225,7 @@ export function WorkspaceFilesPanel({
   phone: boolean;
   /** Increments when new messages/turns arrive so the tree auto-refreshes. */
   turnVersion: number;
-  onMentionFile: (relativePath: string) => void;
+  onMentionFile: (relativePath: string, trigger: HTMLElement) => void;
   onClose: () => void;
   /** The reply whose recorded run is shown as 「这轮改动」: the latest one, or the one whose 「本轮改动」 opened the panel. */
   changesMessage?: Message;
@@ -885,6 +889,7 @@ export function WorkspaceFilesPanel({
     if (!list) return null;
     const isTruncated = truncatedDirs.has(dirPath);
     const visibleEntries = list.filter((entry) => {
+      if (page && entry.path === ".git") return false;
       if (changedOnly && !entry.changed && !entry.hasChangedChildren) return false;
       if (normalizedFilter) {
         if (entry.kind === "dir") {
@@ -904,7 +909,7 @@ export function WorkspaceFilesPanel({
         <div className="wf-state-card" role="status">
           <WorkspaceFileStateArt kind={emptyKind}/>
           <p className="wf-state-title">
-            {normalizedFilter ? t("没有匹配的文件") : changedOnly ? t("本轮暂无改动文件") : t("当前目录为空")}
+            {normalizedFilter ? t("没有匹配的文件") : changedOnly ? page ? t("没有改动的文件") : t("本轮暂无改动文件") : t("当前目录为空")}
           </p>
           <p className="wf-state-detail">
             {normalizedFilter
@@ -944,7 +949,7 @@ export function WorkspaceFilesPanel({
             <div
               className={`wf-row${isSelected ? " is-selected" : ""}${entry.heavy ? " is-heavy" : ""}${entry.sensitive ? " is-sensitive" : ""}${isDeletedUnavailable ? " is-deleted" : ""}`}
               style={{ paddingInlineStart: `${10 + depth * 15}px` }}
-              draggable={!phone}
+              draggable={!phone && !page}
               onContextMenu={previewFile ? event => fileMenu.contextMenu(previewFile, event, event.currentTarget.querySelector(".wf-row-main") ?? event.currentTarget) : undefined}
               onKeyDown={previewFile ? event => fileMenu.keyDown(previewFile, event) : undefined}
               onDragEnd={previewFile ? fileEntry?.endDrag : undefined}
@@ -966,7 +971,7 @@ export function WorkspaceFilesPanel({
                 title={isDeletedUnavailable ? t("文件已删除，无法预览") : entry.path}
               >
                 <span className={`wf-caret${isDir ? "" : " is-leaf"}${isOpen ? " is-open" : ""}`} aria-hidden="true">
-                  {isLoading ? <BusyMark size={12}/> : isDir ? <ChevronRight size={13}/> : !phone ? <GripVertical size={12} className="wf-drag-grip"/> : null}
+                  {isLoading ? <BusyMark size={12}/> : isDir ? <ChevronRight size={13}/> : !phone && !page ? <GripVertical size={12} className="wf-drag-grip"/> : null}
                 </span>
                 <span className={`wf-icon ${toneClass}`} aria-hidden="true">{icon}</span>
                 <span className="wf-name">{entry.name}</span>
@@ -974,7 +979,7 @@ export function WorkspaceFilesPanel({
                 {entry.changed && <span className={`wf-git-badge is-${entry.changed}`} title={changeBadgeTitle(entry.changed)}>{changeBadgeLabel(entry.changed)}</span>}
                 {!entry.changed && entry.hasChangedChildren && <span className="wf-git-dot" title={t("包含改动文件")} aria-label={t("包含改动文件")}/>}
               </button>
-              {!phone && !isDir && !isDeletedUnavailable && <button
+              {!phone && !page && !isDir && !isDeletedUnavailable && <button
                 type="button"
                 className="wf-preview-btn"
                 aria-label={t("预览文件：{0}", entry.path)}
@@ -987,8 +992,8 @@ export function WorkspaceFilesPanel({
                 type="button"
                 className="wf-mention-btn"
                 aria-label={t("引用文件：{0}", entry.path)}
-                title={phone ? t("引用给 Bot") : t("引用给 Bot（也可直接拖到输入框）")}
-                onClick={(event) => { event.stopPropagation(); onMentionFile(entry.path); }}
+                title={phone || page ? t("引用给 Bot") : t("引用给 Bot（也可直接拖到输入框）")}
+                onClick={(event) => { event.stopPropagation(); onMentionFile(entry.path, event.currentTarget); }}
               >
                 <AtSign size={13}/>
               </button>
@@ -1023,6 +1028,247 @@ export function WorkspaceFilesPanel({
     && changesMessage && summary && summary.files > 0;
 
 
+  const toolbar = <div className="wf-toolbar">
+    {page?.start}
+      <label className="wf-search">
+        <Search size={13} aria-hidden="true"/>
+        <input
+          ref={searchInput}
+          type="search"
+          value={filter}
+          onChange={(event) => setFilter(event.target.value)}
+          placeholder={t("筛选文件…")}
+          aria-label={t("筛选文件")}
+        />
+      </label>
+      <button
+        type="button"
+        className={`wf-filter-pill${changedOnly ? " is-active" : ""}`}
+        aria-pressed={changedOnly}
+        onClick={() => setChangedOnly((value) => !value)}
+        title={t("仅显示有改动的文件")}
+      >
+        <GitBranch size={12} aria-hidden="true"/>
+        <span>{changedFiles.length ? t("只看改动的 · {0}", changedFiles.length) : t("只看改动的")}</span>
+      </button>
+    {page?.end}
+  </div>;
+  const tree = <>
+          {showingChanges && <section className="wf-run-changes" ref={changesSection} aria-label={t("这轮改动")}>
+            <h3 className="wf-section-title">
+              <span>{t("这轮改动 · {0} 个文件", summary.files)}</span>
+              <DiffViewerTrigger connection={connection} message={changesMessage}><span className="wf-section-link">{t("看全部变更")}<ChevronRight size={12} aria-hidden="true"/></span></DiffViewerTrigger>
+            </h3>
+            <div className="wf-run-changes-list">
+              {runFiles.files
+                ? runFiles.files.slice(0, 8).map(file => <DiffViewerTrigger key={file.key} connection={connection} message={changesMessage}>
+                  <span className="wf-run-change" title={file.path}>
+                    <File size={13} aria-hidden="true"/>
+                    <span className="wf-run-change-name">{file.path.split(/[\\/]/).filter(Boolean).pop() ?? file.path}</span>
+                    <span className="wf-run-change-dir">{file.path.split(/[\\/]/).filter(Boolean).slice(-3, -1).join("/")}</span>
+                    <DiffCounts additions={file.additions} deletions={file.deletions} className="wf-run-change-counts"/>
+                  </span>
+                </DiffViewerTrigger>)
+                : <DiffViewerTrigger connection={connection} message={changesMessage}>
+                  <span className="wf-run-change">
+                    <File size={13} aria-hidden="true"/>
+                    <span className="wf-run-change-name">{t("改动 {0} 个文件", summary.files)}</span>
+                    <DiffCounts additions={summary.additions} deletions={summary.deletions} className="wf-run-change-counts"/>
+                  </span>
+                </DiffViewerTrigger>}
+              {runFiles.files && runFiles.files.length > 8 && <p className="wf-run-change-more">{t("还有 {0} 个文件", runFiles.files.length - 8)}</p>}
+            </div>
+          </section>}
+        {rootError ? (
+          <div className="wf-state-card is-error" role="alert">
+            <WorkspaceFileStateArt kind="error"/>
+            <p className="wf-state-title">{rootError}</p>
+            <p className="wf-state-detail">{t("请确认 Bot 在线并且工作区目录可访问。")}</p>
+            <button type="button" className="wf-retry-btn" onClick={triggerManualRefresh}>{t("重试")}</button>
+            {rootErrorHint && <small className="wf-error-code">{rootErrorHint}</small>}
+          </div>
+        ) : !nodes.has("") ? (
+          <div className="wf-state-box" role="status">
+            <BusyMark size={18}/>
+            <span>{t("正在加载工作区文件…")}</span>
+          </div>
+        ) : <>
+          {showingChanges && <h3 className="wf-section-title"><span>{t("全部文件")}</span></h3>}
+          {renderDir("", 0)}
+        </>}
+  </>;
+  const selectedBadge = selectedPath ? changedMap.get(selectedPath) : undefined;
+  const selectedDir = selectedPath?.split("/").slice(0, -1).join("/");
+  const file = <div className="wf-preview">
+          <div className="wf-preview-bar">
+            <button type="button" className="wf-back-btn" onClick={closePreview}>
+              <ArrowLeft size={14}/>
+              <span>{t("返回目录")}</span>
+            </button>
+            {page && selectedPath && <span className="wf-file-title" title={selectedPath}>
+              <strong>{selectedPath.split("/").pop()}</strong>
+              {selectedBadge && <span className={`wf-git-badge is-${selectedBadge}`} title={changeBadgeTitle(selectedBadge)}>{changeBadgeLabel(selectedBadge)}</span>}
+              <small>{[selectedDir, preview?.kind === "text" && t("{0} 行", preview.truncated ? preview.lines : textLines(preview.content))].filter(Boolean).join(" · ")}</small>
+            </span>}
+            <div className="wf-preview-bar-actions">
+              {preview?.kind === "text" && preview.markdown && (
+                <button type="button" className="wf-mini-btn" onClick={() => setRawMarkdown((value) => !value)}>
+                  {rawMarkdown ? <Eye size={13}/> : <Code2 size={13}/>}
+                  <span>{rawMarkdown ? t("渲染") : t("源码")}</span>
+                </button>
+              )}
+              {preview?.kind === "text" && (preview.language === "html" || isHtmlFilename(preview.name)) && (
+                <>
+                  <button type="button" className="wf-mini-btn" onClick={() => setRawHtml((value) => !value)}>
+                    {rawHtml ? <Eye size={13}/> : <Code2 size={13}/>}
+                    <span>{rawHtml ? t("渲染") : t("源码")}</span>
+                  </button>
+                  {!rawHtml && canRunSandboxedHtmlScripts() && (
+                    <button type="button" className={`wf-mini-btn${htmlScripts ? " is-primary" : ""}`} aria-pressed={htmlScripts} onClick={() => setHtmlScripts((value) => !value)}>
+                      <Play size={13}/>
+                      <span>{t("运行脚本")}</span>
+                    </button>
+                  )}
+                  {!rawHtml && (
+                    <button type="button" className="wf-mini-btn" onClick={() => setHtmlReload((value) => value + 1)}>
+                      <RefreshCw size={13}/>
+                      <span>{t("刷新")}</span>
+                    </button>
+                  )}
+                </>
+              )}
+              {canOpenAttachmentExternally() && preview && preview.kind !== "sensitive" && (
+                <button
+                  type="button"
+                  className="wf-mini-btn"
+                  disabled={externalBusy}
+                  onClick={() => void openInAnotherApp()}
+                >
+                  {externalBusy ? <BusyMark size={13}/> : <ExternalLink size={13}/>}
+                  <span>{t("用其他应用打开")}</span>
+                </button>
+              )}
+              {page && preview?.kind === "text" && <CopyFileButton text={preview.content}/>}
+              <button type="button" className="wf-mini-btn is-primary" onClick={(event) => selectedPath && onMentionFile(selectedPath, event.currentTarget)}>
+                <AtSign size={13}/>
+                <span>{t("引用给 Bot")}</span>
+              </button>
+            </div>
+          </div>
+
+          {externalBusy && externalStage && (
+            <div className="wf-external-banner" role="status">
+              <BusyMark size={14}/>
+              <span>{externalStage}</span>
+            </div>
+          )}
+          {externalError && !externalBusy && (
+            <div className="wf-external-banner is-error" role="alert">
+              <span>{externalError}</span>
+            </div>
+          )}
+
+          {previewLoading && <div className="wf-state-box" role="status"><BusyMark size={18}/><span>{t("正在加载预览…")}</span></div>}
+          {previewError && (
+            <div className="wf-state-card is-error" role="alert">
+              <WorkspaceFileStateArt kind="error"/>
+              <p className="wf-state-title">{previewError}</p>
+              <p className="wf-state-detail">{t("文件可能已经被移动、删除，或超出了当前工作区范围。")}</p>
+              {selectedPath && (
+                <button type="button" className="wf-retry-btn" onClick={() => void fetchPreview(selectedPath, false)}>
+                  {t("重试")}
+                </button>
+              )}
+              {previewErrorHint && <small className="wf-error-code">{previewErrorHint}</small>}
+            </div>
+          )}
+
+          {!previewLoading && !previewError && preview?.kind === "sensitive" && (
+            <div className="wf-state-card is-sensitive">
+              <WorkspaceFileStateArt kind="sensitive"/>
+              <h3 className="wf-state-title">{t("此文件可能包含敏感凭据")}</h3>
+              <p className="wf-state-detail">{t("为避免意外暴露密钥或令牌，{0} 默认不直接预览内容。", preview.name)}</p>
+              <button type="button" className="wf-retry-btn" onClick={() => void fetchPreview(preview.path, true)}>
+                {t("确认查看内容")}
+              </button>
+              <small className="wf-state-hint">{t("仅在本地只读查看，不会自动发送给其他人。")}</small>
+            </div>
+          )}
+
+          {!previewLoading && !previewError && preview?.kind === "text" && (() => {
+            const isHtmlPreview = preview.language === "html" || isHtmlFilename(preview.name);
+            const source = page ? <NumberedCode text={preview.content}/> : <CodeBlock text={preview.content} language={preview.language} className="wf-code-block" copyLabel={t("复制内容")}/>;
+            return (
+              <div className={`wf-preview-content${isHtmlPreview && !rawHtml ? " wf-preview-html" : ""}`}>
+                {(!page || preview.truncated) && <div className="wf-preview-meta">
+                  <span>{formatFileLimit(preview.size)}</span>
+                  <span>·</span>
+                  <span>{t("{0} 行", preview.lines)}</span>
+                  {preview.truncated && <span className="wf-truncated-note">{t("文件较大，仅展示前 512 KB")}</span>}
+                </div>}
+                {preview.markdown && !rawMarkdown
+                  ? <div className="wf-markdown-body"><MarkdownText text={preview.content}/></div>
+                  : isHtmlPreview
+                    ? <HtmlReader
+                        text={preview.content}
+                        truncated={false}
+                        name={preview.name}
+                        mode={rawHtml ? "source" : "preview"}
+                        hideToolbar
+                        reloadVersion={htmlReload}
+                        runScripts={htmlScripts}
+                        active={visible}
+                        sourceRenderer={source}
+                      />
+                    : source}
+              </div>
+            );
+          })()}
+
+          {!previewLoading && !previewError && preview?.kind === "image" && (
+            <div className="wf-preview-content wf-preview-image">
+              <div className="wf-preview-meta"><span>{preview.mime}</span><span>·</span><span>{formatFileLimit(preview.size)}</span></div>
+              <img src={preview.dataUrl} alt={preview.name}/>
+            </div>
+          )}
+
+          {!previewLoading && !previewError && preview?.kind === "pdf" && pdfBlob && (
+            <div className="wf-preview-content wf-preview-pdf">
+              <Suspense fallback={<div className="wf-state-box"><BusyMark size={18}/></div>}>
+                <PdfPreview blob={pdfBlob} name={preview.name}/>
+              </Suspense>
+            </div>
+          )}
+
+          {!previewLoading && !previewError && (preview?.kind === "binary" || preview?.kind === "too_large") && (
+            <div className="wf-state-card">
+              <WorkspaceFileStateArt kind="file"/>
+              <p className="wf-state-title">{preview.kind === "too_large" ? t("文件过大，暂不支持直接预览。") : t("此二进制文件暂不支持文本预览。")}</p>
+              <p className="wf-state-detail">{preview.kind === "too_large" ? t("仅支持直接预览 4 MB 以内的图片和 10 MB 以内的 PDF 文件。") : canOpenAttachmentExternally() ? t("你可以用其他应用打开查看，或先引用给 Bot 处理。") : t("你可以先把它引用给 Bot，由 Bot 在工作区里读取或处理。")}</p>
+              {canOpenAttachmentExternally() && (
+                <div className="wf-external-card-actions">
+                  <button
+                    type="button"
+                    className="wf-retry-btn"
+                    disabled={externalBusy}
+                    onClick={() => void openInAnotherApp()}
+                  >
+                    {externalBusy ? t("正在获取文件…") : t("用其他应用打开")}
+                  </button>
+                </div>
+              )}
+              <small className="wf-error-code">{formatFileLimit(preview.size)}</small>
+            </div>
+          )}
+  </div>;
+
+  if (page) return <section ref={panelRef} id={id} className="workspace-files-panel wf-page" data-file={showingPreview || undefined} aria-label={t("项目文件")}>
+    {toolbar}
+    <div className="wf-split">
+      <div className="wf-body">{tree}</div>
+      {showingPreview ? file : <div className="wf-preview wf-preview-none"><WorkspaceFileStateArt kind="file"/><p>{t("点左边的文件查看内容")}</p></div>}
+    </div>
+  </section>;
   return <aside
     ref={panelRef}
     data-workbench-file-drop={fileEntry ? "" : undefined}
@@ -1081,233 +1327,8 @@ export function WorkspaceFilesPanel({
       </span>)}
     </nav>
 
-    {!showingPreview && <div className="wf-toolbar">
-      <label className="wf-search">
-        <Search size={13} aria-hidden="true"/>
-        <input
-          ref={searchInput}
-          type="search"
-          value={filter}
-          onChange={(event) => setFilter(event.target.value)}
-          placeholder={t("筛选文件…")}
-          aria-label={t("筛选文件")}
-        />
-      </label>
-      <button
-        type="button"
-        className={`wf-filter-pill${changedOnly ? " is-active" : ""}`}
-        aria-pressed={changedOnly}
-        onClick={() => setChangedOnly((value) => !value)}
-        title={t("仅显示有改动的文件")}
-      >
-        <GitBranch size={12} aria-hidden="true"/>
-        <span>{changedFiles.length ? t("只看改动的 · {0}", changedFiles.length) : t("只看改动的")}</span>
-      </button>
-    </div>}
+    {!showingPreview && toolbar}
 
-    <div className="wf-body">
-      {!showingPreview ? (
-        <>
-          {showingChanges && <section className="wf-run-changes" ref={changesSection} aria-label={t("这轮改动")}>
-            <h3 className="wf-section-title">
-              <span>{t("这轮改动 · {0} 个文件", summary.files)}</span>
-              <DiffViewerTrigger connection={connection} message={changesMessage}><span className="wf-section-link">{t("看全部变更")}<ChevronRight size={12} aria-hidden="true"/></span></DiffViewerTrigger>
-            </h3>
-            <div className="wf-run-changes-list">
-              {runFiles.files
-                ? runFiles.files.slice(0, 8).map(file => <DiffViewerTrigger key={file.key} connection={connection} message={changesMessage}>
-                  <span className="wf-run-change" title={file.path}>
-                    <File size={13} aria-hidden="true"/>
-                    <span className="wf-run-change-name">{file.path.split(/[\\/]/).filter(Boolean).pop() ?? file.path}</span>
-                    <span className="wf-run-change-dir">{file.path.split(/[\\/]/).filter(Boolean).slice(-3, -1).join("/")}</span>
-                    <DiffCounts additions={file.additions} deletions={file.deletions} className="wf-run-change-counts"/>
-                  </span>
-                </DiffViewerTrigger>)
-                : <DiffViewerTrigger connection={connection} message={changesMessage}>
-                  <span className="wf-run-change">
-                    <File size={13} aria-hidden="true"/>
-                    <span className="wf-run-change-name">{t("改动 {0} 个文件", summary.files)}</span>
-                    <DiffCounts additions={summary.additions} deletions={summary.deletions} className="wf-run-change-counts"/>
-                  </span>
-                </DiffViewerTrigger>}
-              {runFiles.files && runFiles.files.length > 8 && <p className="wf-run-change-more">{t("还有 {0} 个文件", runFiles.files.length - 8)}</p>}
-            </div>
-          </section>}
-        {rootError ? (
-          <div className="wf-state-card is-error" role="alert">
-            <WorkspaceFileStateArt kind="error"/>
-            <p className="wf-state-title">{rootError}</p>
-            <p className="wf-state-detail">{t("请确认 Bot 在线并且工作区目录可访问。")}</p>
-            <button type="button" className="wf-retry-btn" onClick={triggerManualRefresh}>{t("重试")}</button>
-            {rootErrorHint && <small className="wf-error-code">{rootErrorHint}</small>}
-          </div>
-        ) : !nodes.has("") ? (
-          <div className="wf-state-box" role="status">
-            <BusyMark size={18}/>
-            <span>{t("正在加载工作区文件…")}</span>
-          </div>
-        ) : <>
-          {showingChanges && <h3 className="wf-section-title"><span>{t("全部文件")}</span></h3>}
-          {renderDir("", 0)}
-        </>}
-        </>
-      ) : (
-        <div className="wf-preview">
-          <div className="wf-preview-bar">
-            <button type="button" className="wf-back-btn" onClick={closePreview}>
-              <ArrowLeft size={14}/>
-              <span>{t("返回目录")}</span>
-            </button>
-            <div className="wf-preview-bar-actions">
-              {preview?.kind === "text" && preview.markdown && (
-                <button type="button" className="wf-mini-btn" onClick={() => setRawMarkdown((value) => !value)}>
-                  {rawMarkdown ? <Eye size={13}/> : <Code2 size={13}/>}
-                  <span>{rawMarkdown ? t("渲染") : t("源码")}</span>
-                </button>
-              )}
-              {preview?.kind === "text" && (preview.language === "html" || isHtmlFilename(preview.name)) && (
-                <>
-                  <button type="button" className="wf-mini-btn" onClick={() => setRawHtml((value) => !value)}>
-                    {rawHtml ? <Eye size={13}/> : <Code2 size={13}/>}
-                    <span>{rawHtml ? t("渲染") : t("源码")}</span>
-                  </button>
-                  {!rawHtml && canRunSandboxedHtmlScripts() && (
-                    <button type="button" className={`wf-mini-btn${htmlScripts ? " is-primary" : ""}`} aria-pressed={htmlScripts} onClick={() => setHtmlScripts((value) => !value)}>
-                      <Play size={13}/>
-                      <span>{t("运行脚本")}</span>
-                    </button>
-                  )}
-                  {!rawHtml && (
-                    <button type="button" className="wf-mini-btn" onClick={() => setHtmlReload((value) => value + 1)}>
-                      <RefreshCw size={13}/>
-                      <span>{t("刷新")}</span>
-                    </button>
-                  )}
-                </>
-              )}
-              {canOpenAttachmentExternally() && preview && preview.kind !== "sensitive" && (
-                <button
-                  type="button"
-                  className="wf-mini-btn"
-                  disabled={externalBusy}
-                  onClick={() => void openInAnotherApp()}
-                >
-                  {externalBusy ? <BusyMark size={13}/> : <ExternalLink size={13}/>}
-                  <span>{t("用其他应用打开")}</span>
-                </button>
-              )}
-              <button type="button" className="wf-mini-btn is-primary" onClick={() => selectedPath && onMentionFile(selectedPath)}>
-                <AtSign size={13}/>
-                <span>{t("引用给 Bot")}</span>
-              </button>
-            </div>
-          </div>
-
-          {externalBusy && externalStage && (
-            <div className="wf-external-banner" role="status">
-              <BusyMark size={14}/>
-              <span>{externalStage}</span>
-            </div>
-          )}
-          {externalError && !externalBusy && (
-            <div className="wf-external-banner is-error" role="alert">
-              <span>{externalError}</span>
-            </div>
-          )}
-
-          {previewLoading && <div className="wf-state-box" role="status"><BusyMark size={18}/><span>{t("正在加载预览…")}</span></div>}
-          {previewError && (
-            <div className="wf-state-card is-error" role="alert">
-              <WorkspaceFileStateArt kind="error"/>
-              <p className="wf-state-title">{previewError}</p>
-              <p className="wf-state-detail">{t("文件可能已经被移动、删除，或超出了当前工作区范围。")}</p>
-              {selectedPath && (
-                <button type="button" className="wf-retry-btn" onClick={() => void fetchPreview(selectedPath, false)}>
-                  {t("重试")}
-                </button>
-              )}
-              {previewErrorHint && <small className="wf-error-code">{previewErrorHint}</small>}
-            </div>
-          )}
-
-          {!previewLoading && !previewError && preview?.kind === "sensitive" && (
-            <div className="wf-state-card is-sensitive">
-              <WorkspaceFileStateArt kind="sensitive"/>
-              <h3 className="wf-state-title">{t("此文件可能包含敏感凭据")}</h3>
-              <p className="wf-state-detail">{t("为避免意外暴露密钥或令牌，{0} 默认不直接预览内容。", preview.name)}</p>
-              <button type="button" className="wf-retry-btn" onClick={() => void fetchPreview(preview.path, true)}>
-                {t("确认查看内容")}
-              </button>
-              <small className="wf-state-hint">{t("仅在本地只读查看，不会自动发送给其他人。")}</small>
-            </div>
-          )}
-
-          {!previewLoading && !previewError && preview?.kind === "text" && (() => {
-            const isHtmlPreview = preview.language === "html" || isHtmlFilename(preview.name);
-            return (
-              <div className={`wf-preview-content${isHtmlPreview && !rawHtml ? " wf-preview-html" : ""}`}>
-                <div className="wf-preview-meta">
-                  <span>{formatFileLimit(preview.size)}</span>
-                  <span>·</span>
-                  <span>{t("{0} 行", preview.lines)}</span>
-                  {preview.truncated && <span className="wf-truncated-note">{t("文件较大，仅展示前 512 KB")}</span>}
-                </div>
-                {preview.markdown && !rawMarkdown
-                  ? <div className="wf-markdown-body"><MarkdownText text={preview.content}/></div>
-                  : isHtmlPreview
-                    ? <HtmlReader
-                        text={preview.content}
-                        truncated={false}
-                        name={preview.name}
-                        mode={rawHtml ? "source" : "preview"}
-                        hideToolbar
-                        reloadVersion={htmlReload}
-                        runScripts={htmlScripts}
-                        active={visible}
-                        sourceRenderer={<CodeBlock text={preview.content} language={preview.language} className="wf-code-block" copyLabel={t("复制内容")}/>}
-                      />
-                    : <CodeBlock text={preview.content} language={preview.language} className="wf-code-block" copyLabel={t("复制内容")}/>}
-              </div>
-            );
-          })()}
-
-          {!previewLoading && !previewError && preview?.kind === "image" && (
-            <div className="wf-preview-content wf-preview-image">
-              <div className="wf-preview-meta"><span>{preview.mime}</span><span>·</span><span>{formatFileLimit(preview.size)}</span></div>
-              <img src={preview.dataUrl} alt={preview.name}/>
-            </div>
-          )}
-
-          {!previewLoading && !previewError && preview?.kind === "pdf" && pdfBlob && (
-            <div className="wf-preview-content wf-preview-pdf">
-              <Suspense fallback={<div className="wf-state-box"><BusyMark size={18}/></div>}>
-                <PdfPreview blob={pdfBlob} name={preview.name}/>
-              </Suspense>
-            </div>
-          )}
-
-          {!previewLoading && !previewError && (preview?.kind === "binary" || preview?.kind === "too_large") && (
-            <div className="wf-state-card">
-              <WorkspaceFileStateArt kind="file"/>
-              <p className="wf-state-title">{preview.kind === "too_large" ? t("文件过大，暂不支持直接预览。") : t("此二进制文件暂不支持文本预览。")}</p>
-              <p className="wf-state-detail">{preview.kind === "too_large" ? t("仅支持直接预览 4 MB 以内的图片和 10 MB 以内的 PDF 文件。") : canOpenAttachmentExternally() ? t("你可以用其他应用打开查看，或先引用给 Bot 处理。") : t("你可以先把它引用给 Bot，由 Bot 在工作区里读取或处理。")}</p>
-              {canOpenAttachmentExternally() && (
-                <div className="wf-external-card-actions">
-                  <button
-                    type="button"
-                    className="wf-retry-btn"
-                    disabled={externalBusy}
-                    onClick={() => void openInAnotherApp()}
-                  >
-                    {externalBusy ? t("正在获取文件…") : t("用其他应用打开")}
-                  </button>
-                </div>
-              )}
-              <small className="wf-error-code">{formatFileLimit(preview.size)}</small>
-            </div>
-          )}
-        </div>
-      )}
-    </div>
+    <div className="wf-body">{showingPreview ? file : tree}</div>
   </aside>;
 }

@@ -1,15 +1,16 @@
 import { execFile } from "node:child_process";
 import { generateKeyPairSync, randomBytes, sign } from "node:crypto";
-import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
 import { WebSocket } from "ws";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { isProject, mergeProjects, PROJECT_WORK_CAPABILITY, PROJECTS_CAPABILITY, PROJECTS_LIMIT, type Project, type ProjectRecord } from "../src/client-protocol/projects.js";
+import { isProject, mergeProjects, PROJECT_FOLDERS_CAPABILITY, PROJECT_WORK_CAPABILITY, PROJECTS_CAPABILITY, PROJECTS_LIMIT, type Project, type ProjectRecord } from "../src/client-protocol/projects.js";
 import { MAX_FRAME_BYTES } from "../src/client-protocol/index.js";
 import { deviceProof } from "../src/hub/auth.js";
 import { GithubCli } from "../src/hub/github-cli.js";
+import { canOpenFolder, openFolder, openFolderCommand } from "../src/hub/open-folder.js";
 import { githubRepository, WorkspaceRepositories } from "../src/hub/projects.js";
 import { HubServer } from "../src/hub/server.js";
 
@@ -69,6 +70,43 @@ describe("repositories of a workspace", () => {
         chat("plain", { workspacePath: plain }), chat("gone", { workspacePath: path.join(root, "gone") }), chat("archived", { workspacePath: checkout, archived: true }), chat("group", { type: "group" })], async () => checkout);
       expect(found).toEqual({ own: ["octo/demo", "upstream/demo"], default: ["octo/demo", "upstream/demo"], extra: ["octo/demo", "upstream/demo"] });
       expect(JSON.stringify(found)).not.toContain("secret-token");
+    } finally { await rm(root, { recursive: true, force: true }); }
+  });
+});
+
+describe("folders of a repository", () => {
+  it("lists each checkout once, with the conversations whose own folder it is", async () => {
+    const root = await realpath(await mkdtemp(path.join(os.tmpdir(), "hub-projects-folders-")));
+    try {
+      const [checkout, second, plain, link] = ["checkout", "second", "plain", "link"].map(name => path.join(root, name)) as [string, string, string, string];
+      await mkdir(plain);
+      for (const folder of [checkout, second]) { await git("git", ["init", "-q", folder]); await git("git", ["-C", folder, "remote", "add", "origin", "git@github.com:octo/demo.git"]); }
+      await symlink(checkout, link, "junction");
+      const chat = (id: string, fields: object) => ({ id, title: id, createdAt: 1, ownerId: "owner", type: "direct" as const, botIds: ["bot"], archived: false, ...fields });
+      const repositories = new WorkspaceRepositories();
+      const chats = [chat("own", { workspacePath: checkout }), chat("default", { botIds: ["other"] }), chat("linked", { workspacePath: link }), chat("tree", { workspacePath: second, type: "group", botIds: ["a", "b"] }),
+        chat("beside", { workspacePath: plain, extraWorkspacePaths: [checkout] }), chat("archived", { workspacePath: checkout, archived: true }), chat("empty", { workspacePath: checkout, botIds: [] })];
+      const folders = await repositories.folders("Octo/Demo", chats, async () => checkout);
+      expect(folders.map(folder => [folder.name, folder.conversations])).toEqual([
+        ["checkout", [{ id: "own", botId: "bot" }, { id: "default", botId: "other" }, { id: "linked", botId: "bot" }]],
+        ["second", [{ id: "tree", botId: "a" }]],
+      ]);
+      expect(folders[0]!.path.endsWith("/checkout")).toBe(true);
+      expect(await repositories.folders("octo/other", chats, async () => checkout)).toEqual([]);
+    } finally { await rm(root, { recursive: true, force: true }); }
+  });
+
+  it("opens a folder without launching one that is an App", async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), "hub-open-folder-"));
+    try {
+      const [plain, dotted, app] = ["demo", "demo.noindex", "Demo.app"].map(name => path.join(root, name)) as [string, string, string];
+      await mkdir(plain); await mkdir(dotted); await mkdir(path.join(app, "Contents"), { recursive: true });
+      expect(await openFolderCommand(plain, "darwin")).toEqual(["/usr/bin/open", [plain]]);
+      expect(await openFolderCommand(dotted, "darwin")).toEqual(["/usr/bin/open", [dotted]]);
+      expect(await openFolderCommand(app, "darwin")).toEqual(["/usr/bin/open", ["-R", app]]);
+      expect(await openFolderCommand("C:\\code\\demo", "win32")).toEqual(["explorer.exe", ["C:\\code\\demo"]]);
+      expect([canOpenFolder("darwin"), canOpenFolder("win32"), canOpenFolder("linux")]).toEqual([true, true, false]);
+      expect(await openFolder("demo")).toBe(false);
     } finally { await rm(root, { recursive: true, force: true }); }
   });
 });
@@ -171,6 +209,7 @@ describe("project routes", () => {
   let root: string, hub: HubServer;
   const repositories = vi.fn(async () => ({ login: "octo", repositories: [], truncated: false }));
   const work = vi.fn(async () => ({ pulls: [{ number: 12, title: "Fix login", state: "ready" as const, updatedAt: 1 }], issues: [] }));
+  const openFolderStub = vi.fn(async (_folder: string) => true);
   async function session(userId: string, device: string) {
     const { publicKey, privateKey } = generateKeyPairSync("ed25519");
     await hub.store.db.run("INSERT INTO devices(id,user_id,name,platform,public_key,revoked,created_at,last_seen) VALUES(?,?,?,'web',?,0,?,?)", [device, userId, device, publicKey.export({ format: "der", type: "spki" }).toString("base64"), Date.now(), Date.now()]);
@@ -181,7 +220,8 @@ describe("project routes", () => {
 
   beforeEach(async () => {
     root = await mkdtemp(path.join(os.tmpdir(), "hub-projects-"));
-    hub = await HubServer.start({ stateDir: root, githubCli: { repositories, work } });
+    openFolderStub.mockClear();
+    hub = await HubServer.start({ stateDir: root, githubCli: { repositories, work }, openFolder: openFolderStub });
     await hub.store.db.run("INSERT INTO users(id,name,role) VALUES('guest','Guest','member')");
   });
   afterEach(async () => { await hub.close(); await rm(root, { recursive: true, force: true }); });
@@ -196,7 +236,7 @@ describe("project routes", () => {
     const frame = (type: string) => vi.waitFor(() => { const found = frames.find(item => item.type === type); expect(found).toBeDefined(); return found!; });
     socket.send(JSON.stringify({ v: 1, type: "hello", deviceId: "phone", nonce, protocolVersions: [1], capabilities: [], cursors: {} }));
     socket.send(JSON.stringify({ v: 1, type: "auth", signature: sign(null, deviceProof("phone", (await frame("challenge")).nonce, nonce), keys.privateKey).toString("base64") }));
-    for (const capability of [PROJECTS_CAPABILITY, PROJECT_WORK_CAPABILITY]) expect(JSON.stringify(await frame("ready"))).toContain(capability);
+    for (const capability of [PROJECTS_CAPABILITY, PROJECT_WORK_CAPABILITY, PROJECT_FOLDERS_CAPABILITY]) expect(JSON.stringify(await frame("ready"))).toContain(capability);
     const saved = await call(token, "/api/projects", { projects: [project("a", 5)] });
     expect(saved.status).toBe(200);
     expect(await saved.json()).toEqual({ version: 1, projects: [project("a", 5)] });
@@ -224,6 +264,30 @@ describe("project routes", () => {
     expect(await (await call(owner, "/api/projects")).json()).toEqual({ version: 1, projects: [] });
     expect(await (await call(owner, "/api/projects/repositories")).json()).toEqual({ login: "octo", repositories: [], truncated: false });
     expect(await (await call(owner, "/api/projects/workspaces")).json()).toEqual({ conversations: {} });
+  });
+
+  it("lists a repository's folders and opens one on this computer, for the owner alone", async () => {
+    const guest = await session("guest", "guest-phone"), owner = await session("owner", "desk"), folder = path.join(root, "demo");
+    await git("git", ["init", "-q", folder]); await git("git", ["-C", folder, "remote", "add", "origin", "git@github.com:octo/demo.git"]);
+    await hub.store.db.run("INSERT INTO bots(id,name,secret_hash,online,engine) VALUES('writer','Writer','x',1,'codex')");
+    (hub as unknown as { botManager: unknown }).botManager = { owns: async (id: string) => id === "writer", beginShutdown: () => {}, close: async () => {}, shutdownComplete: true };
+    await mkdir(path.join(root, "bots", "writer"), { recursive: true });
+    const chat = await hub.store.createConversation("owner", ["writer"], "Here", "here", { workspacePath: folder });
+    const open = (token: string, body: unknown) => fetch(`${hub.url}/api/conversations/${chat.id}/workspace-files/open`, { method: "POST", headers: { authorization: `Bearer ${token}`, "content-type": "application/json", origin: hub.url }, body: JSON.stringify(body) });
+    const listed = await call(owner, "/api/projects/folders?repository=Octo/Demo");
+    expect(listed.status).toBe(200);
+    expect(await listed.json()).toEqual({ folders: [{ name: "demo", path: expect.stringMatching(/demo$/), conversations: [{ id: chat.id, botId: "writer" }] }], canOpen: true });
+    expect(await (await call(owner, "/api/projects/folders?repository=octo/other")).json()).toEqual({ folders: [], canOpen: true });
+    expect((await call(owner, "/api/projects/folders?repository=--help")).status).toBe(400);
+    expect((await open(owner, { botId: "writer" })).status).toBe(200);
+    expect(openFolderStub.mock.calls).toEqual([[await realpath(folder)]]);
+    for (const [body, status] of [[{ botId: "stranger" }, 410], [{ botId: "writer", path: "/" }, 400], [{}, 400]] as const) expect((await open(owner, body)).status).toBe(status);
+    expect((await call(guest, "/api/projects/folders?repository=octo/demo")).status).toBe(403);
+    expect((await open(guest, { botId: "writer" })).status).toBe(403);
+    expect(openFolderStub).toHaveBeenCalledTimes(1);
+    openFolderStub.mockResolvedValueOnce(false);
+    const refused = await open(owner, { botId: "writer" });
+    expect([refused.status, JSON.stringify(await refused.json())]).toEqual([409, expect.stringContaining("workspace_folder_open_failed")]);
   });
 
   it("finds the conversation a pull request was made in and the one an Issue was handed to", async () => {

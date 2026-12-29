@@ -97,6 +97,20 @@ export type ProjectRepositories = z.infer<typeof projectRepositoriesSchema>;
 export const projectWorkspacesSchema = z.object({ conversations: z.record(z.string(), z.array(repositoryNameSchema).max(32)) });
 export type ProjectWorkspaces = z.infer<typeof projectWorkspacesSchema>;
 
+/** The Host can list the checkouts of a repository and open one in its file manager. */
+export const PROJECT_FOLDERS_CAPABILITY = "github-projects.folders.v1";
+/** One checkout on this Host, and the conversations that work in it, each with one of its Bots. */
+export const projectFolderSchema = z.object({
+  /** As the owner reads it: "~/code/demo" under the home directory. */
+  path: z.string().min(1).max(4096),
+  name: z.string().min(1).max(256),
+  conversations: z.array(z.object({ id: idSchema, botId: idSchema })).min(1).max(100),
+});
+export type ProjectFolder = z.infer<typeof projectFolderSchema>;
+/** `canOpen`: this Host's system has a file manager the Host can open. */
+export const projectFoldersSchema = z.object({ folders: z.array(projectFolderSchema).max(200), canOpen: z.boolean() });
+export type ProjectFolders = z.infer<typeof projectFoldersSchema>;
+
 const workNumber = z.number().int().positive().safe();
 const workTitle = z.string().max(1024);
 export const projectPullSchema = z.object({
