@@ -1437,6 +1437,50 @@ memory. Credentials are only sent to `weixin.qq.com` hosts over HTTPS.
 
 User guide: [WeChat](client/weixin.md).
 
+## Outside assistants
+
+Assistants outside TaroBird (Grok Bot, ChatGPT, Claude, Muse, a CLI on the same
+computer) can work with the owner's Bots over MCP. This is off until the owner
+turns it on. It is a separate way in with its own credentials: an assistant is not
+a paired device and cannot use the App's own interface, change devices, networks
+or settings, or connect other assistants.
+
+**The way in.** `/mcp` and its sign-in pages answer on the Host's own listener, which
+a relay already reaches, and on a second listener on `127.0.0.1` that serves
+nothing else. Tailscale Funnel, a Cloudflare tunnel and programs on this computer
+use the second one, so they never expose the App's interface. Funnel and the
+tunnel start only when the owner presses the button. A request from a web page of
+another origin is refused, and a missing and a wrong token get the same answer.
+
+**Approval.** Sign-in is OAuth 2.1 with PKCE (S256) and open client registration, so
+anyone who knows the address can ask. Asking grants nothing: an owner device must
+approve the request with the same six digits that the asking web page shows, and
+signs that decision with its device key. A request and its code last ten minutes.
+At most eight wait at a time, and after three refusals within ten minutes new ones
+are turned away. An assistant in the cloud is named after the address its sign-in
+returns to, not after what it calls itself. A program on this computer is known
+only by the name it gives.
+
+**What it may do.** The owner picks one of three levels and either all Bots or a
+list. The Host stores the single permissions, so a later version cannot widen an
+approval. With a list, only conversations whose Bots are all on it can be seen.
+The middle level includes answering a Bot's permission request on the owner's
+behalf. Terminals also need the Host's own terminal switch. Each call reads the
+permissions again, so a change or an end applies to the next call; ending also
+closes calls that are still waiting.
+
+**Data.** What an assistant reads goes to the company that runs it. The token is
+stored as a SHA-256 hash and is not shown again. For each assistant the Host keeps
+the name and time of the last tool used, never its content. Messages it sends are
+marked with its name in the conversation. Approvals, refusals, changes and ends are
+in the audit log.
+
+**Limits.** Text in a conversation can try to mislead an assistant, and an
+assistant can be misled elsewhere. The level and the list of Bots are the
+protection, not the assistant's judgement.
+
+User guide: [Outside assistants](client/outside-assistants.md).
+
 ## GitHub project view
 
 `/api/projects`, `/api/projects/repositories`, `/api/projects/workspaces`,

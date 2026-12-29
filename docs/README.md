@@ -23,6 +23,7 @@
 | 讨论、查看图形或审阅代码 | [群组协作与交接](client/group-room-coordination.md) · [群聊方式](client/group-discussion-2026-10-20.md) · [可视化回复](client/inline-widgets-2026-10-22.md) · [本轮改动](client/run-diff-2026-10-20.md) |
 | 调整头像、密度和主题 | [对话头像](client/conversation-avatars-2026-10-13.md) · [界面密度](client/layout-density-2026-10-13.md) · [CLI/像素主题](client/cli-pixel-themes-2026-10-12.md) |
 | 用自己的微信和 Bot 聊天、整理资料 | [微信](client/weixin.md) |
+| 让 Grok Bot、ChatGPT、Claude、Muse 等给 Bot 派活 | [外部助手](client/outside-assistants.md) |
 | 配置通知、语音和搜索 | [语音路由设置](client/voice-transcription-settings-2026-10-21.md) · [通知前提](client/message-notifications-2026-10-14.md) · [集成说明](integrations.md) |
 | 比较引擎和信任边界 | [能力对照](client/capability-map.md) · [权限](permissions.md) · [安全模型](client/security.md) |
 | 开发与发布 | [代码入口](entrypoint-map.md) · [CLI 同步维护规则](../AGENTS.md#desktop-mobile-and-cli-evolve-together) · [发布清单](release-checklist.md) · [文档导航](README.md) |

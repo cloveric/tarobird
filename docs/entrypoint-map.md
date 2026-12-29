@@ -6133,3 +6133,29 @@ The HTML sandbox and catalog are separate and unchanged. No CLI operation.
   `claude-isolated-answer`; browser `weixin-settings`. They use a local stand-in
   for Tencent (`tests/helpers/fake-ilink.ts`) and never contact it.
 - [User guide](client/weixin.md) and [security boundary](security-boundaries.md#wechat-link).
+
+### Outside assistants
+
+- `src/hub/outside-assistants.ts` owns the feature: the loopback listener, OAuth
+  sign-in, waiting requests, stored assistants and the public addresses.
+  `outside-assistant-mcp.ts` speaks MCP (2025-03-26 to 2026-07-28),
+  `outside-assistant-tools.ts` holds every tool with its permission,
+  `outside-assistant-page.ts` the page with the six digits and
+  `tailscale-funnel.ts` the owner's Tailscale.
+- Tools go through the same Hub routes and frames as the App
+  (`in-process-http.ts`); they do not write to the store themselves.
+- `src/client-protocol/outside-assistants.ts` holds the capability
+  `outside-assistants.v1`, levels, commands, the signed text and the view.
+  `src/hub/server.ts` serves `/api/outside-assistants`.
+- The device action is `outside-assistants`. Desktop, iPhone and Android sign from
+  their own lists: `client/src-tauri/src/device_actions.rs`,
+  `client/ios/App/App/DeviceIdentity.swift` and
+  `client/android/app/src/main/java/com/tarobot/client/DeviceIdentity.java`.
+- The origin of a message is part of its client ID (`assistantClientId`), so
+  replay, backup and sync keep it. `client/src/assistant-brand.tsx` shows it.
+- App: Settings › Outside assistants, `client/src/OutsideAssistants.tsx`. The
+  question on every page comes from `AssistantApprovals.tsx` and
+  `assistant-requests.ts`.
+- Regressions: `tests/outside-assistants.test.ts`; browser `outside-assistants`.
+- [User guide](client/outside-assistants.md) and
+  [security boundary](security-boundaries.md#outside-assistants).
