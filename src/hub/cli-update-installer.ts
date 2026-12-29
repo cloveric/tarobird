@@ -165,7 +165,10 @@ export class CliUpdateInstaller {
       const confirmed = await this.offer(request, file, launchEnv);
       if (confirmed?.installId !== installId) throw changed();
       signal.throwIfAborted();
-      if (file !== this.executable(engine) || realpathSync(file) !== confirmed.resolved) throw changed();
+      // `.native` answers like the promise version used in offer(). The plain
+      // sync call keeps the caller's letter case, and Windows discovery finds
+      // agy.exe as agy.EXE.
+      if (file !== this.executable(engine) || realpathSync.native(file) !== confirmed.resolved) throw changed();
       await this.run(confirmed.plan, launchEnv, signal, cwd);
       await this.settings.refresh(true);
       if (this.executable(engine) !== file) throw changed();
