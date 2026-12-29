@@ -1,8 +1,9 @@
 name: tarobird
 services:
   tarobird:
-    image: ${TAROBIRD_IMAGE:-tarobird:local}
-    pull_policy: never
+    # The official image. Set TAROBIRD_VERSION to stay on one release.
+    image: ${TAROBIRD_IMAGE:-ghcr.io/cloveric/tarobird:${TAROBIRD_VERSION:-latest}}
+    # Only used with --build, to run this checkout instead.
     build: .
     # Linux only. Pairing must see the NAS interfaces and use its own HTTPS
     # listeners. The web and controller endpoints stay on loopback.

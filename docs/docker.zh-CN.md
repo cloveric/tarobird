@@ -2,22 +2,38 @@
 
 [English](docker.md)
 
-容器提供常驻主机和网页版。手机用 TaroBird App 配对，电脑用浏览器连接。这里用本仓库源码构建，支持 Linux x86-64 和 ARM64，需要 Docker Engine、BuildKit 和 Compose v2。
+容器提供常驻主机和网页版。手机用 TaroBird App 配对，电脑用浏览器连接。直接使用官方镜像，支持 Linux x86-64 和 ARM64，需要 Docker Engine 和 Compose v2。
 
 ## 启动
 
-在 Linux 服务器上执行以下命令。已有源码时，从仓库根目录执行最后两行即可。
+在 Linux 服务器上执行以下命令。
 
 ```sh
-git clone https://github.com/cloveric/tarobird.git
-cd tarobird
-docker compose up -d --build --wait
+mkdir tarobird && cd tarobird
+curl -fsSLO https://raw.githubusercontent.com/cloveric/tarobird/main/compose.yaml
+docker compose pull
+docker compose up -d --wait
 docker compose exec tarobird tarobird status
 ```
 
 首次启动自动生成主机身份、选择空闲端口并登记管理 CLI。可在首次启动前设置环境变量 `TAROBIRD_HOST_NAME`，默认名称为 TaroBird。以后修改这个变量不会覆盖已有主机名称。
 
 推荐在自己管理的 Linux 主机上运行。Compose 使用[宿主机网络](https://docs.docker.com/engine/network/drivers/host/)，让配对能使用真实网卡地址。无需配置端口映射。容器里的 Bot 也能访问宿主机上的回环服务，请只运行可信的引擎和任务。不要挂载 Docker 套接字或个人主目录。桌面窗口、系统托盘和宿主机屏幕控制不在此部署范围内。
+
+## 选择镜像版本
+
+镜像发布在 `ghcr.io/cloveric/tarobird`，从 1.16.1 开始提供，包含 `linux/amd64` 和 `linux/arm64`，Docker 会自动选对架构。
+
+| 标签 | 内容 |
+| --- | --- |
+| `latest` | 最新正式版，Compose 默认使用 |
+| `1.16.1` | 固定为这个版本 |
+
+想固定版本时，在 `compose.yaml` 旁边的 `.env` 文件里写明版本号，该目录下的 `docker compose` 命令都会使用它。
+
+```sh
+echo TAROBIRD_VERSION=1.16.1 >> .env
+```
 
 ## 安装引擎
 
@@ -72,13 +88,27 @@ docker compose exec tarobird opencode models opencode
 ## 更新、备份与排错
 
 - 默认项目名为 `tarobird`，数据卷为 `tarobird_home`。整个 `/home/node` 会保留，包括主机身份、配对、会话、Bot 工作区和引擎登录信息。使用同一项目名和本地数据卷，避免同时启动第二份主机。容器以 UID 1000 运行。
-- 更新前确认任务已结束。执行 `docker compose stop`，备份整个[数据卷](https://docs.docker.com/engine/storage/volumes/)，妥善保管其中的凭据。然后在源码目录执行以下命令。若构建失败，可用 `docker compose start` 启动原容器。**不要执行 `docker compose down -v`，该命令会删除数据卷。**
+- 更新前确认任务已结束。执行 `docker compose stop`，备份整个[数据卷](https://docs.docker.com/engine/storage/volumes/)，妥善保管其中的凭据。`.env` 里固定了版本的，先改成新版本号。然后在同一目录执行以下命令。若下载失败，可用 `docker compose start` 启动原容器。**不要执行 `docker compose down -v`，该命令会删除数据卷。**
 
 ```sh
-git pull --ff-only
-docker compose up -d --build --wait
+docker compose pull
+docker compose up -d --wait
 ```
+
+- 退回旧版本时，先执行 `docker compose stop`，恢复更新前的备份，把 `.env` 里的 `TAROBIRD_VERSION` 改成旧版本号，再执行上面两行命令。新版本用过的数据不要直接交给旧版本启动。
+- 以前用源码构建的，先在原目录执行一次 `git pull --ff-only`，再执行上面两行命令。数据卷不变。
 
 - 启停与更新都交给 Compose。停机时主机会等当前任务收尾，超过 6 分钟 Docker 仍可能强制停止容器。长任务结束后再更新。
 - 先用 `docker compose ps` 和 `docker compose logs --tail 50 tarobird` 检查启动，再用 `docker compose exec tarobird tarobird logs` 查看主机日志。若出现 `unhealthy`，检查端口冲突和资源占用，确认任务状态后再决定是否 `docker compose restart`。健康检查超时不会主动中断任务。
 - 已有主机缺少配置、数据库或身份文件时会拒绝启动。请恢复完整备份。需要重建 CLI 授权时，在容器内执行 `tarobird enroll`。
+
+## 改用源码构建
+
+需要 BuildKit。`TAROBIRD_IMAGE` 用来把自己构建的镜像和官方镜像分开。
+
+```sh
+git clone https://github.com/cloveric/tarobird.git
+cd tarobird
+echo TAROBIRD_IMAGE=tarobird:local >> .env
+docker compose up -d --build --wait
+```

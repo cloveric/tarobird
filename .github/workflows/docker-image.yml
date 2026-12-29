@@ -1,0 +1,127 @@
+name: Docker image
+# Builds the Host image from a published stable release and pushes it to GHCR.
+# Each architecture is built and tested on its own native runner.
+on:
+  release:
+    types: [released]
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Published stable version, for example 1.16.1
+        required: true
+        type: string
+permissions:
+  contents: read
+concurrency:
+  group: docker-image-${{ inputs.version || github.event.release.tag_name }}
+env:
+  IMAGE: ghcr.io/cloveric/tarobird
+jobs:
+  release:
+    # Every version also has platform releases such as macos-tarobot-v1.16.1.
+    if: github.event_name == 'workflow_dispatch' || startsWith(github.event.release.tag_name, 'v')
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      version: ${{ steps.release.outputs.version }}
+      commit: ${{ steps.release.outputs.commit }}
+      latest: ${{ steps.release.outputs.latest }}
+    steps:
+      - name: Resolve the stable release
+        id: release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REQUESTED: ${{ inputs.version || github.event.release.tag_name }}
+        run: |
+          set -euo pipefail
+          version="${REQUESTED#v}"
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "Not a stable version"; exit 1; }
+          state="$(gh api "repos/$GITHUB_REPOSITORY/releases/tags/v$version" --jq '"\(.draft) \(.prerelease)"')"
+          test "$state" = "false false" || { echo "v$version is not a stable release"; exit 1; }
+          commit="$(gh api "repos/$GITHUB_REPOSITORY/commits/v$version" --jq .sha)"
+          newest="$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name)"
+          latest=false
+          if [ "$newest" = "v$version" ]; then latest=true; fi
+          printf 'version=%s\ncommit=%s\nlatest=%s\n' "$version" "$commit" "$latest" | tee -a "$GITHUB_OUTPUT"
+  build:
+    needs: release
+    strategy:
+      matrix:
+        include:
+          - { arch: amd64, runner: ubuntu-24.04 }
+          - { arch: arm64, runner: ubuntu-24.04-arm }
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    permissions:
+      contents: read
+      packages: write
+    env:
+      VERSION: ${{ needs.release.outputs.version }}
+      COMMIT: ${{ needs.release.outputs.commit }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ needs.release.outputs.commit }}
+          persist-credentials: false
+      - name: Build
+        run: |
+          set -euo pipefail
+          test "$(jq -r .version release-version.json)" = "$VERSION"
+          docker buildx create --use --driver docker-container
+          cat > "$RUNNER_TEMP/build.sh" <<'SH'
+          exec docker buildx build --provenance=false \
+            --label "org.opencontainers.image.source=https://github.com/$GITHUB_REPOSITORY" \
+            --label "org.opencontainers.image.version=$VERSION" \
+            --label "org.opencontainers.image.revision=$COMMIT" \
+            --label "org.opencontainers.image.licenses=AGPL-3.0-only" "$@" .
+          SH
+          sh "$RUNNER_TEMP/build.sh" --load --tag tarobird:local
+      - name: Test startup, restart and identity protection
+        run: |
+          set -euo pipefail
+          test "$(docker image inspect --format '{{.Architecture}}' tarobird:local)" = "${{ matrix.arch }}"
+          node tests/docker-host-smoke.mjs tarobird:local
+      - name: Push this architecture without a tag
+        env:
+          TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          printf '%s' "$TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
+          sh "$RUNNER_TEMP/build.sh" --metadata-file "$RUNNER_TEMP/image.json" \
+            --output "type=image,name=$IMAGE,push-by-digest=true,name-canonical=true,push=true"
+          mkdir digest
+          jq -er '."containerimage.digest"' "$RUNNER_TEMP/image.json" > "digest/${{ matrix.arch }}"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: digest-${{ matrix.arch }}
+          path: digest
+          retention-days: 1
+  publish:
+    needs: [release, build]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      packages: write
+    env:
+      VERSION: ${{ needs.release.outputs.version }}
+      LATEST: ${{ needs.release.outputs.latest }}
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: digest-*
+          merge-multiple: true
+          path: digest
+      - name: Publish one tag for both architectures
+        env:
+          TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          printf '%s' "$TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
+          tags=(--tag "$IMAGE:$VERSION")
+          if [ "$LATEST" = true ]; then tags+=(--tag "$IMAGE:latest"); fi
+          docker buildx imagetools create "${tags[@]}" \
+            --annotation "index:org.opencontainers.image.source=https://github.com/$GITHUB_REPOSITORY" \
+            --annotation "index:org.opencontainers.image.description=TaroBird Host for Linux servers" \
+            --annotation "index:org.opencontainers.image.licenses=AGPL-3.0-only" \
+            "$IMAGE@$(cat digest/amd64)" "$IMAGE@$(cat digest/arm64)"
+          docker buildx imagetools inspect "$IMAGE:$VERSION" | tee "$GITHUB_STEP_SUMMARY"
