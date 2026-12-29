@@ -63,6 +63,11 @@ function redirectMatches(registered: string, requested: URL, raw: string): boole
   const known = assistantRedirect(registered);
   return !!known && known.protocol === "http:" && requested.protocol === "http:" && known.hostname === requested.hostname && known.pathname === requested.pathname && known.search === requested.search;
 }
+// Grok Bot registers as "Cursor" and sends users to this exact hosted callback.
+// Neither field distinguishes the two. "other" keeps the label and destination
+// visible even on clients whose built-in Cursor name would hide both.
+const HOSTED_AGENTS = new URL("https://www.cursor.com/agents/mcp/oauth/callback");
+const HOSTED_IDENTITY = { kind: "other", name: "Grok Bot / Cursor", returnsTo: HOSTED_AGENTS.host } as const;
 const HOSTS: [AssistantKind, readonly string[]][] = [
   ["grok", ["grok.com", "x.ai"]], ["chatgpt", ["chatgpt.com", "openai.com"]], ["claude", ["claude.ai", "claude.com", "anthropic.com"]],
   ["muse", ["meta.ai", "meta.com", "facebook.com"]], ["poke", ["poke.com"]], ["cursor", ["cursor.com", "cursor.sh"]],
@@ -70,6 +75,7 @@ const HOSTS: [AssistantKind, readonly string[]][] = [
 /** Known by where the sign-in returns to, which an impostor cannot receive.
  * Only a program on a computer is known by the name it gives itself. */
 export function assistantIdentity(redirect: URL, claimed: string): { kind: AssistantKind; name: string; returnsTo: string } {
+  if (redirect.href === HOSTED_AGENTS.href) return { ...HOSTED_IDENTITY };
   const local = redirect.protocol === "http:", web = redirect.protocol === "https:";
   const kind: AssistantKind = web ? HOSTS.find(([, hosts]) => hosts.some(host => redirect.hostname === host || redirect.hostname.endsWith(`.${host}`)))?.[0] ?? "other"
     : redirect.protocol === "cursor:" ? "cursor"
@@ -162,6 +168,15 @@ export class HubOutsideAssistants {
   private async readRow(db: HubDatabase, id: string): Promise<AssistantRow | undefined> {
     const row = rowSchema.safeParse(await this.meta(db, ROW + id)).data;
     return row?.id === id ? row : undefined;
+  }
+  /** Older grants stored only the return host. Show the shared name only when
+   * the registration leaves no other possible path on that host. */
+  private async displayRow(db: HubDatabase, row: AssistantRow): Promise<AssistantRow> {
+    if (row.kind !== "cursor" || row.returnsTo !== HOSTED_AGENTS.host) return row;
+    const client = clientSchema.safeParse(await this.meta(db, CLIENT + row.clientId)).data;
+    if (!client || client.id !== row.clientId) return row;
+    const callbacks = client.redirectUris.map(assistantRedirect).filter(url => url?.protocol === "https:" && url.host === row.returnsTo);
+    return callbacks.length && callbacks.every(url => url?.href === HOSTED_AGENTS.href) ? { ...row, ...HOSTED_IDENTITY } : row;
   }
   private async all<T>(prefix: string, schema: z.ZodType<T>): Promise<T[]> {
     const rows = await this.options.store.db.all<{ value: string }>("SELECT value FROM meta WHERE key GLOB ? ORDER BY key", [`${prefix}*`]);
@@ -294,8 +309,12 @@ export class HubOutsideAssistants {
     const addresses = this.config.enabled ? await this.addresses() : [];
     const { rows, uses } = await this.options.store.db.serial(async () => {
       await validate?.();
-      const rows = await this.all(ROW, rowSchema), uses = new Map<string, z.infer<typeof useSchema>>();
-      for (const row of rows) { const use = useSchema.safeParse(await this.meta(this.options.store.db, USE + row.id)).data; if (use) uses.set(row.id, use); }
+      const rows: AssistantRow[] = [], uses = new Map<string, z.infer<typeof useSchema>>();
+      for (const row of await this.all(ROW, rowSchema)) {
+        rows.push(await this.displayRow(this.options.store.db, row));
+        const use = useSchema.safeParse(await this.meta(this.options.store.db, USE + row.id)).data;
+        if (use) uses.set(row.id, use);
+      }
       return { rows, uses };
     });
     return outsideAssistantsViewSchema.parse({
@@ -406,7 +425,10 @@ export class HubOutsideAssistants {
     } };
   }
   /** What an assistant may do now; undefined once revoked or turned off. */
-  async granted(db: HubDatabase, id: string): Promise<AssistantRow | undefined> { return (await this.readConfig(db)).enabled ? this.readRow(db, id) : undefined; }
+  async granted(db: HubDatabase, id: string): Promise<AssistantRow | undefined> {
+    const row = (await this.readConfig(db)).enabled ? await this.readRow(db, id) : undefined;
+    return row && this.displayRow(db, row);
+  }
   private async authenticate(header: string | undefined): Promise<AssistantRow | undefined> {
     const match = /^Bearer +(assistant_[a-f0-9]{20})\.([A-Za-z0-9_-]{43})$/i.exec(header ?? "");
     if (!match) return undefined;

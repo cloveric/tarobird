@@ -98,6 +98,9 @@ const withHost = (address: string, route: string, hostHeader: string) => new Pro
   http.get({ host: "127.0.0.1", port, path: route, headers: { Host: hostHeader } }, response => { let body = ""; response.on("data", chunk => { body += String(chunk); }); response.on("end", () => resolve({ status: response.statusCode!, body })); }).on("error", reject);
 });
 
+const hostedAgents = { name: "Cursor", redirect: "https://www.cursor.com/agents/mcp/oauth/callback" };
+const hostedIdentity = { kind: "other", name: "Grok Bot / Cursor", returnsTo: "www.cursor.com" };
+
 describe("who an assistant is", () => {
   it("is known by where its sign-in returns to, not by the name it claims", () => {
     const of = (redirect: string, name = "Grok") => { const { kind, name: shown, returnsTo } = assistantIdentity(assistantRedirect(redirect)!, name); return [kind, shown, returnsTo]; };
@@ -113,6 +116,13 @@ describe("who an assistant is", () => {
     // Another site keeps its own address next to whatever it calls itself.
     expect(of("https://grok.com.evil.example/cb", "Grok Bot")).toEqual(["other", "Grok Bot", "grok.com.evil.example"]);
     expect(of("https://notgrok.com/cb", "")).toEqual(["other", "notgrok.com", "notgrok.com"]);
+  });
+  it("recognises only the shared hosted callback, independently of the registered name", () => {
+    for (const claim of ["Cursor", "Grok Bot", "Anyone"]) expect(assistantIdentity(new URL(hostedAgents.redirect), claim)).toEqual(hostedIdentity);
+    for (const other of ["https://www.cursor.com/cb", hostedAgents.redirect + "/other", hostedAgents.redirect + "?agent=grok", hostedAgents.redirect.replace("www.", "app."), hostedAgents.redirect.replace(".com/", ".com:444/")]) {
+      expect(assistantIdentity(new URL(other), "Grok Bot").kind).toBe("cursor");
+    }
+    expect(assistantIdentity(new URL(hostedAgents.redirect.replace(".com/", ".com.example/")), "Cursor")).toEqual({ kind: "other", name: "Cursor", returnsTo: "www.cursor.com.example" });
   });
   it("cannot return to a script, a file or an address with extras", () => {
     for (const bad of ["javascript:alert(1)", "data:text/html,x", "file:///etc/passwd", "http://example.com/cb", "https://a.example/cb#x", "https://user@a.example/cb", "tarocub://pair", "nothing"]) expect(assistantRedirect(bad), bad).toBeUndefined();
@@ -207,6 +217,34 @@ describe("the address", () => {
 });
 
 describe("signing in", () => {
+  it("shows the shared name and actual destination on both sides, including a previous connection", async () => {
+    const h = await host(), started = await begin(h, hostedAgents);
+    expect(started.html).toContain("Connect Grok Bot / Cursor to TaroBird");
+    expect(started.html).toContain("www.cursor.com");
+    const [request] = (await h.owner.view()).requests;
+    expect(request).toMatchObject({ ...hostedIdentity, code: started.code });
+    await h.owner.run({ action: "reject", requestId: request!.id });
+
+    const reader = await connect(h, "read", "all", hostedAgents);
+    expect((await h.owner.view()).assistants[0]).toMatchObject(hostedIdentity);
+    // Old Hosts stored the return host but not the path. Grok also registers localhost.
+    const db = h.hub.store.db, key = "outside-assistant:" + reader.id;
+    const row = JSON.parse((await db.get<{ value: string }>("SELECT value FROM meta WHERE key=?", [key]))!.value);
+    const legacy = JSON.stringify({ ...row, kind: "cursor", name: "Cursor" });
+    await db.run("UPDATE meta SET value=? WHERE key=?", [legacy, key]);
+    const registration = "outside-assistant-client:" + row.clientId;
+    const client = JSON.parse((await db.get<{ value: string }>("SELECT value FROM meta WHERE key=?", [registration]))!.value);
+    client.redirectUris.push("http://localhost:8787");
+    await db.run("UPDATE meta SET value=? WHERE key=?", [JSON.stringify(client), registration]);
+    expect((await h.owner.view()).assistants[0]).toMatchObject({ ...hostedIdentity, id: reader.id, level: "read" });
+    expect(await h.hub.outsideAssistants.granted(db, reader.id)).toMatchObject(hostedIdentity);
+    expect(await reader.tools()).toContain("list_bots");
+    expect(await reader.tools()).not.toContain("start_conversation");
+    expect((await db.get<{ value: string }>("SELECT value FROM meta WHERE key=?", [key]))!.value).toBe(legacy);
+    client.redirectUris.push("https://www.cursor.com/another-callback");
+    await db.run("UPDATE meta SET value=? WHERE key=?", [JSON.stringify(client), registration]);
+    expect((await h.owner.view()).assistants[0]).toMatchObject({ name: "Cursor", kind: "cursor" });
+  });
   it("shows six digits on both sides and hands over one token after the owner allowed it", async () => {
     const h = await host(), started = await begin(h);
     expect(started.page.status).toBe(200);

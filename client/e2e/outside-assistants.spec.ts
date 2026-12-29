@@ -79,6 +79,24 @@ test("an owner connects Grok Bot, sees its task as a normal conversation and end
 
 test.describe("on a phone", () => {
   test.use({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true });
+  test("Grok Bot using Cursor’s hosted callback shows the same identity through approval and task delivery", async ({ page }) => {
+    const h = await assistantsHost(page);
+    try {
+      await h.open(); await page.getByRole("switch", { name: "外部助手", exact: true }).tap();
+      await expect(h.panel.locator('[data-way="local"]')).toContainText("可用");
+      const local = await h.local(), shared = await signIn(local, { name: "Cursor", redirect: "https://www.cursor.com/agents/mcp/oauth/callback" });
+      const question = page.getByRole("dialog", { name: "Grok Bot / Cursor 想连接 macmini", exact: true });
+      await expect(question).toContainText("允许后会回到 www.cursor.com");
+      await expect(question.locator(".oa-code strong")).toHaveText(`${shared.code.slice(0, 3)} ${shared.code.slice(3)}`);
+      expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(390);
+      await question.getByRole("button", { name: "允许", exact: true }).tap();
+      await callTool(local, await shared.token(), "start_conversation", { bot_id: "beta", title: "共享回调", text: "打开登录页" });
+      await expect(h.panel.locator("button.oa-row")).toContainText("Grok Bot / Cursor");
+      await closeSettings(page); await openMobileHome(page); await mobileNavItem(page, "chats").tap();
+      await expect(page.locator(".mh-row", { hasText: "共享回调" }).getByRole("img", { name: "来自 Grok Bot / Cursor", exact: true })).toBeVisible();
+      expect(h.errors).toEqual([]);
+    } finally { await h.close(); }
+  });
   test("the question reaches the owner on any page, can wait and shows whom it is about", async ({ page }) => {
     const h = await assistantsHost(page);
     try {
