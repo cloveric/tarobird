@@ -40,6 +40,7 @@ import { clientReplayHeadSql, replayHeadSql } from "./event-history-sql.js";
 import { MessageActivityIndex, readConversationActivity, type MessageActivity } from "./message-activity.js";
 import { HubAudit } from "./audit.js";
 import { localDesktopControllersInTransaction } from "./local-controller.js";
+import { assistantOrigin } from "../client-protocol/outside-assistants.js";
 import { groupSettingsSchema, type GroupSettingsInput } from "../client-protocol/groups.js";
 import { legacyRoomJoinKey } from "./group-room-context.js";
 import { GROUP_AVATAR_LIMIT, GROUP_MAX_TOTAL_MEMBERS, makeGroupMemberKey, type RemoteGroupAvatarMember } from "../client-protocol/group-members.js";
@@ -54,12 +55,14 @@ import { HubError } from "./errors.js";
 import { firstPromptTitle } from "./first-prompt-title.js";
 export { HubError } from "./errors.js";
 export type User = { id: string; name: string; role: "owner" | "member" };
-export type Device = { id: string; user_id: string; name: string; platform: string; public_key: string; revoked: number; created_at: number; last_seen: number };
+export type Device = { id: string; user_id: string; name: string; platform: string; public_key: string; revoked: number; created_at: number; last_seen: number;
+  /** Never stored: a connected outside assistant whose owner opened terminals to it. */
+  assistantTerminals?: true };
 export type DeviceSummary = Omit<Device, "public_key"> & { nameSource?: "host" };
 export type Bot = { id: string; name: string; engine: string; model: string; effort: string; online: number; managed?: number; deletedAt?: number; defaultAvatar?: string; role?: BotRole; workspacePath?: string;
   /** Not stored: the Hub adds it for Apps while the Bot's worker is connected and reports it. */
   titleGeneration?: boolean; goalStop?: boolean };
-type ConversationRow = { history_origin_json?: string | null; id: string; type: "direct" | "group"; title: string; title_pending: number; owner_id: string; parent_id: string | null; session_id: string | null; binding_id: string | null; workspace_path?: string | null; extra_workspaces_json?: string | null; model_overrides_json?: string | null; effort_overrides_json?: string | null; archived: number; created_at: number; hidden: number; ticket_json: string | null };
+type ConversationRow = { history_origin_json?: string | null; client_action_id?: string | null; id: string; type: "direct" | "group"; title: string; title_pending: number; owner_id: string; parent_id: string | null; session_id: string | null; binding_id: string | null; workspace_path?: string | null; extra_workspaces_json?: string | null; model_overrides_json?: string | null; effort_overrides_json?: string | null; archived: number; created_at: number; hidden: number; ticket_json: string | null };
 function parseConversationModelOverrides(raw: string | null | undefined): Record<string, string> | undefined {
   if (!raw) return undefined;
   try {
@@ -458,9 +461,9 @@ export class HubStore {
       ? await this.remoteGroupAvatarMembers(id, GROUP_AVATAR_LIMIT - bots.length) : undefined;
     const modelOverrides = parseConversationModelOverrides(row.model_overrides_json);
     const effortOverrides = parseConversationEffortOverrides(row.effort_overrides_json);
-    const extraWorkspacePaths = parseExtraWorkspacePaths(row.extra_workspaces_json);
+    const extraWorkspacePaths = parseExtraWorkspacePaths(row.extra_workspaces_json), assistant = assistantOrigin(row.client_action_id);
     return conversationSchema.parse({ ...(row.title_pending ? { titleFromFirstPrompt: true } : {}), ...(remoteRoster?.count ? { remoteMemberCount: remoteRoster.count } : {}), ...(remoteAvatarMembers && remoteAvatarMembers.length ? { remoteAvatarMembers } : {}), ...(row.history_origin_json ? { historyOrigin: JSON.parse(row.history_origin_json) } : {}), id: row.id, type: row.type, title: row.title, ownerId: row.owner_id, ...(row.parent_id ? { parentId: row.parent_id } : {}), botIds: bots.map((b) => b.member_id), archived: !!row.archived, ...(row.session_id ? { sessionId: row.session_id } : {}), ...(row.binding_id ? { bindingId: row.binding_id } : {}), ...(includeWorkspace && row.workspace_path ? { workspacePath: row.workspace_path } : {}), ...(includeWorkspace && extraWorkspacePaths ? { extraWorkspacePaths } : {}), ...(modelOverrides ? { modelOverrides } : {}), ...(effortOverrides ? { effortOverrides } : {}), createdAt: row.created_at,
-      ...(row.hidden ? { hidden: true } : {}), ...(row.ticket_json ? { ticket: conversationTicketSchema.parse(JSON.parse(row.ticket_json)) } : {}) });
+      ...(assistant ? { assistant } : {}), ...(row.hidden ? { hidden: true } : {}), ...(row.ticket_json ? { ticket: conversationTicketSchema.parse(JSON.parse(row.ticket_json)) } : {}) });
   }
   /** Persist or clear a single Bot's model override on one conversation (#343).
    * Preserves the conversation's effort override when `isEffortSupported` approves it;

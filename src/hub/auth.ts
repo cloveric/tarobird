@@ -38,7 +38,10 @@ export function parsePublicKey(value: string): KeyObject {
     return key;
   } catch { throw new HubError("invalid_device_key"); }
 }
-export type AuthSession = { deviceId: string; userId: string; expiresAt: number; capabilities?: readonly string[] };
+export type AuthSession = { deviceId: string; userId: string; expiresAt: number; capabilities?: readonly string[];
+  /** Set only by the Host itself for a connected outside assistant: reads its
+   * current grant instead of an enrolled device. Never created from a token. */
+  assistant?: (db: HubDatabase) => Promise<Device> };
 type Challenge = { deviceId: string; nonce: string; clientNonce: string; expiresAt: number; source: string };
 type PairingRow = { device_id: string; name: string; platform: string; public_key: string; expires_at: number; status: string };
 /** Rate-limit key for a caller; never an authorization input. Addresses are
@@ -366,7 +369,7 @@ export class HubAuth {
   }
   /** Caller holds the DB queue so the subject cannot change during verification. */
   private async actionTargetDigest(action: DeviceAction): Promise<string> {
-    if (action.operation === "network" || action.operation === "bot-message-grant" || action.operation === "screen-grant" || action.operation === "cloudflare-tunnel" || action.operation === "terminal-grant" || action.operation === "weixin-link") return action.target;
+    if (action.operation === "network" || action.operation === "bot-message-grant" || action.operation === "screen-grant" || action.operation === "cloudflare-tunnel" || action.operation === "terminal-grant" || action.operation === "weixin-link" || action.operation === "outside-assistants") return action.target;
     if (action.operation === "approve") {
       const row = await this.store.db.get<PairingRow>("SELECT * FROM pairing_requests WHERE code_hash=? AND status='pending'", [hashSecret(action.target)]);
       if (!row || row.expires_at <= this.now()) throw new HubError("pairing_expired_or_invalid", 403);
@@ -441,6 +444,12 @@ export class HubAuth {
     await this.validateSessionInTransaction(session); await this.store.requireOwner(session.userId);
     if (!(await this.localDesktopControllersInTransaction()).has(session.deviceId)) throw new HubError("local_controller_required", 403);
     await this.consumeDeviceAction(session, { operation: "weixin-link", target }, proof);
+  }
+  /** Any owner device may decide about outside assistants: the page that asks
+   * for it may be open on the phone. An assistant itself can never sign one. */
+  async consumeAssistantAction(session: AuthSession, target: string, proof?: DeviceActionProof): Promise<void> {
+    await this.validateSessionInTransaction(session); await this.store.requireOwner(session.userId);
+    await this.consumeDeviceAction(session, { operation: "outside-assistants", target }, proof);
   }
   /** Called only inside the mutation transaction, after current owner/trust checks. */
   private async consumeDeviceAction(session: AuthSession | undefined, action: DeviceAction, proof?: DeviceActionProof, admit?: () => void): Promise<DeviceActionStatement> {
@@ -597,6 +606,7 @@ export class HubAuth {
   }
   private async checkSession(db: HubDatabase, session: AuthSession): Promise<Device> {
     if (session.expiresAt <= this.now()) throw new HubError("session_expired", 401);
+    if (session.assistant) return session.assistant(db);
     const device = await db.get<Device>("SELECT * FROM devices WHERE id=?", [session.deviceId]);
     if (!device || device.revoked || device.user_id !== session.userId) throw new HubError("device_revoked", 401);
     if (session.expiresAt <= this.now()) throw new HubError("session_expired", 401);

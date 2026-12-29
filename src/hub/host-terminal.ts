@@ -216,6 +216,9 @@ interface LiveTerminal {
   conversationId: string;
   ownerDeviceId: string;
   ownerPublicKey: string;
+  /** Opened by an outside assistant: its own approval grants it, and ending
+   * that approval closes it through `revokeDevice`. */
+  assistantTerminals?: true;
   userId: string;
   title: string;
   cwd: string;
@@ -500,7 +503,7 @@ export class HubHostTerminal {
     return this.policyLoading;
   }
 
-  private async principal(session: AuthSession): Promise<{ device: { id: string; name: string; platform: string; public_key: string; user_id: string }; canManage: boolean }> {
+  private async principal(session: AuthSession): Promise<{ device: Device; canManage: boolean }> {
     return this.options.store.db.serial(async () => {
       const device = await this.options.auth.validateSessionInTransaction(session);
       const canManage = (await this.options.auth.localDesktopControllersInTransaction()).has(device.id);
@@ -508,11 +511,16 @@ export class HubHostTerminal {
     });
   }
 
-  private isGranted(policy: TerminalPolicy, device: { id: string; public_key: string }): boolean {
+  private isGranted(policy: TerminalPolicy, device: { id: string; public_key: string; assistantTerminals?: true }): boolean {
+    if (device.assistantTerminals) return policy.enabled;
     return policy.enabled && policy.grants.some((g) => g.deviceId === device.id && g.publicKey === device.public_key);
   }
 
-  private async requireAuthorized(session: AuthSession): Promise<{ device: { id: string; name: string; platform: string; public_key: string; user_id: string }; policy: TerminalPolicy }> {
+  private terminalOwner(term: LiveTerminal): Parameters<HubHostTerminal["isGranted"]>[1] {
+    return { id: term.ownerDeviceId, public_key: term.ownerPublicKey, ...(term.assistantTerminals ? { assistantTerminals: true } : {}) };
+  }
+
+  private async requireAuthorized(session: AuthSession): Promise<{ device: Device; policy: TerminalPolicy }> {
     const [{ device }, policy] = await Promise.all([this.principal(session), this.readPolicy()]);
     if (!this.isGranted(policy, device)) throw new HubError("terminal_not_authorized", 403);
     return { device, policy };
@@ -630,7 +638,7 @@ export class HubHostTerminal {
     }
 
     const revokedTerms = [...this.sessions.values()].filter(
-      (term) => !effective.enabled || !effective.grants.some((g) => g.deviceId === term.ownerDeviceId && g.publicKey === term.ownerPublicKey),
+      (term) => !this.isGranted(effective, this.terminalOwner(term)),
     );
     if (revokedTerms.length > 0) {
       await this.terminateSessions(revokedTerms, session.deviceId, "permission_revoked");
@@ -756,6 +764,7 @@ export class HubHostTerminal {
           conversationId: input.conversationId,
           ownerDeviceId: device.id,
           ownerPublicKey: device.public_key,
+          ...(device.assistantTerminals ? { assistantTerminals: true as const } : {}),
           userId: session.userId,
           title: input.title ?? `${handle.shell} #${index}`,
           cwd,
@@ -975,11 +984,11 @@ export class HubHostTerminal {
     const byReason = new Map<string, LiveTerminal[]>();
     for (const term of [...this.sessions.values()]) {
       let reason: string | undefined;
-      if (policy && !this.isGranted(policy, { id: term.ownerDeviceId, public_key: term.ownerPublicKey })) {
+      if (policy && !this.isGranted(policy, this.terminalOwner(term))) {
         reason = "permission_revoked";
       } else if (devicesById.has(term.ownerDeviceId)) {
         const device = devicesById.get(term.ownerDeviceId);
-        if (!device || device.revoked || device.user_id !== term.userId || device.public_key !== term.ownerPublicKey) {
+        if (!term.assistantTerminals && (!device || device.revoked || device.user_id !== term.userId || device.public_key !== term.ownerPublicKey)) {
           reason = "device_revoked";
         } else if (term.running && now - term.lastActivityAt >= this.idleTimeoutMs) {
           reason = "idle_timeout";

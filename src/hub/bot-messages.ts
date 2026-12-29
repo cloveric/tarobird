@@ -1259,6 +1259,23 @@ export class BotMessages {
     }
   }
 
+  /** One input of the owner for an outside assistant: how far each Bot is, with
+   * its whole answer. Undefined when the message is not an input there. */
+  async inputProgressInTransaction(conversationId: string, messageId: string): Promise<{ botId: string; status: BotCommStatus; text: string; files: ReplyState["files"]; updatedAt: number }[] | undefined> {
+    const message = await this.store.db.get<{ created_at: number; blocks_json: string }>("SELECT created_at,blocks_json FROM messages WHERE id=? AND conversation_id=? AND author_type='user' AND status!='deleted'", [messageId, conversationId]);
+    if (!message) return undefined;
+    const deliveries = await this.store.db.all<{ bot_id: string }>("SELECT bot_id FROM deliveries WHERE message_id=? ORDER BY bot_id", [messageId]);
+    const steered = (JSON.parse(message.blocks_json) as Block[]).find(block => block.type === "steering");
+    const botIds = deliveries.length ? deliveries.map(delivery => delivery.bot_id) : steered ? [steered.botId] : [], result = [];
+    for (const botId of botIds) {
+      const state = await this.inspectLocalTargetInTransaction(conversationId, botId, messageId, message.created_at), inputId = state.replies?.inputId ?? messageId;
+      const delivery = await this.store.db.get<{ status: string }>("SELECT status FROM deliveries WHERE message_id=? AND bot_id=?", [inputId, botId]);
+      const reply = delivery && await this.replyStateInTransaction(botId, conversationId, inputId, delivery.status);
+      result.push({ botId, status: state.status, text: reply?.text ?? state.replyExcerpt ?? "", files: reply?.files ?? [], updatedAt: state.updatedAt });
+    }
+    return result;
+  }
+
   /** The replies to one input message, as `messages wait` reports them. */
   private async replyStateInTransaction(botId: string, conversationId: string, inputId: string, deliveryStatus: string, teamwork = false, includeProgress = false, boundTeamwork = false): Promise<ReplyState> {
     const messages = await this.store.db.all<{ id: string; blocks_json: string; status: string }>("SELECT id,blocks_json,status FROM messages WHERE conversation_id=? AND author_type='bot' AND author_id=? AND reply_to=? AND status!='deleted' ORDER BY created_at,id LIMIT 201", [conversationId, botId, inputId]);
