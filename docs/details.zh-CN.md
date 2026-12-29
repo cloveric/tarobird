@@ -208,6 +208,8 @@ tarobot start
 tarobot pair --browser
 # 或从其他设备的浏览器通过受信任 HTTPS（需在 config.json 的 origins 中列出精确来源）打开：
 # tarobot pair --browser --url https://hub.example.com:8443
+# 或连接同一台电脑上的 App（包括主机在 WSL、App 在 Windows）：
+# tarobot pair --local
 # 或局域网配对手机：
 # tarobot pair --lan
 tarobot devices pending

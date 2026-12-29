@@ -522,6 +522,7 @@ flowchart TB
 
 - **ホスト本体のブラウザで開く**：`tarobot pair --browser` を実行し、出力された `http://127.0.0.1:<port>/#pair=...` リンクを**ホスト本体**のブラウザで開いて **このデバイスをペアリング** を押し、`tarobot devices approve <8桁コード>` で承認します（ノート PC で `127.0.0.1` を開くとリモートサーバーではなくその PC 自身に接続されます）。
 - **別のデバイスのブラウザで開く**：ホストの `config.json` の `"origins"` に信頼できる HTTPS オリジンを追加し、`tarobot pair --browser --url https://<your-host>[:port]`（または `--cloudflare`）を実行してリンクを開き、`tarobot devices approve <8桁コード>` で承認します。
+- **同じコンピュータの App を接続する**（ホストが WSL、App が Windows の場合を含む）：`tarobot pair --local` を実行し、App で **接続情報を貼り付け** を選び、`tarobot devices approve <8桁コード>` で承認します。
 
 Dot や Grok のようにコマンドを実行できるアシスタントも、CLI を通じて TaroBird の Bot に作業させられます。[Web クライアントガイド](docs/client/web-client.md) · [インストールとコマンド（中文）](docs/host-cli.md) · [詳細](docs/details.md#run-a-host-without-a-desktop-window)
 

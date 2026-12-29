@@ -524,6 +524,7 @@ Install the TaroBird CLI on a computer or server (including Linux, with a `syste
 
 - **Open in a browser on the host itself:** run `tarobot pair --browser`, open the printed `http://127.0.0.1:<port>/#pair=...` link in a browser on that same machine, click **Pair this device**, and run `tarobot devices approve <8-digit-code>` (note: `127.0.0.1` opened on a laptop points to the laptop, not a remote server).
 - **Open in a browser from another device:** configure a trusted HTTPS origin in `config.json` (`"origins"`), run `tarobot pair --browser --url https://<your-host>[:port]` (or `--cloudflare`), open the link on your laptop or phone, and approve the 8-digit code with `tarobot devices approve <8-digit-code>`.
+- **Connect the App on the same computer**, including the Windows App with the host in WSL: run `tarobot pair --local`, choose **Paste connection details** in the App, and approve the 8-digit code with `tarobot devices approve <8-digit-code>`.
 
 Assistants that can run commands, such as Dot or Grok, can also use the CLI to put TaroBird's Bots to work. [Web client guide](docs/client/web-client.md) · [Installation and commands (中文)](docs/host-cli.md) · [Details](docs/details.md#run-a-host-without-a-desktop-window)
 

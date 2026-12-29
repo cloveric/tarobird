@@ -208,6 +208,8 @@ tarobot start
 tarobot pair --browser
 # Or open in a browser on another device via a trusted HTTPS origin listed in config.json "origins":
 # tarobot pair --browser --url https://hub.example.com:8443
+# Or connect the App on this same computer (including the Windows App with the host in WSL):
+# tarobot pair --local
 # Or pair a phone over LAN:
 # tarobot pair --lan
 tarobot devices pending

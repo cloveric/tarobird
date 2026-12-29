@@ -359,3 +359,11 @@ it("does not report start success or enroll a controller while an existing Hub i
   await expect(runHostCli(["start", ...f.args])).rejects.toThrow("主机正在收尾或退出");
   expect(control).not.toHaveBeenCalled(); expect(start).not.toHaveBeenCalled();
 });
+
+it.each([["Ubuntu", true], ["", false]])("points an App on the same Windows PC to --local when the host runs in WSL %j", async (distro, hinted) => {
+  const f = await pairingFixture(), error = vi.spyOn(console, "error").mockImplementation(() => {});
+  vi.stubEnv("WSL_DISTRO_NAME", distro);
+  try { await runHostCli(["pair", "--lan", "--state-dir", f.directory]); } finally { vi.unstubAllEnvs(); }
+  expect(error.mock.calls.flat().some(line => String(line).includes("tarobot pair --local"))).toBe(hinted);
+  expect(f.output.mock.calls.flat().some(line => String(line).includes("tarocub://pair?data="))).toBe(true);
+});

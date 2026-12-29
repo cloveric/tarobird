@@ -6,6 +6,7 @@ import path from "node:path";
 import { promisify } from "node:util";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
+import { parsePairingLink } from "../client/src/pairing-link.js";
 import { hostBrowserPairingLink, isBrowserTrustedRoute } from "../src/host-cli/pairing.js";
 
 const execFileAsync = promisify(execFile);
@@ -129,7 +130,20 @@ describe("headless CLI browser pairing (#340)", () => {
       expect(remoteJson.originConfigured).toBe(false);
       expect(remoteJson.link.startsWith("https://hub.example.com:8443/#pair=")).toBe(true);
 
-      // 5) Private LAN IP HTTPS and --browser --lan are rejected cleanly.
+      // 5) An App on the same computer gets its own link over 127.0.0.1.
+      const appPath = path.join(dir, "app-link.txt");
+      const appOut = await runCli(["pair", "--local", "--out", appPath, "--json", "--state-dir", dir]);
+      const appJson = JSON.parse(appOut.stdout) as { mode: string; publicKey: string; routes: unknown[]; link: string; inviteId: string };
+      const appRoutes = [{ name: "Direct", url: `http://127.0.0.1:${port}` }];
+      expect(appJson).toMatchObject({ mode: "local", routes: appRoutes });
+      expect(parsePairingLink(appJson.link)).toEqual({ v: 1, kind: "connect", hubPublicKey: appJson.publicKey, routes: appRoutes, invite: expect.stringMatching(/^[A-Za-z0-9_-]{43}$/) });
+      expect((await readFile(appPath, "utf8")).trim()).toBe(appJson.link);
+      const appText = (await runCli(["pair", "--local", "--state-dir", dir])).stdout;
+      expect(appText).toMatch(/^tarocub:\/\/pair\?data=\S+&invite=\S+$/m);
+      expect(appText).toContain("tarobot devices approve");
+      for (const extra of [["--lan"], ["--browser"], ["--tailscale"], ["--cloudflare"], ["--v2"]]) await expect(runCli(["pair", "--local", ...extra, "--state-dir", dir])).rejects.toThrow("只用于同一台电脑上的 App");
+
+      // 6) Private LAN IP HTTPS and --browser --lan are rejected cleanly.
       await expect(runCli(["pair", "--browser", "--url", "https://192.168.1.5:8788", "--state-dir", dir])).rejects.toThrow();
       await expect(runCli(["pair", "--browser", "--lan", "--state-dir", dir])).rejects.toThrow();
       await expect(runCli(["pair", "--url", "https://hub.example.com:8443", "--state-dir", dir])).rejects.toThrow();

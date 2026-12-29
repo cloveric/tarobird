@@ -7,7 +7,7 @@ import { desktopHostDirectory, resolveHostDirectory } from "../src/host-cli/path
 import { initializeHost } from "../src/host-cli/setup.js";
 import { inspectHost } from "../src/host-cli/doctor.js";
 import { runHostCli } from "../src/host-cli/cli.js";
-import { hostPairingLink } from "../src/host-cli/pairing.js";
+import { hostLocalPairingLink, hostPairingLink } from "../src/host-cli/pairing.js";
 import { parsePairingLink } from "../client/src/pairing-link.js";
 import { hubServiceCommand } from "../src/hub/service.js";
 import * as manager from "../src/host-cli/service-manager.js";
@@ -55,6 +55,13 @@ it("round-trips CLI pairing into the actual phone parser and refuses unreachable
   const routes = [{ name: "Direct" as const, url: "https://host.example:8788" }];
   expect(parsePairingLink(hostPairingLink(key, routes, "i".repeat(43)))).toEqual({ v: 1, kind: "connect", hubPublicKey: key, routes, invite: "i".repeat(43) });
   for (const url of ["http://192.168.1.2:8788", "http://127.0.0.1:8788", "https://localhost:8788"]) expect(() => hostPairingLink(key, [{ name: "Direct", url }], "i".repeat(43))).toThrow();
+});
+
+it("gives an App on the same computer a loopback link of its own", () => {
+  const key = generateKeyPairSync("ed25519").publicKey.export({ format: "der", type: "spki" }).toString("base64"), invite = "i".repeat(43);
+  expect(parsePairingLink(hostLocalPairingLink(key, "http://127.0.0.1:8788", invite))).toEqual({ v: 1, kind: "connect", hubPublicKey: key, routes: [{ name: "Direct", url: "http://127.0.0.1:8788" }], invite });
+  for (const url of ["http://192.168.1.2:8788", "https://192.168.1.2:8788", "https://127.0.0.1:8788", "https://host.example:8788", "http://0.0.0.0:8788"]) expect(() => hostLocalPairingLink(key, url, invite)).toThrow();
+  expect(() => hostLocalPairingLink(key, "http://127.0.0.1:8788", "short")).toThrow();
 });
 
 it("rejects stray positional arguments and accidental force before touching host state", async () => {
