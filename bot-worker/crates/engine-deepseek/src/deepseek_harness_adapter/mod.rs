@@ -461,6 +461,14 @@ impl EngineAdapter for DeepSeekHarnessAdapter {
         Some(self.0.supports_session_steering(session_id))
     }
 
+    fn goal_dispatch_ready(&self, session_id: &str, source_message_id: &str) -> bool {
+        self.0.supports_goal_steering(session_id)
+            && self.0.watcher(session_id).is_some_and(|watcher| {
+                watcher.source_message_id.as_deref() == Some(source_message_id)
+                    && watcher.latest_goal.borrow().as_ref().is_some_and(|goal| goal.status == tb_engine_api::GoalStatus::Active)
+            })
+    }
+
     fn supports_goal_steering(&self, session_id: &str) -> bool {
         self.0.supports_goal_steering(session_id)
     }

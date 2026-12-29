@@ -449,6 +449,7 @@ fn hardening_of_commands_settings_forms_and_queues() {
         *goal.borrow_mut() =
             json!({ "state": { "enabled": false, "mode": "disabled", "reason": "rpc not in continuationModes", "goal": plain("Run", "active") } });
         let watch = WatchGoal {
+            source_message_id: None,
             is_current_session: None,
             mode: None,
             objective: "Run".into(),

@@ -32,6 +32,7 @@ pub struct SubagentRecord {
 }
 
 pub struct GoalWatcher {
+    pub source_message_id: Option<String>,
     pub abort_scope: AbortController,
     pub on_engine_event: Option<EventSink>,
     pub on_approval_request: Option<ApprovalHandler>,

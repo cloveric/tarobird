@@ -262,6 +262,7 @@ impl PendingTurn {
 
 /// Someone who follows a goal until it ends.
 pub(super) struct GoalWatcher {
+    pub source_message_id: Option<String>,
     pub claim: Rc<Claim>,
     pub session_id: String,
     pub workspace: String,
@@ -284,6 +285,7 @@ pub(super) struct GoalWatcher {
 impl GoalWatcher {
     pub fn new(owner: Owner, session_id: &str, workspace: String, on_engine_event: Option<EventSink>, on_approval_request: Option<ApprovalHandler>) -> Self {
         Self {
+            source_message_id: None,
             claim: Claim::new(owner, on_engine_event, on_approval_request.clone(), &workspace),
             session_id: session_id.to_owned(),
             workspace,

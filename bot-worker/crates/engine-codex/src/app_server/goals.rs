@@ -161,7 +161,13 @@ impl CodexAppServerAdapter {
 
         let setup = Deferred::new();
         let on_approval_request = input.on_approval_request.clone().filter(|_| self.current_approval_mode.get() == ApprovalMode::Normal);
-        let watcher = Rc::new(GoalWatcher::new(input.on_engine_event.clone(), on_approval_request, input.on_approval_request.clone(), setup.promise()));
+        let watcher = Rc::new(GoalWatcher::new(
+            input.source_message_id.clone(),
+            input.on_engine_event.clone(),
+            on_approval_request,
+            input.on_approval_request.clone(),
+            setup.promise(),
+        ));
         self.goal_watchers.borrow_mut().insert(thread_id.clone(), watcher.clone());
         let listener = signal.map(|signal| {
             let stopped = watcher.clone();

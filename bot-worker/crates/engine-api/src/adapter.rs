@@ -115,6 +115,10 @@ pub trait EngineAdapter {
     fn supports_goal_steering(&self, session_id: &str) -> bool {
         false
     }
+    /// The native goal for this exact App command is running, not setting up or draining.
+    fn goal_dispatch_ready(&self, session_id: &str, source_message_id: &str) -> bool {
+        false
+    }
     fn is_session_input_blocked(&self, session_id: &str) -> bool {
         false
     }

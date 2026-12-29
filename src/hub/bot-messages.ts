@@ -120,6 +120,8 @@ const openSteerKey = (botId: string, messageId: string) => `${OPEN_STEER}${botId
 /** `sourceKey` lets attach-time reconciliation recheck the source's current grant (review V3). */
 type OpenSteer = { key: string; conversationId: string; sourceKey?: string };
 type Guard = () => Promise<unknown>;
+// One request, one pursuit on one source connection. Never persist this proof.
+type GoalContext = { current: () => boolean; refresh: () => Promise<boolean> };
 // A pair policy covers direct collaboration only. Never enumerate group titles,
 // subtopics, or dispatch tickets by virtue of joining a pair.
 const pairConversation = "c.type='direct' AND c.parent_id IS NULL AND c.ticket_json IS NULL AND (SELECT COUNT(*) FROM conversation_members cm WHERE cm.conversation_id=c.id AND cm.member_type='bot')=1";
@@ -163,7 +165,7 @@ type WaitResult = BotMessageTarget & { messageId: string } & ReplyState & { deli
 type OutgoingSendMemo = { content: string; state: "unconfirmed"; at: number; legacyScopeVerified?: true };
 /** Everything receive() resolved for one send; the delivery paths share it. */
 type DeliveryContext = { p: BotPassport; bot: { id: string; name: string }; target: BotMessageTarget; input: { text: string; attachments: string[] }; delivery: BotMessageDelivery; followUpTo?: string;
-  key: string; content: string; clientMsgId: string; scope: (admitting?: boolean) => Promise<void>; attachmentGuard: (id: string) => Promise<void>; guard: Guard; validate: Guard };
+  key: string; content: string; clientMsgId: string; scope: (admitting?: boolean) => Promise<void>; attachmentGuard: (id: string) => Promise<void>; guard: Guard; validate: Guard; refreshGoal?: Guard };
 
 export const HOST_BALANCE_PREFERENCES_META_KEY = "host-balance:preferences" as const;
 const autoEngineProbeRequestSchema = z.object({
@@ -211,6 +213,7 @@ export class BotMessages {
     readonly foldersUpdated: (userId: string, folders: ConversationFoldersState) => void = () => undefined) {}
   /** Cross-host Superagent dispatch handler (issue #86); HubServer wires it. */
   public stopTeamwork?: (work: TeamworkWorkBinding, validate: Guard) => Promise<TeamworkCancellation>;
+  public readGoalContext?: (botId: string, conversationId: string, messageId: string) => Promise<GoalContext | undefined>;
   public readTeamworkInputStatus?: (botId: string, conversationId: string, messageId: string) => Promise<TeamworkInputStatus>;
   public remoteDispatch?: (passport: BotPassport, routePath: string, data: Record<string, unknown>, localAdmission?: Guard) => Promise<unknown>;
   /** Host resource sampler for Bot-to-Bot auto-host engine delegation (#88). */
@@ -727,13 +730,28 @@ export class BotMessages {
     try {
       const input = botLocalRequestSchema.parse(raw); requestId = input.requestId;
       const contextBound = input.contextMessage && ["resolve", "send", "upload", "chunk", "complete"].includes(input.operation);
-      const context = async () => {
-        const row = await this.store.db.get<{ conversation_id: string; bot_source_json: string | null }>("SELECT m.conversation_id, m.bot_source_json FROM messages m JOIN deliveries d ON d.message_id=m.id WHERE m.id=? AND d.bot_id=? AND d.status='pending' AND d.dispatched=1", [input.contextMessage!, sourceBot]);
-        if (!row) throw new HubError("bot_message_context_not_active", 403);
+      const inactive = () => new HubError("bot_message_context_not_active", 403);
+      let acknowledgedIn: string | undefined, goal: GoalContext | undefined;
+      // The first read identifies an ACKed candidate. It grants nothing until
+      // the source worker attests that exact pursuit outside the SQLite queue.
+      const context = async (initial = false) => {
+        const row = await this.store.db.get<{ conversation_id: string; bot_source_json: string | null; status: string }>(`
+          SELECT m.conversation_id, m.bot_source_json, d.status FROM messages m JOIN deliveries d ON d.message_id=m.id
+          WHERE m.id=? AND d.bot_id=? AND m.status!='deleted' AND d.dispatched=1 AND d.status IN ('pending','accepted')`, [input.contextMessage!, sourceBot]);
+        if (!row) throw inactive();
+        if (initial && row.status === "accepted") acknowledgedIn = row.conversation_id;
+        if (!initial && (goal ? row.status !== "accepted" || row.conversation_id !== acknowledgedIn || !goal.current() : row.status !== "pending")) throw inactive();
         const work = await teamworkInputBinding(this.store.db, sourceBot, input.contextMessage!);
         if (work) await requireTeamworkWorkOpen(this.store.db, work);
         if (await this.store.db.get("SELECT 1 FROM group_discussion_turns WHERE input_message_id=? UNION ALL SELECT 1 FROM group_discussion_peer_inbox WHERE message_id=? LIMIT 1", [input.contextMessage!, input.contextMessage!])) throw new HubError("group_discussion_bot_messages_blocked", 403);
         return row;
+      };
+      const bindGoal = async () => {
+        goal = await this.readGoalContext?.(sourceBot, acknowledgedIn!, input.contextMessage!).catch(() => undefined);
+        if (!goal?.current()) throw inactive();
+      };
+      const refresh = async () => {
+        if (!goal?.current() || !await goal.refresh().catch(() => false) || !goal.current()) throw inactive();
       };
       // Recheck at admission, after awaited preparation. A valid turn at API
       // entry is not authority to start a new send after that turn has ended.
@@ -758,13 +776,14 @@ export class BotMessages {
           if (!bot || input.sourceBot && input.sourceBot !== sourceBot) throw new HubError("bot_message_source_invalid", 403);
           let hops = 1;
           if (contextBound) {
-            const row = await context();
+            const row = await context(true);
             sourceConversationId = row.conversation_id;
             hops = row.bot_source_json ? botSourceSchema.parse(JSON.parse(row.bot_source_json)).hops + 1 : 1;
           } else if (!operator) throw new HubError("bot_message_context_required", 403);
           if (hops > 3) throw new HubError("bot_message_hop_limit", 429);
           return { hostId: own.id, hostName: own.name, botId: sourceBot, botName: bot.name, requestId: input.requestId, hops: Math.min(hops, 3) };
         });
+        if (acknowledgedIn) await bindGoal();
         const autoKey = memoKey("auto-engine", sourceBot, input.requestId);
         const cached = await this.store.db.serial(async () => { await admit(); return this.memo<AutoEngineMemo>(autoKey); });
         if (cached) {
@@ -862,7 +881,7 @@ export class BotMessages {
           if (!bot || input.sourceBot && input.sourceBot !== sourceBot) throw new HubError("bot_message_source_invalid", 403);
           let hops = 1;
           if (contextBound) {
-            const row = await context();
+            const row = await context(true);
             sourceConversationId = row.conversation_id;
             // A group discussion turn speaks only in its own group. It never
             // delegates or messages other Bots (which could also leak a sealed
@@ -872,7 +891,9 @@ export class BotMessages {
           if (hops > 3 && (input.operation !== "resolve" || !input.conversation)) throw new HubError("bot_message_hop_limit", 429);
           return { hostId: own.id, hostName: own.name, botId: sourceBot, botName: bot.name, requestId: input.requestId, hops: Math.min(hops, 3) };
         });
+        if (acknowledgedIn) await bindGoal();
       }
+      const refreshGoal = acknowledgedIn ? refresh : undefined;
       const work = input.operation === "send" ? runnerWork ?? (input.contextMessage
         ? await this.store.db.serial(() => teamworkInputBinding(this.store.db, sourceBot, input.contextMessage!)) : undefined) : undefined;
       // Only direct HubTeamworkRunner cross-Host handoffs (`runnerWork`) qualify;
@@ -943,11 +964,12 @@ export class BotMessages {
         passport.nonce = await this.store.db.serial(() => this.messageNonce(host.publicKey, sourceBot));
       }
       const signed = { passport, signature: this.auth.signBotPassport(passport) };
+      if (refreshGoal) await refreshGoal();
       await this.store.db.serial(admit);
       // Local delivery can recheck the source in the same target transaction.
       // Remote delivery checks before exchange; a sent request is uncertain,
       // not automatically cancelled or retransmitted when its source ends.
-      let result = host.publicKey === this.auth.publicKey ? await this.receive(signed, passport.method, passport.path, body, admit, work, directTeamworkHandoff) : await this.exchangeMessage(host as NetworkHost, passport, body, signed.signature);
+      let result = host.publicKey === this.auth.publicKey ? await this.receive(signed, passport.method, passport.path, body, admit, work, directTeamworkHandoff, refreshGoal) : await this.exchangeMessage(host as NetworkHost, passport, body, signed.signature);
       if (input.operation === "resolve") {
         const parsed = botMessageTargetSchema.safeParse(result);
         if (!parsed.success) throw new HubError("bot_message_reply_invalid", 502);
@@ -1023,7 +1045,7 @@ export class BotMessages {
       await this.store.db.serial(() => this.allowed(passport, bot.id));
       return { signed, bot };
   }
-  async receive(raw: unknown, method: string, path: string, body: Buffer, localAdmission?: Guard, localWork?: TeamworkWorkBinding, localTeamworkHandoff = false): Promise<unknown> {
+  async receive(raw: unknown, method: string, path: string, body: Buffer, localAdmission?: Guard, localWork?: TeamworkWorkBinding, localTeamworkHandoff = false, refreshGoal?: Guard): Promise<unknown> {
     let p: BotPassport | undefined;
     try {
       const { signed, bot } = await this.authorizePassport(raw, method, path);
@@ -1174,10 +1196,11 @@ export class BotMessages {
         // Without `delivery` this stays the legacy path below, unless this
         // request ID already asked to steer: its replay reports that outcome.
         const clientMsgId = botMessageInputClientId(p.sourceKey, p.source.botId, p.source.requestId);
-        const context: DeliveryContext = { p, bot, target, input, followUpTo, delivery: delivery ?? "queue", key, content, clientMsgId, scope, attachmentGuard: id => attachmentGuard(id), guard, validate };
+        const context: DeliveryContext = { p, bot, target, input, followUpTo, delivery: delivery ?? "queue", key, content, clientMsgId, scope, attachmentGuard: id => attachmentGuard(id), guard, validate, refreshGoal };
         // A failed lookup keeps the legacy path; it only adds replay of a steer request.
         if (!teamworkWork && (delivery || await this.priorSteerRequest(key).catch(() => false))) return await this.deliver(context);
         try {
+        if (refreshGoal) await refreshGoal();
         const result = await this.store.sendMessage("owner", { ...input, conversationId: target.conversationId, clientMsgId, mentions: [bot.id], botSource: p.source, previewUrl: null, teamworkWork, ...(directTeamworkHandoff ? { teamworkHandoff: true as const } : {}) }, async () => {
           await scope();
           const old = await this.memo<{ content: string }>(key);
@@ -1542,6 +1565,7 @@ export class BotMessages {
       await this.auditSendInTransaction(c, !!old, reason ? { fallback: reason } : {});
     };
     let result: { message: Message; duplicate: boolean };
+    if (c.refreshGoal) await c.refreshGoal();
     try { result = reason ? await this.store.sendMessageWithNotice("owner", input, steerFallbackNotice(c.bot.id, reason), admit) : await this.store.sendMessage("owner", input, admit); }
     catch (error) {
       // A concurrent call with this request ID created its steer record first: report that one.
@@ -1658,6 +1682,7 @@ export class BotMessages {
     if (!botSteerCallSchema.safeParse(call).success) throw new HubError("bot_message_invalid_request", 400);
     let created: { message: Message; created: boolean };
     try {
+      if (c.refreshGoal) await c.refreshGoal();
       created = await this.store.beginBotSteer("owner", { conversationId: c.target.conversationId, botId: c.bot.id, clientMsgId: c.clientMsgId, text: c.input.text, botSource: c.p.source, targetId: plan.targetId }, async () => {
         await c.scope();
         if (await this.memo(c.key)) throw new HubError("bot_message_request_conflict", 409);

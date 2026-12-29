@@ -120,9 +120,13 @@ impl Service {
             "model.get" | "model.set" | "effort.get" | "effort.set" => self.model_or_effort(&method, raw, &meta, active).await,
             "model.codexCatalog.get" | "model.codexCatalog.set" => self.codex_catalog_settings(&method, raw, &meta, active).await,
             "speed.get" | "speed.set" => self.speed(&method, raw, &meta, active).await,
-            "steer" | "steer.status" | "input.control" | "botMessage.steer" | "botMessage.steer.status" | "botMessage.steer.reconcile" => {
-                parts.steering.call(&method, raw).await
-            }
+            "steer"
+            | "steer.status"
+            | "input.control"
+            | "botMessage.goalContext"
+            | "botMessage.steer"
+            | "botMessage.steer.status"
+            | "botMessage.steer.reconcile" => parts.steering.call(&method, raw).await,
             "agentBus.stop" => {
                 let input = bus_stop_input().parse(&raw)?;
                 let (run_id, message_id) = (input.str_prop("runId").unwrap_or_default(), input.str_prop("messageId").unwrap_or_default());

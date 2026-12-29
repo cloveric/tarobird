@@ -80,7 +80,9 @@ impl Adapter {
         if let Some(previous) = self.watcher(session_id) {
             self.stop_goal_watcher(&previous);
         }
-        let watcher = Rc::new(GoalWatcher::new(Owner::Goal, session_id, workspace, input.on_engine_event.clone(), input.on_approval_request.clone()));
+        let mut watcher = GoalWatcher::new(Owner::Goal, session_id, workspace, input.on_engine_event.clone(), input.on_approval_request.clone());
+        watcher.source_message_id = input.source_message_id.clone();
+        let watcher = Rc::new(watcher);
         self.goal_watchers.borrow_mut().insert(session_id.to_owned(), watcher.clone());
         if tb_engine_api::is_aborted(signal) {
             self.stop_goal_watcher(&watcher);

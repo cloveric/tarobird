@@ -11,6 +11,7 @@ const BLOCKED: &str = "work in the background";
 
 fn watching(stop: &AbortController) -> WatchGoal {
     WatchGoal {
+        source_message_id: None,
         objective: "new".into(),
         abort_signal: Some(stop.signal()),
         mode: None,

@@ -52,6 +52,7 @@ fn valid_steer_media(media: &[Value]) -> bool {
 }
 
 schema! {
+    fn goal_context_schema() = z::object([("conversationId", id_schema()), ("messageId", id_schema())]);
     fn stored_bot_steer_schema() = z::object([
         ("conversationId", id_schema()), ("targetId", id_schema()), ("sourceMessageId", id_schema()), ("result", steer_result_schema()),
     ]);
@@ -203,6 +204,7 @@ impl GatewaySteering {
 
     pub async fn call(&self, method: &str, raw: Value) -> Res<Value> {
         match method {
+            "botMessage.goalContext" => self.goal_context(&raw).await,
             "botMessage.steer.status" => self.bot_status(&raw).await,
             "botMessage.steer" => self.bot_steer(bot_steer_call_schema().parse(&raw)?, false).await,
             "botMessage.steer.reconcile" => self.bot_steer(bot_steer_reconcile_call_schema().parse(&raw)?, true).await,
@@ -232,6 +234,35 @@ impl GatewaySteering {
             return None;
         }
         runtime.active_runs.get(&key).filter(|run| run.goal_watch.get() && !run.abort_controller.signal().is_aborted())
+    }
+
+    /// Only the source worker sees the native pursuit. A delivery ACK confirms
+    /// startup, and by itself never proves that this command is still running.
+    async fn goal_context(&self, raw: &Value) -> Res<Value> {
+        let request = goal_context_schema().parse(raw)?;
+        let (conversation_id, message_id) = (text(&request, "conversationId"), text(&request, "messageId"));
+        let Some(run) = self.current_goal(conversation_id) else { return Ok(Value::Null) };
+        if run.goal_message_id.borrow().as_deref() != Some(message_id) {
+            return Ok(Value::Null);
+        }
+        let (chat_id, key) = Self::chat(conversation_id);
+        if !self.0.bridge.goal_dispatch_ready(chat_id, &key, message_id).await? || !self.is_current(conversation_id, &run)() {
+            return Ok(Value::Null);
+        }
+        let Some(done) = self.0.runtime.goal_pursuits.get(&key).filter(|done| !done.is_settled()) else { return Ok(Value::Null) };
+        // One listener per pursuit, even for large multipart sends. A source
+        // stop can race a local admission queued behind other SQLite work.
+        let mut dispatch = run.goal_dispatch_id.borrow_mut();
+        let id = dispatch.get_or_insert_with(|| {
+            let id = uuid();
+            let (signal, transport, revoke) = (run.abort_controller.signal(), self.0.channel.transport().clone(), id.clone());
+            spawn(async move {
+                let _ = signal.race(done).await;
+                transport.revoke_goal_context(&revoke);
+            });
+            id
+        });
+        Ok(json!(id))
     }
 
     /// The run the owner's input may be merged into now: the goal while the

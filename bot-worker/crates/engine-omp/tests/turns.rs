@@ -32,6 +32,7 @@ fn keeps_the_goal_owner_until_the_native_abort_returns() {
         let started = Rc::new(Cell::new(false));
         let seen = started.clone();
         let input = WatchGoal {
+            source_message_id: None,
             objective: "first".into(),
             abort_signal: Some(stop.signal()),
             on_engine_event: Some(Rc::new(move |_| {

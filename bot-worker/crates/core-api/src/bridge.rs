@@ -306,6 +306,7 @@ pub struct BridgeUpdateGoal {
 
 #[derive(Clone, Default)]
 pub struct BridgeWatchGoal {
+    pub source_message_id: Option<String>,
     pub scope: GoalScope,
     pub mode: Option<GoalWatchMode>,
     pub objective: String,
@@ -419,6 +420,9 @@ pub trait CoreBridge {
     }
     /// The engine runs a turn for the conversation's goal, and it takes input now.
     async fn goal_steer_ready(&self, chat_id: i64, conversation_key: &str) -> Res<bool> {
+        Ok(false)
+    }
+    async fn goal_dispatch_ready(&self, chat_id: i64, conversation_key: &str, source_message_id: &str) -> Res<bool> {
         Ok(false)
     }
     async fn steer_active_turn(&self, input: BridgeSteer) -> Res<bool> {

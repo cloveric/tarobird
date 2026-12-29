@@ -811,6 +811,12 @@ impl GatewayTransport {
         }
     }
 
+    /// A disconnected Hub already invalidates its live dispatches. Never
+    /// persist or replay this notification to another connection.
+    pub(crate) fn revoke_goal_context(&self, pursuit: &str) {
+        self.send(&json!({ "v": 1, "type": "instance.request", "id": hash::uuid(), "method": "botMessage.goalEnded", "params": pursuit }));
+    }
+
     /// Whether the status that remains is older than it should be.
     async fn read_status(&self) -> bool {
         let commits = &self.0.pending_settings_commits;

@@ -477,6 +477,7 @@ impl Player {
             }),
             "watchThreadGoal" => {
                 let watch = WatchGoal {
+                    source_message_id: None,
                     is_current_session: None,
                     mode: input.str_prop("mode").map(|mode| match mode {
                         "replace" => GoalWatchMode::Replace,

@@ -158,6 +158,8 @@ pub struct ActiveRun {
     pub source_message_id: RefCell<Option<String>>,
     /// The `/goal` input a pursuit answers. Names the reply a steer went into, never a stop target.
     pub goal_message_id: RefCell<Option<String>>,
+    /// Volatile identity for outbound dispatch, revoked when this pursuit ends.
+    pub goal_dispatch_id: RefCell<Option<String>>,
     /// A run started from a card replies to that card. Display only.
     pub reply_to_message_id: RefCell<Option<String>>,
     /// Preparing attachments or transcribing before any engine turn.

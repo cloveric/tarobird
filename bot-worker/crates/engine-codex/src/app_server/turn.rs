@@ -200,6 +200,7 @@ impl PendingTurn {
 
 /// Follows a self-running thread goal (no user-initiated turn).
 pub(super) struct GoalWatcher {
+    pub source_message_id: Option<String>,
     pub web_sources: RefCell<Option<CodexWebSources>>,
     pub on_engine_event: Option<EventSink>,
     /// Mode-gated exactly like `PendingTurn::on_approval_request`.
@@ -226,12 +227,14 @@ pub(super) struct GoalWatcher {
 
 impl GoalWatcher {
     pub fn new(
+        source_message_id: Option<String>,
         on_engine_event: Option<EventSink>,
         on_approval_request: Option<ApprovalHandler>,
         on_user_input_request: Option<ApprovalHandler>,
         setup_done: Promise<()>,
     ) -> Self {
         Self {
+            source_message_id,
             web_sources: RefCell::default(),
             on_engine_event,
             on_approval_request,
