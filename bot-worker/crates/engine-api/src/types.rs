@@ -615,6 +615,8 @@ pub enum GoalWatchMode {
 
 #[derive(Clone)]
 pub struct WatchGoal {
+    /// Host attribution only. Never part of the native goal objective.
+    pub source_message_id: Option<String>,
     pub is_current_session: Option<IsCurrentSession>,
     pub mode: Option<GoalWatchMode>,
     pub objective: String,

@@ -5,11 +5,15 @@
 //   npx vitest run tests/goal-steer-real-cli.test.ts
 // Set any combination of the five CLI paths below. No engine is auto-selected.
 import http from "node:http";
+import { execFile } from "node:child_process";
+import { promisify } from "node:util";
 import { mkdir, unlink, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { expect, it } from "vitest";
 import { App } from "../bot-worker/tests/live/app.js";
 import { LiveBot, repository, until } from "../bot-worker/tests/live/live.js";
+import { startHubControl } from "../src/hub/service.js";
+import { messageHostId } from "../src/hub/bot-messages.js";
 import { blocksText } from "../src/client-protocol/index.js";
 
 const OBJECTIVE = "GOAL_OBJECTIVE_ONE write a short plan", STEER = "STEER_MARKER_TEXT use the staging database", FINAL = "FINAL_AFTER_STEER";
@@ -141,6 +145,31 @@ async function configure(engine: Engine, executable: string, home: string, port:
   }
 }
 
+// Use the instance CLI against this isolated Hub. The receiver stays offline
+// so a duplicate delivery cannot escape observation.
+async function dispatchFromGoal(bot: LiveBot, contextMessage: string) {
+  const { hub, id } = bot, directory = path.join(bot.root, "hub");
+  const host = messageHostId(hub.auth.publicKey), file = path.join(bot.stateDir, "workspace", "task.txt");
+  await hub.profile.update({ name: "Fixture", revision: 0 });
+  await hub.store.db.run("INSERT INTO bots(id,name,secret_hash) VALUES('receiver','Receiver','fixture')");
+  await hub.botMessages.grant({ sourceHost: host, sourceBot: id, targetBot: "receiver" }, async () => undefined);
+  await writeFile(path.join(directory, "config.json"), JSON.stringify({ host: "127.0.0.1", port: 8788, instancePort: 8789 }));
+  bot.closers.push(await startHubControl(directory, { running: true, pid: process.pid, url: hub.url, instanceUrl: hub.instanceUrl, publicKey: hub.auth.publicKey }, () => {}));
+  await mkdir(path.dirname(file), { recursive: true });
+  await writeFile(file, "Review fixture");
+  const send = async (requestId: string) => {
+    const { stdout } = await promisify(execFile)(process.execPath, [path.join(repository, "dist/src/index.js"), "messages", "send",
+      "--to", host + "/receiver", "--text-file", file, "--context-message", contextMessage, "--request-id", requestId, "--json"], {
+      cwd: bot.home, timeout: 15_000, env: { HOME: bot.home, SystemRoot: process.env.SystemRoot, TAROBOT_HOST_DIR: directory, TAROBOT_INSTANCE: id, TAROBOT_STATE_DIR: bot.stateDir },
+    });
+    return JSON.parse(stdout);
+  };
+  expect(await send("qa_dispatch")).toMatchObject({ status: "queued", duplicate: false });
+  expect(await send("qa_dispatch")).toMatchObject({ duplicate: true });
+  expect(await hub.store.pendingForBot("receiver")).toHaveLength(1);
+  return send;
+}
+
 for (const engine of Object.keys(programs) as Engine[]) {
   const cli = programs[engine];
   it.skipIf(!cli)(`adopts the owner's input in a running ${engine} goal via the native worker`, async () => {
@@ -172,19 +201,28 @@ for (const engine of Object.keys(programs) as Engine[]) {
         const status = await app.api(`${route}?botId=${bot!.id}`);
         return status.targetId as string | undefined;
       });
-      if (engine === "codex" || engine === "deepseek" || engine === "omp") {
+      const autonomous = engine === "codex" || engine === "deepseek" || engine === "omp";
+      if (autonomous) {
         // Only the owner can steer an autonomous turn.
         expect((await bot.call("botMessage.steer.status", { conversationId })).targetId).toBeUndefined();
+        await until("goal command acknowledged", async () =>
+          !!await bot!.hub.store.db.get("SELECT 1 FROM deliveries WHERE bot_id=? AND message_id=? AND status='accepted'", [bot!.id, goal.id]));
+        expect(await bot.call("botMessage.goalContext", { conversationId, messageId: "msg_wrong" })).toBeNull();
+        expect(await bot.call("botMessage.goalContext", { conversationId, messageId: goal.id })).toEqual(expect.any(String));
       }
       const input = { botId: bot.id, requestId: "steer-1", targetId, text: STEER };
       const result = await app.api(route, input);
       expect(result.blocks).toContainEqual(expect.objectContaining({ type: "steering", targetId, outcome: "accepted", sourceMessageId: goal.id }));
       // Retrying the same HTTP request must not deliver the input twice.
       expect((await app.api(route, input)).id).toBe(result.id);
+      const dispatch = autonomous ? await dispatchFromGoal(bot, goal.id) : undefined;
+      const proof = autonomous ? await bot.hub.botMessages.readGoalContext!(bot.id, conversationId, goal.id) : undefined;
+      if (autonomous) expect(proof?.current()).toBe(true);
       expect(provider.bodies).toHaveLength(count);
       provider.release();
       const request = await until("model saw the input", () => provider.bodies.find(body => body.includes("STEER_MARKER_TEXT")), 45_000);
       expect(request).toContain("GOAL_OBJECTIVE_ONE");
+      if (engine === "codex") expect(request.includes("--context-message " + goal.id)).toBe(true);
       expect(request.match(/STEER_MARKER_TEXT/g)).toHaveLength(1);
       const reply = await until("reply on the original goal card", async () => (await bot!.messages(conversationId))
         .find(m => m.authorType === "bot" && m.replyTo === goal.id && blocksText(m.blocks).includes(FINAL)));
@@ -193,6 +231,13 @@ for (const engine of Object.keys(programs) as Engine[]) {
           runSteerMarks: expect.arrayContaining([expect.objectContaining({ requestId: input.requestId })]),
         }),
       }));
+      if (dispatch) {
+        expect(await bot.call("stop", { conversationId })).toMatchObject({ stopped: true });
+        if (proof) await until("source revoked", () => !proof.current());
+        expect(await bot.call("botMessage.goalContext", { conversationId, messageId: goal.id })).toBeNull();
+        await expect(dispatch("qa_after_stop")).rejects.toThrow(/bot_message_context_not_active/);
+        expect(await bot.hub.store.pendingForBot("receiver")).toHaveLength(1);
+      }
     } finally {
       provider.release();
       try { await bot?.stop(); } finally {

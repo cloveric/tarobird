@@ -193,6 +193,7 @@ impl OmpRpcAdapter {
         throw_if_aborted_with(signal, GOAL_WATCH_ABORTED)?;
 
         let watcher = Rc::new(GoalWatcher {
+            source_message_id: input.source_message_id.clone(),
             abort_scope: AbortController::new(),
             on_engine_event: input.on_engine_event.clone(),
             on_approval_request: input.on_approval_request.clone(),

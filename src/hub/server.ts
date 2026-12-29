@@ -251,7 +251,7 @@ function gatewayWorkbenchMetadata<T extends { workbench?: WorkbenchContext }>(me
   const { workbench, ...rest } = metadata, { openTarget: _opener, ...context } = workbench;
   return (workbenchOpenerOnly(workbench) ? rest : { ...rest, workbench: context }) as T;
 }
-type BotConnection = { goalStop: boolean; /** Reported at hello; undefined for a worker that predates the report. */ titleSummary?: boolean; openCodeModelProbe: boolean; groupWorkspaces: boolean; teamworkStop: boolean; teamworkInputStatus: boolean; codexPicker: boolean; deepseekSettings: boolean; deepseekShortPrepare: boolean; modelRefresh: boolean; externalRouteAlertUnconfigured: boolean; canvasAgent: boolean; pluginAgent: boolean; audioRecording: boolean; isolatedAnswer: boolean; botSteer: boolean; steeringWorkbench: boolean; engineQuota: boolean; engineQuotaAccountMatch: boolean; contextUsage: boolean; history: boolean; claudeHistoryPreview: boolean; boundHistoryPreview: boolean; designOpen: boolean; nativeInput: boolean; nativeReviewInput: boolean; engineTasks: boolean; engineTaskDetails: boolean; piSession: boolean; speedSettings: boolean; ws: WebSocket; botId: string; queueCapable: boolean; queueSteer: boolean; queuePull: boolean; queueAdvertised: boolean; botMessages: boolean; agentBus: boolean; groupDiscussion: boolean; remoteGroupDiscussion: boolean; groupHandoffs: boolean; groupProjectTasks: boolean; groupRoomMemberIdentity: boolean; voicePolicy: boolean; widgetPolicy: boolean; replayQueue: boolean; deferredDeliveries?: Set<string>; ready: boolean };
+type BotConnection = { goalDispatches?: Set<string>; goalStop: boolean; /** Reported at hello; undefined for a worker that predates the report. */ titleSummary?: boolean; openCodeModelProbe: boolean; groupWorkspaces: boolean; teamworkStop: boolean; teamworkInputStatus: boolean; codexPicker: boolean; deepseekSettings: boolean; deepseekShortPrepare: boolean; modelRefresh: boolean; externalRouteAlertUnconfigured: boolean; canvasAgent: boolean; pluginAgent: boolean; audioRecording: boolean; isolatedAnswer: boolean; botSteer: boolean; steeringWorkbench: boolean; engineQuota: boolean; engineQuotaAccountMatch: boolean; contextUsage: boolean; history: boolean; claudeHistoryPreview: boolean; boundHistoryPreview: boolean; designOpen: boolean; nativeInput: boolean; nativeReviewInput: boolean; engineTasks: boolean; engineTaskDetails: boolean; piSession: boolean; speedSettings: boolean; ws: WebSocket; botId: string; queueCapable: boolean; queueSteer: boolean; queuePull: boolean; queueAdvertised: boolean; botMessages: boolean; agentBus: boolean; groupDiscussion: boolean; remoteGroupDiscussion: boolean; groupHandoffs: boolean; groupProjectTasks: boolean; groupRoomMemberIdentity: boolean; voicePolicy: boolean; widgetPolicy: boolean; replayQueue: boolean; deferredDeliveries?: Set<string>; ready: boolean };
 type QueueTakeResult = { payload: { message: Message } & Record<string, unknown>; peerProjectTask?: true; reviewResume?: true };
 type Rpc = { resolve: (value: Json) => void; reject: (error: Error) => void; timer: ReturnType<typeof setTimeout>; ws: WebSocket };
 /** Caller label for peers of a userspace Tailscale; see `socketSource`. */
@@ -725,6 +725,19 @@ export class HubServer {
       dispatch: botId => this.scheduleDispatch(botId),
     });
     this.botMessages.stopTeamwork = (work, validate) => this.teamworkStop.stop(work, validate);
+    this.botMessages.readGoalContext = async (botId, conversationId, messageId) => {
+      const worker = this.bots.get(botId);
+      if (!worker?.ready || !worker.botMessages) return undefined;
+      const current = () => !this.stopping && this.bots.get(botId) === worker && worker.ready && worker.ws.readyState === WebSocket.OPEN;
+      const read = () => this.callBot(botId, "botMessage.goalContext", { conversationId, messageId }, STEER_STATUS_TIMEOUT_MS);
+      const pursuit = await read();
+      if (!current() || typeof pursuit !== "string" || !pursuit) return undefined;
+      // A live connection can outlast many pursuits. Check revocation again
+      // inside the target write without awaiting the worker under a DB lock.
+      const dispatches = worker.goalDispatches ??= new Set<string>();
+      dispatches.add(pursuit);
+      return { current: () => current() && dispatches.has(pursuit), refresh: async () => current() && await read() === pursuit };
+    };
     this.botMessages.readTeamworkInputStatus = (botId, conversationId, messageId) => this.readTeamworkInputStatus(botId, conversationId, messageId);
     let retryingTeamworkStops = false;
     const teamworkRetry = setInterval(() => {
@@ -2769,6 +2782,11 @@ export class HubServer {
           else pending.resolve(frame.result ?? null); return;
         }
         if (frame.type === "instance.request") {
+          if (frame.method === "botMessage.goalEnded") {
+            if (typeof frame.params === "string") this.bots.get(botId)?.goalDispatches?.delete(frame.params);
+            this.send(ws, { v: 1, type: "instance.result", id: frame.id, result: null });
+            return;
+          }
           if (frame.method === "queue.take") {
             const owner = botId;
             const pullDeadlineAt = receivedAt + 2_000;

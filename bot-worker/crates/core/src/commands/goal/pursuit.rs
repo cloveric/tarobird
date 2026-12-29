@@ -200,6 +200,7 @@ impl Pursuit {
         let resumed = goal.mode == GoalWatchMode::Resume;
         let (events, approvals) = (self.clone(), self.clone());
         let result = self.input.bridge.watch_thread_goal(BridgeWatchGoal {
+            source_message_id: Some(self.normalized.message_id.clone()),
             scope: GoalScope { session_id: goal.session_id, ..self.scope.clone() },
             mode: resumed.then_some(GoalWatchMode::Resume),
             objective: goal.objective,

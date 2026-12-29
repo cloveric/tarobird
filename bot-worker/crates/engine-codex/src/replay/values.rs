@@ -351,6 +351,7 @@ impl Player {
             }
             "watchThreadGoal" => {
                 let watch = WatchGoal {
+                    source_message_id: None,
                     is_current_session: self.is_current_session(input),
                     mode: input.str_prop("mode").map(|mode| match mode {
                         "resume" => GoalWatchMode::Resume,

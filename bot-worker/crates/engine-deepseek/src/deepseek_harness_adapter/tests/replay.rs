@@ -595,6 +595,7 @@ impl Replay {
                 }
                 "watchThreadGoal" => {
                     let goal = WatchGoal {
+                        source_message_id: None,
                         is_current_session: None,
                         mode: text("mode").map(|mode| match mode.as_str() {
                             "replace" => GoalWatchMode::Replace,

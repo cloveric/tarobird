@@ -2556,7 +2556,13 @@ and the existing network/run/delete suites listed in that audit.
   goal's own turn, as each CLI does (`bot-worker/crates/gateway/src/steering.rs`
   `owner_target` → `goal_steer_ready` → `steer_goal_turn` of Codex, DeepSeek and
   OMP; Claude, Antigravity and OpenCode run `/goal` as an ordinary turn).
-  Regressions: `tests/steering.rs` of `tb-gateway` and the engine crates' tests.
+  For outbound Bot messages, a detached goal ACKs the start or resume command
+  before it finishes. The Hub asks the source worker for `botMessage.goalContext`
+  with that exact message and conversation. It rechecks the pursuit before
+  dispatch and observes `botMessage.goalEnded` on the same connection during
+  local admission. An owner steer carries the original command ID to Codex.
+  Regressions include `tb-gateway` steering, `hub-bot-messages` and
+  `goal-steer-real-cli` with an isolated local provider.
 
 - Claude input during an owned background-result review uses the opt-in
   `claude.native-input.review.v1` target and the existing steering transcript.

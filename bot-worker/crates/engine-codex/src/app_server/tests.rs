@@ -470,6 +470,7 @@ async fn watched(adapter: &CodexAppServerAdapter) -> tb_js::Res<tb_engine_api::T
         .watch_thread_goal(
             "thread-1",
             WatchGoal {
+                source_message_id: None,
                 is_current_session: None,
                 mode: None,
                 objective: "New goal".into(),
@@ -697,6 +698,48 @@ fn resuming_after_follow_preserves_a_non_standard_cli_default() {
         assert_eq!(peer.requests("thread/resume")[0]["params"]["serviceTier"], "priority");
         drop(engine.shut_down(None, None));
         assert!(turn.await.is_err());
+    });
+}
+
+#[test]
+fn only_the_confirmed_active_goal_round_can_dispatch() {
+    use tb_engine_api::SteerInput;
+    run(async {
+        let peer = Peer::default();
+        let engine = adapter(&peer);
+        turn(&peer, &engine, "goal", says("hello")).0.await.unwrap();
+        let setup = tb_js::Deferred::new();
+        let watcher = Rc::new(super::turn::GoalWatcher::new(Some("msg_goal".into()), None, None, None, setup.promise()));
+        engine.goal_watchers.borrow_mut().insert("goal".into(), watcher.clone());
+        let ready = || engine.goal_dispatch_ready("goal", "msg_goal");
+        watcher.active_turn_id.replace(Some("round".into()));
+        let state = |status: &str| super::readers::read_thread_goal(Some(&json!({"threadId":"goal","objective":"check","status":status})));
+        watcher.latest_goal.replace(state("active"));
+        assert!(!ready());
+        setup.resolve(());
+        assert!(ready() && !engine.goal_dispatch_ready("goal", "msg_other"));
+        let input = SteerInput { media: Vec::new(), text: "continue".into(), throw_on_error: true, on_outcome: None, native_input: None };
+        assert!(engine.steer_goal_turn("goal", input).await.unwrap());
+        let params = &peer.requests("turn/steer")[0]["params"];
+        assert_eq!(params["input"], json!([{ "type": "text", "text": "continue" }]));
+        assert!(params["additionalContext"]["tarocub.app"]["value"].as_str().unwrap().contains("--context-message msg_goal"));
+        watcher.refresh_pending.set(true);
+        assert!(!ready());
+        watcher.refresh_pending.set(false);
+        watcher.refresh_in_flight.set(true);
+        assert!(!ready());
+        watcher.refresh_in_flight.set(false);
+        watcher.active_turn_id.take();
+        assert!(!ready());
+        watcher.active_turn_id.replace(Some("next".into()));
+        assert!(ready());
+        for status in ["paused", "complete", "budgetLimited"] {
+            watcher.latest_goal.replace(state(status));
+            assert!(!ready());
+        }
+        watcher.latest_goal.replace(state("active"));
+        watcher.stopping.set(true);
+        assert!(!ready());
     });
 }
 

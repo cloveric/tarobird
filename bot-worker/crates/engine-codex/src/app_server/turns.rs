@@ -569,14 +569,15 @@ impl CodexAppServerAdapter {
     /// simply misses here and queues normally.
     pub(super) async fn steer(&self, session_id: &str, input: SteerInput) -> Res<bool> {
         let turn_id = self.pending_turn(session_id).and_then(|pending| pending.turn_id());
-        self.steer_turn(session_id, turn_id, input).await
+        self.steer_turn(session_id, turn_id, input, None).await
     }
 
     pub(super) async fn steer_goal(&self, session_id: &str, input: SteerInput) -> Res<bool> {
-        self.steer_turn(session_id, self.goal_turn_id(session_id), input).await
+        let source = self.goal_watcher(session_id).and_then(|watcher| watcher.source_message_id.clone());
+        self.steer_turn(session_id, self.goal_turn_id(session_id), input, source.as_deref()).await
     }
 
-    async fn steer_turn(&self, session_id: &str, turn_id: Option<String>, input: SteerInput) -> Res<bool> {
+    async fn steer_turn(&self, session_id: &str, turn_id: Option<String>, input: SteerInput, goal_source: Option<&str>) -> Res<bool> {
         let Some(turn_id) = turn_id.filter(|_| self.has_child()) else { return Ok(false) };
         let mut items = Vec::new();
         if !trim(&input.text).is_empty() || input.media.is_empty() {
@@ -586,7 +587,13 @@ impl CodexAppServerAdapter {
             let url = format!("data:{};base64,{}", item.str_prop("mime").unwrap_or_default(), item.str_prop("data").unwrap_or_default());
             items.push(json!({ "type": "image", "url": url }));
         }
-        let params = json!({ "threadId": session_id, "expectedTurnId": turn_id, "input": items });
+        let mut params = json!({ "threadId": session_id, "expectedTurnId": turn_id, "input": items });
+        // Autonomous turns have no turn/start instructions. An owner steer
+        // belongs to the running goal, not to a new user delivery.
+        if let Some(id) = goal_source.filter(|id| !id.is_empty() && id.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))) {
+            let value = format!("Cross-Bot CLI context for THIS goal: append --context-message {id} to messages send. Use only while this goal runs.");
+            params["additionalContext"] = json!({ "tarocub.app": { "kind": "application", "value": value } });
+        }
         match self.request("turn/steer", params, RequestOptions::within(CODEX_APP_SERVER_TURN_STEER_TIMEOUT_MS).non_blocking()).await {
             Ok(_) => Ok(true),
             // Only the app-server's own answer that this turn is not (or no longer)

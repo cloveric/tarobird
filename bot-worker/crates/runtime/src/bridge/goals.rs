@@ -176,6 +176,7 @@ impl EngineBridge {
         }
         let (observed, observer) = (publication.clone(), input.on_engine_event.clone());
         let watch = WatchGoal {
+            source_message_id: input.source_message_id,
             is_current_session,
             mode: input.mode,
             objective: input.objective,

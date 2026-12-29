@@ -373,6 +373,12 @@ impl EngineAdapter for OmpRpcAdapter {
         Some(turn.is_some_and(|turn| turn.session_publication.borrow().is_some() && !turn.is_over()))
     }
 
+    fn goal_dispatch_ready(&self, session_id: &str, source_message_id: &str) -> bool {
+        self.live_worker(session_id)
+            .and_then(|worker| worker.steerable_goal())
+            .is_some_and(|watcher| watcher.source_message_id.as_deref() == Some(source_message_id) && watcher.started.get() && watcher.is_active())
+    }
+
     fn supports_goal_steering(&self, session_id: &str) -> bool {
         self.live_worker(session_id).is_some_and(|worker| worker.steerable_goal().is_some())
     }

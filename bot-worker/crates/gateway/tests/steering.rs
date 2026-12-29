@@ -74,6 +74,9 @@ impl CoreBridge for Fake {
     async fn goal_steer_ready(&self, _: i64, _: &str) -> Res<bool> {
         Ok(self.pursuing.get())
     }
+    async fn goal_dispatch_ready(&self, _: i64, _: &str, _: &str) -> Res<bool> {
+        Ok(self.pursuing.get())
+    }
     async fn steer_model_accepts_images(&self, _: i64, _: &str) -> Res<bool> {
         Ok(self.vision.get())
     }
@@ -444,6 +447,34 @@ fn pursue(fixture: &Fixture, message_id: &str) -> (Rc<ActiveRun>, Rc<RefCell<Vec
     })));
     fixture.bridge.pursuing.set(true);
     (goal, marks)
+}
+
+#[test]
+fn outbound_goal_context_tracks_one_live_pursuit() {
+    run(async {
+        let fixture = Fixture::running("codex").await;
+        let done = Deferred::<()>::new();
+        fixture.runtime.goal_pursuits.set(KEY, done.promise());
+        let check = |chat: &str, id: &str| fixture.call("botMessage.goalContext", json!({ "conversationId": chat, "messageId": id }));
+        assert!(check("chat", "msg_turn").await.is_null());
+        let (goal, _) = pursue(&fixture, "msg_goal");
+        let proof = check("chat", "msg_goal").await;
+        assert!(proof.is_string());
+        assert!(check("other", "msg_goal").await.is_null());
+        assert!(check("chat", "msg_steer").await.is_null());
+        fixture.bridge.pursuing.set(false);
+        assert!(check("chat", "msg_goal").await.is_null());
+        fixture.bridge.pursuing.set(true);
+        assert_eq!(check("chat", "msg_goal").await, proof);
+        goal.abort_controller.abort();
+        assert!(check("chat", "msg_goal").await.is_null());
+        pursue(&fixture, "msg_resume");
+        assert!(check("chat", "msg_goal").await.is_null());
+        let next = check("chat", "msg_resume").await;
+        assert!(next.is_string() && next != proof);
+        done.resolve(());
+        assert!(check("chat", "msg_resume").await.is_null());
+    });
 }
 
 #[test]

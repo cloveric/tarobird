@@ -1481,3 +1481,71 @@ it("long-polls signed Bot replies without blocking publication or multiplying au
   await expect(wait).resolves.toMatchObject({ status: "completed", text: "Finished during wait" });
   expect(await b.store.db.all("SELECT 1 FROM audit_log WHERE kind='bot-message.wait'")).toHaveLength(1);
 });
+
+async function acknowledgedGoal(remote: boolean) {
+  await a.botMessages.grant({ sourceHost: "Mac", sourceBot: "source", targetBot: "target" }, guard);
+  const endpoint = remote ? source : a.botMessages, receiver = remote ? b : a;
+  const host = remote ? "Windows" : "Mac";
+  const origin = await a.store.createConversation("owner", ["source"], "Origin", "goal-continuation");
+  const row = await a.store.sendMessage("owner", { conversationId: origin.id, clientMsgId: randomUUID(), text: "/goal Continue", attachments: [] });
+  const command = row.message.id;
+  await a.store.db.run("UPDATE deliveries SET dispatched=1 WHERE message_id=?", [command]);
+  await a.store.acknowledgeDelivery("source", command);
+  const steer = await a.store.beginSteering("owner", { conversationId: origin.id, botId: "source", requestId: randomUUID(), targetId: "goal_target", text: "Continue" });
+  await a.store.finishSteering(steer.id, { outcome: "accepted", sourceMessageId: command });
+  let revoked = false, active = true;
+  const refresh = vi.fn(async () => active);
+  const proof = vi.fn(async (botId: string, conversationId: string, messageId: string) =>
+    botId === "source" && conversationId === origin.id && messageId === command && active
+      ? { current: () => !revoked, refresh } : undefined);
+  endpoint.readGoalContext = proof;
+  const call = (request: BotLocalRequest, contextMessage = command) => endpoint.local({ ...request, host, contextMessage }, "source", guard) as Promise<any>;
+  const destination = await call(input("resolve"));
+  const request = input("send", { text: "Continue the test", attachments: [] }, destination.conversationId);
+  const send = (context?: string) => call(request, context);
+  return { endpoint, receiver, call, destination, send, command, steer, proof, refresh,
+    stop: () => { active = false; }, revoke: () => { revoked = true; } };
+}
+
+it.each([false, true])("allows only the exact live Goal after its command was acknowledged (remote=%s)", async remote => {
+  const { receiver, call, destination, send, command, steer, proof, stop } = await acknowledgedGoal(remote);
+  await expect(send(steer.id)).rejects.toThrow("bot_message_context_not_active");
+  const bytes = Buffer.from("Goal report");
+  const upload = await call(input("upload", { name: "goal.txt", mime: "text/plain", size: bytes.length, sha256: createHash("sha256").update(bytes).digest("hex") }, destination.conversationId));
+  await call(input("chunk", { uploadId: upload.id, index: 0, bytes: bytes.toString("base64") }, destination.conversationId));
+  await call(input("complete", { uploadId: upload.id }, destination.conversationId));
+  const request = input("send", { text: "Report", attachments: [upload.id] }, destination.conversationId);
+  await expect(call(request)).resolves.toMatchObject({ status: "queued", duplicate: false });
+  await expect(call(request)).resolves.toMatchObject({ duplicate: true });
+  expect(proof).toHaveBeenCalledWith("source", expect.any(String), command);
+  stop();
+  await expect(send()).rejects.toThrow("bot_message_context_not_active");
+  expect(await receiver.store.pendingForBot("target")).toHaveLength(1);
+});
+
+it.each([false, true])("rejects a changed or unreachable Goal before delivery (remote=%s)", async remote => {
+  const { receiver, endpoint, send, refresh, stop } = await acknowledgedGoal(remote);
+  const exchange = vi.spyOn(source, "exchange");
+  const original = endpoint.readGoalContext;
+  endpoint.readGoalContext = undefined;
+  await expect(send()).rejects.toThrow("bot_message_context_not_active");
+  endpoint.readGoalContext = original;
+  refresh.mockRejectedValueOnce(new Error("worker disconnected"));
+  await expect(send()).rejects.toThrow("bot_message_context_not_active");
+  const sign = a.auth.signBotPassport.bind(a.auth);
+  vi.spyOn(a.auth, "signBotPassport").mockImplementationOnce(passport => { stop(); return sign(passport); });
+  await expect(send()).rejects.toThrow("bot_message_context_not_active");
+  expect(exchange).not.toHaveBeenCalled();
+  expect(await receiver.store.pendingForBot("target")).toHaveLength(0);
+});
+
+it("rechecks revocation in the local write even if the same worker stays connected", async () => {
+  const { receiver, send, revoke } = await acknowledgedGoal(false);
+  const original = a.store.sendMessage.bind(a.store);
+  vi.spyOn(a.store, "sendMessage").mockImplementationOnce(async (...args) => {
+    revoke();
+    return original(...args);
+  });
+  await expect(send()).rejects.toThrow("bot_message_context_not_active");
+  expect(await receiver.store.pendingForBot("target")).toHaveLength(0);
+});

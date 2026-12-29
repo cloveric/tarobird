@@ -754,6 +754,10 @@ impl CoreBridge for EngineBridge {
         let session = self.steerable_session(chat_id, conversation_key).await?;
         Ok(session.is_some_and(|session_id| self.adapter().supports_goal_steering(&session_id)))
     }
+    async fn goal_dispatch_ready(&self, chat_id: i64, conversation_key: &str, source_message_id: &str) -> Res<bool> {
+        let session = self.steerable_session(chat_id, conversation_key).await?;
+        Ok(session.is_some_and(|session_id| self.adapter().goal_dispatch_ready(&session_id, source_message_id)))
+    }
 
     /// Injects a follow-up message into the chat's currently running engine turn
     /// (Codex app-server turn/steer or DeepSeek Harness session steer). Answers

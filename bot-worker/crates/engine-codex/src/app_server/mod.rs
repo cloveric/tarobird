@@ -420,7 +420,7 @@ impl CodexAppServerAdapter {
 impl CodexAppServerAdapter {
     /// A pursuit that only exists for the tests of what it holds back.
     pub(crate) fn pretend_goal(&self, thread_id: &str) {
-        let watcher = GoalWatcher::new(None, None, None, Promise::resolved(()));
+        let watcher = GoalWatcher::new(None, None, None, None, Promise::resolved(()));
         self.goal_watchers.borrow_mut().insert(thread_id.to_owned(), Rc::new(watcher));
     }
 
@@ -490,6 +490,17 @@ impl EngineAdapter for CodexAppServerAdapter {
 
     fn supports_session_steering(&self, session_id: &str) -> Option<bool> {
         Some(self.can_steer(session_id))
+    }
+
+    fn goal_dispatch_ready(&self, session_id: &str, source_message_id: &str) -> bool {
+        self.can_steer_goal(session_id)
+            && self.goal_watcher(session_id).is_some_and(|watcher| {
+                watcher.source_message_id.as_deref() == Some(source_message_id)
+                    && watcher.setup_done.is_settled()
+                    && !watcher.refresh_pending.get()
+                    && !watcher.refresh_in_flight.get()
+                    && watcher.latest_goal.borrow().as_ref().is_some_and(|goal| goal.status == tb_engine_api::GoalStatus::Active)
+            })
     }
 
     fn supports_goal_steering(&self, session_id: &str) -> bool {
