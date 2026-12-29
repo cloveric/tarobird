@@ -178,9 +178,18 @@ export class DesktopIsland {
     const wanted = this.enabled && this.#snapshot && (this.#snapshot.rows.length > 0 || this.#hello);
     if (!this.#window) { if (wanted && !this.#locked && this.#crashes < MAX_CRASHES) this.#open(); return; }
     if (!this.#ready || !this.#snapshot) return;
-    if (wanted) { this.#stay(); if (!this.#locked && !this.#window.isVisible()) this.#window.showInactive(); }
+    if (wanted) { this.#stay(); if (!this.#locked && !this.#window.isVisible()) this.#show(); }
     this.#send({ type: 'state', seq: ++this.#seq, ...this.#snapshot, hello: this.#hello && wanted === true });
     this.#hello = false;
+  }
+  /** On Windows a shown-again panel draws, but no press reaches it until its
+   * size changes: https://github.com/electron/electron/issues/56379. The shape
+   * hangs from the top edge, so one line less at the bottom moves nothing. */
+  #show() {
+    const w = this.#window; w.showInactive();
+    if (this.platform !== 'win32') return;
+    const { bounds } = this.#display();
+    w.setBounds({ ...bounds, height: bounds.height - 1 }); w.setBounds(bounds);
   }
   #place() {
     const w = this.#window; if (!w || w.isDestroyed()) return;

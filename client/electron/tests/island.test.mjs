@@ -21,12 +21,12 @@ async function fixture(t, { platform = 'darwin', saved } = {}) {
   const windows = [], events = [], calls = [], menus = [];
   class BrowserWindow {
     constructor(options) {
-      windows.push(this); this.options = options; this.sent = []; this.shown = false; this.gone = false; this.log = [];
+      windows.push(this); this.options = options; this.sent = []; this.shown = false; this.gone = false; this.log = []; this.heights = [];
       const contents = this.webContents = Object.assign(new EventEmitter(), { mainFrame: {}, ipc: new EventEmitter(), setWindowOpenHandler: handler => { this.openHandler = handler; }, send: (channel, message) => { assert.equal(channel, ISLAND_TO_PAGE); this.sent.push(message); } });
       this.page = message => contents.ipc.emit(ISLAND_FROM_PAGE, { senderFrame: contents.mainFrame }, message);
     }
     isDestroyed() { return this.gone; } destroy() { this.gone = true; this.shown = false; } isVisible() { return this.shown; } showInactive() { this.shown = true; } hide() { this.shown = false; }
-    setAlwaysOnTop(...value) { this.level = value; } setVisibleOnAllWorkspaces(...value) { this.spaces = value; } setIgnoreMouseEvents(value) { this.through = value; } setBounds(value) { this.bounds = value; }
+    setAlwaysOnTop(...value) { this.level = value; } setVisibleOnAllWorkspaces(...value) { this.spaces = value; } setIgnoreMouseEvents(value) { this.through = value; } setBounds(value) { this.bounds = value; this.heights.push(value.height); }
     setFocusable(value) { this.log.push(['focusable', value]); } focus() { this.log.push(['focus']); } blur() { this.log.push(['blur']); } async loadURL(url) { this.url = url; }
   }
   const session = { fromPartition: () => ({ webRequest: { onBeforeRequest() {} }, protocol: { handle() {} }, setPermissionRequestHandler() {}, setPermissionCheckHandler() {} }) };
@@ -128,6 +128,18 @@ test('Windows follows the primary work area in DIP, without Mac camera or panel 
   screen.emit('display-removed');
   assert.deepEqual(w.bounds, display.workArea);
   assert.deepEqual(w.log, []);
+});
+test('Windows gets a size change every time the panel comes back, or no press would reach it', async t => {
+  const back = async platform => {
+    const f = await fixture(t, { platform }); await f.update([row('c1')]); const w = f.windows[0]; w.page({ type: 'ready' });
+    await f.update([]); w.page({ type: 'idle', seq: w.sent.at(-1).seq }); assert.equal(w.shown, false);
+    w.heights = []; await f.update([row('c1', 'done')]); assert.equal(w.shown, true); assert.equal(f.windows.length, 1);
+    const sizes = w.heights;
+    w.heights = []; await f.update([row('c1', 'done', { text: 'more' })]); assert.deepEqual(w.heights, [], 'a visible panel is left alone');
+    return { sizes, height: w.options.height, bounds: w.bounds };
+  };
+  const win = await back('win32'); assert.deepEqual(win.sizes, [win.height - 1, win.height]); assert.equal(win.bounds.height, win.height);
+  assert.deepEqual((await back('darwin')).sizes, []);
 });
 test('only the App document may use the command, and malformed input is refused', async t => {
   assert.throws(() => validateViewRequest({ command: ISLAND_COMMAND, args: { action: 'get' } }), /controller/);

@@ -362,7 +362,7 @@ function HostAppSession({ Workspace, Pairing }: HostAppProps) {
   const [projectPage, setProjectPage] = useState<{ open: boolean; id?: string }>({ open: false });
   const lastProjectConnections = useRef<HubConnection[]>([]);
   const projectCreation = useRef<{ projectId: string; kind: ProjectCreation; draft?: string }>(undefined);
-  const closeProjectPage = () => setProjectPage(old => old.open ? { ...old, open: false } : old);
+  const closeProjectPage = useCallback(() => setProjectPage(old => old.open ? { ...old, open: false } : old), []);
   const [teamworkReturn, setTeamworkReturn] = useState<{ hostId: string; conversationId: string }>();
   const teamworkLeaveGuard = useRef<((action: () => void) => void) | null>(null);
   const leaveTeamworkForNavigation = useCallback((navigate: () => void) => {
@@ -370,12 +370,13 @@ function HostAppSession({ Workspace, Pairing }: HostAppProps) {
       setTeamworkOpen(false);
       setOverviewExpanded(false);
       setUsageOverviewOpen(false);
+      closeProjectPage();
       setMobileTab(current => current === "teamwork" ? "messages" : current);
       navigate();
     };
     if (teamworkLeaveGuard.current) teamworkLeaveGuard.current(leave);
     else leave();
-  }, []);
+  }, [closeProjectPage]);
   const [teamworkBrowsing, setTeamworkBrowsing] = useState(false);
   const [teamworkSelection, setTeamworkSelection] = useState<{ id?: string; scope?: string; blank?: boolean; phoneView?: boolean; notificationFocus?: TeamworkNotificationFocus }>();
   /** Opens a saved workflow, the first one, or (blank) a new unsaved draft. */

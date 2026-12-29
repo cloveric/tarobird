@@ -651,3 +651,19 @@ test.describe("phone projects", () => {
     } finally { release(); await page.close(); await b.close(); await a.close(); await rm(root, { recursive: true, force: true }); }
   });
 });
+
+// The desktop island, the tray and notifications all open a conversation this way.
+test("opening a conversation from outside the window leaves the project page", async ({ page }) => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "projects-open-"));
+  const hub = await HubServer.start({ stateDir: root, clientDir: path.resolve("dist"), githubCli: { repositories: async () => ({ login: "octo", repositories: [], truncated: false }), work: noWork } });
+  try {
+    await hub.store.db.run("INSERT INTO bots(id,name,secret_hash,online,engine) VALUES('writer','Writer','x',1,'codex')");
+    const chat = await hub.store.createConversation("owner", ["writer"], "Finished work", "finished");
+    await pair(page, hub, "Alpha");
+    await rail(page).getByRole("button", { name: "按项目", exact: true }).click();
+    await expect(projectPage(page)).toBeVisible();
+    await page.evaluate(conversationId => window.dispatchEvent(new CustomEvent("tarocub-navigate", { detail: { conversationId }, cancelable: true })), chat.id);
+    await expect(workspace(page).locator(".conversation-main > .conversation-header")).toContainText("Finished work");
+    await expect(projectPage(page)).toHaveCount(0);
+  } finally { await hub.close(); await rm(root, { recursive: true, force: true }); }
+});
