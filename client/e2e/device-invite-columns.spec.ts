@@ -74,6 +74,17 @@ test("choosing another kind of device or re-reading routes keeps the one invitat
   await expect.poll(async () => (await invitations(page)).filter(path => path === PAIRING_INVITE_REVOKE_PATH).length).toBe(1);
 });
 
+test("the network list shows its one arrow, clear of the text", async ({ page }) => {
+  await add(page, "A", { key: keyA, view: { routes: [route("Direct", lan), route("Tailscale", tailnet)], lan: { enabled: true, listening: true }, tailscale: { enabled: true, listening: true } } });
+  await show(page, "A");
+  const list = page.locator(".device-invite-route-row select"); await expect(list).toBeVisible();
+  const style = await list.evaluate(element => { const css = getComputedStyle(element);
+    return { image: css.backgroundImage, repeat: css.backgroundRepeat, end: parseFloat(css.paddingRight) }; });
+  expect(style.image).not.toBe("none");
+  expect(style.repeat.split(", ").every(value => value === "no-repeat")).toBe(true);
+  expect(style.end).toBeGreaterThanOrEqual(24);
+});
+
 test("the page shows only a masked link; the real one reaches the clipboard and nothing else", async ({ page }) => {
   await add(page, "A", { key: keyA, view: { routes: [route("Direct", lan)], lan: { enabled: true, listening: true } } });
   await show(page, "A"); await expect(qr(page)).toBeVisible();
