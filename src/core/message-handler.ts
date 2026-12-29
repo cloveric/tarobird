@@ -1292,7 +1292,8 @@ async function trySteerActiveCoreTurn(
   // A live /goal pursuit holds the conversation's activeRuns slot for its WHOLE
   // life, and ordinary turns ATTACH to it rather than replacing it (see
   // LarkGoalRunController in bus.ts). Two consequences for steering:
-  //  - The pursuit itself is never steerable. Injecting an unrelated chat message
+  //  - No chat message steers the pursuit by itself (the App's explicit steer
+  //    does, see gateway/steering.ts). Injecting an unrelated chat message
   //    into a running pursuit derails the autonomous objective, and the sender
   //    only ever sees an OK reaction — never an answer. Per the established
   //    stop design, only /stop and `/goal clear` touch a pursuit.

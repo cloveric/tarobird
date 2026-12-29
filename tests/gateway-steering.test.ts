@@ -64,9 +64,43 @@ describe("explicit App steering", () => {
     expect(await f.run("steer", request)).toEqual({ outcome: "rejected", reason: "stale" });
     expect(f.bridge.steerActiveTurn).not.toHaveBeenCalled();
   });
-  it("never treats an autonomous goal as a normal active task", async () => {
-    const f = fixture(); f.runtime.activeRuns.set(f.key, { abortController: new CoreGoalRunController(), goalWatch: true });
-    expect(await f.run("steer.status", { conversationId: "gw_chat" })).toEqual({ supported: true, reason: "idle" });
+  describe("a running goal", () => {
+    function goalFixture(ready = true) {
+      const f = fixture(), goal = new CoreGoalRunController(), markSteer = vi.fn(async () => undefined);
+      const goalSteerReady = vi.fn(async () => ready);
+      Object.assign(f.bridge, { goalSteerReady });
+      f.runtime.activeRuns.set(f.key, { abortController: goal, goalWatch: true, goalMessageId: "msg_goal", markSteer });
+      return { ...f, goal, goalSteerReady, markSteer };
+    }
+    it("takes the owner's steer into its own turn, like its CLI", async () => {
+      const f = goalFixture(), request = await f.request();
+      expect(await f.run("steer", request)).toEqual({ outcome: "accepted", sourceMessageId: "msg_goal" });
+      expect(f.bridge.steerActiveTurn).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ goal: true, text: "改变方向" }));
+      expect(f.markSteer).toHaveBeenCalledExactlyOnceWith({ userId: "owner", requestId: "one", targetId: request.targetId });
+      expect(f.goal.signal.aborted).toBe(false);
+    });
+    it("offers nothing while the engine runs no turn for it", async () => {
+      const f = goalFixture(false);
+      expect(await f.run("steer.status", { conversationId: "gw_chat" })).toEqual({ supported: true, reason: "idle" });
+    });
+    it("is still what a steer reaches while an ordinary message waits behind it", async () => {
+      const f = goalFixture(); f.goal.attachConcurrentTurn({ abortController: new AbortController(), sourceMessageId: "msg_waiting" });
+      expect(await f.run("steer", await f.request())).toEqual({ outcome: "accepted", sourceMessageId: "msg_goal" });
+      expect(f.bridge.steerActiveTurn).toHaveBeenCalledWith(expect.objectContaining({ goal: true }));
+    });
+    it("leaves an ordinary turn the engine runs alongside it as the target", async () => {
+      const f = goalFixture(false); f.goal.attachConcurrentTurn({ abortController: new AbortController(), sourceMessageId: "msg_turn" });
+      expect(await f.run("steer", await f.request())).toEqual({ outcome: "accepted", sourceMessageId: "msg_turn" });
+      expect(f.bridge.steerActiveTurn).toHaveBeenCalledWith(expect.not.objectContaining({ goal: true }));
+    });
+    it("rejects a steer once the goal was stopped or replaced", async () => {
+      const f = goalFixture(), request = await f.request();
+      f.channel.canSteerConversation.mockImplementation(async () => { f.goal.abortGoal(); return true; });
+      expect(await f.run("steer", request)).toEqual({ outcome: "rejected", reason: "stale" });
+      f.runtime.activeRuns.set(f.key, { abortController: new CoreGoalRunController(), goalWatch: true });
+      expect(await f.run("steer", { ...request, requestId: "two" })).toEqual({ outcome: "rejected", reason: "stale" });
+      expect(f.bridge.steerActiveTurn).not.toHaveBeenCalled();
+    });
   });
   it("derives native support from the actual adapter and rechecks the run after session lookup", async () => {
     const access = { load: vi.fn(), issuePairingCode: vi.fn() } as AccessStoreLike;

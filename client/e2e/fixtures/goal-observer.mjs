@@ -66,7 +66,7 @@ if (process.argv[1] === process.env.TAROCUB_GOAL_WORKER_ENTRY && process.env.TAR
   const cancelPrompt = DeepSeekHarnessHost.prototype.cancelPrompt;
   const steerPrompt = DeepSeekHarnessHost.prototype.steerPrompt;
   DeepSeekHarnessHost.prototype.steerPrompt = async function (input) {
-    const identity = { threadId: input.sessionId, sourceRpcId: input.sourceRpcId, turnId: String(input.expectedTurn), requestId: input.requestId };
+    const identity = { threadId: input.sessionId, sourceRpcId: input.sourceRpcId, goalId: input.goalId, turnId: String(input.expectedTurn), requestId: input.requestId };
     record({ type: 'exact-steer-request', ...identity });
     try {
       const result = await Reflect.apply(steerPrompt, this, [input]);

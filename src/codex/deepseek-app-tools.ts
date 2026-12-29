@@ -9,7 +9,9 @@ export const deepseekPromptStopSchema = z.object({ outcome: z.enum(["removed", "
 export type DeepSeekPromptStop = z.infer<typeof deepseekPromptStopSchema>;
 export const deepseekPromptSteerSchema = z.object({ outcome: z.enum(["accepted", "queued", "stale", "not_ready", "unsupported"]) }).strict();
 export type DeepSeekPromptSteer = z.infer<typeof deepseekPromptSteerSchema>;
-export type DeepSeekSteerInput = { sessionId: string; sourceRpcId: string; expectedTurn: number; requestId: string; text: string; clientTimeZone: string };
+/** The running turn is named by the prompt that opened it, or by the goal whose round it is. */
+export type DeepSeekSteerInput = { sessionId: string; expectedTurn: number; requestId: string; text: string; clientTimeZone: string }
+  & ({ sourceRpcId: string; goalId?: undefined } | { goalId: string; sourceRpcId?: undefined });
 export const deepseekBudgetPauseSchema = z.discriminatedUnion("outcome", [
   z.object({ outcome: z.literal("paused"), ref: z.object({ id: z.string().min(1), revision: z.number().int().positive() }).strict() }).strict(),
   z.object({ outcome: z.enum(["stale", "unsupported"]) }).strict(),

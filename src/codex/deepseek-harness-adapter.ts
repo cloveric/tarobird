@@ -555,13 +555,34 @@ export class DeepSeekHarnessAdapter implements CodexAdapter {
     return expectedTurn !== undefined && pending.activeTurns.has(expectedTurn);
   }
 
-  async steerActiveTurn(sessionId: string, input: { text: string; throwOnError?: boolean }): Promise<boolean> {
+  /** The round Harness is running for this session's goal. */
+  private goalRound(sessionId: string): { goalId: string; turn: number } | undefined {
+    const watcher = this.goalWatchers.get(sessionId);
+    if (!watcher?.goalId || watcher.settled || watcher.abortController.signal.aborted) return undefined;
+    const turn = this.routingFor(sessionId).openTurn;
+    return turn !== undefined && watcher.activeTurns.has(turn) ? { goalId: watcher.goalId, turn } : undefined;
+  }
+
+  supportsGoalSteering(sessionId: string): boolean {
+    return !this.recoveringTransport && !!this.gateway.steerPrompt && !!this.goalRound(sessionId);
+  }
+
+  async steerActiveTurn(sessionId: string, input: { text: string; goal?: true; throwOnError?: boolean }): Promise<boolean> {
     using _operation = this.useHarness();
     this.assertUsable();
     const reject = (reason: EngineSteeringRejectedError["reason"]) => {
       if (input.throwOnError) throw new EngineSteeringRejectedError(reason);
       return false;
     };
+    if (input.goal) {
+      const round = this.goalRound(sessionId);
+      if (!round) return reject("stale");
+      if (this.recoveringTransport) return reject("not_ready");
+      if (!this.gateway.steerPrompt) return reject("unsupported");
+      const receipt = await this.gateway.steerPrompt({ sessionId, goalId: round.goalId,
+        expectedTurn: round.turn, requestId: randomUUID(), text: input.text, clientTimeZone: this.clientTimeZone });
+      return receipt.outcome === "accepted" ? true : reject(receipt.outcome);
+    }
     const pending = this.pendingTurns.get(sessionId);
     if (!pending || pending.abortController.signal.aborted || pending.settled) return reject("stale");
     if (this.recoveringTransport) return reject("not_ready");

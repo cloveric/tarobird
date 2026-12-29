@@ -1052,12 +1052,22 @@ export class Bridge {
       && (this.adapter.supportsSessionSteering?.(session.sessionId) ?? true);
   }
 
+  /** The engine is running a turn for this conversation's goal, and it takes input now. */
+  async goalSteerReady(input: { chatId: number; conversationKey: string }): Promise<boolean> {
+    if (!this.supportsSteering() || !this.adapter.supportsGoalSteering) return false;
+    const scope = this.conversationScope(input), mayUse = await this.sessionTurnAccess(scope);
+    const session = await this.sessionManager.getExistingSession?.(scope);
+    return !!session && mayUse(session.sessionId) && !this.historyMutations.has(session.sessionId)
+      && this.adapter.supportsGoalSteering(session.sessionId);
+  }
+
   async inFlightSendBehavior(input: { chatId: number; conversationKey: string }): Promise<"steer" | undefined> {
     if (!this.supportsSteering() || this.adapter.inFlightSendBehavior !== "steer") return undefined;
     if (!this.adapter.supportsSessionSteering) return undefined;
     const scope = this.conversationScope(input), mayUse = await this.sessionTurnAccess(scope);
     const session = await this.sessionManager.getExistingSession?.(scope);
-    return session && mayUse(session.sessionId) && this.adapter.supportsSessionSteering(session.sessionId) ? "steer" : undefined;
+    return session && mayUse(session.sessionId) && (this.adapter.supportsSessionSteering(session.sessionId)
+      || this.adapter.supportsGoalSteering?.(session.sessionId)) ? "steer" : undefined;
   }
 
   async nativeInputCapability(input: { chatId: number; conversationKey: string }): Promise<NativeInputCapability | undefined> {
@@ -1311,6 +1321,8 @@ export class Bridge {
     messageThreadId?: number;
     conversationKey?: string;
     text: string; media?: import("../client-protocol/steering-media.js").SteerMedia;
+    /** Address the goal's own running turn. */
+    goal?: true;
     isCurrentTurn?: () => boolean;
     throwOnError?: boolean;
     onOutcome?: (outcome: SteeringApplication, meta?: { live?: boolean }) => void; nativeInput?: NativeInputObserver;
@@ -1337,7 +1349,7 @@ export class Bridge {
       if (input.throwOnError) throw new EngineSteeringRejectedError("queued");
       return false;
     }
-    return await this.adapter.steerActiveTurn(session.sessionId, { text: input.text, ...(input.media ? { media: input.media } : {}), throwOnError: input.throwOnError, ...(input.onOutcome ? { onOutcome: input.onOutcome } : {}), ...(input.nativeInput ? { nativeInput: input.nativeInput } : {}) });
+    return await this.adapter.steerActiveTurn(session.sessionId, { text: input.text, ...(input.goal ? { goal: true as const } : {}), ...(input.media ? { media: input.media } : {}), throwOnError: input.throwOnError, ...(input.onOutcome ? { onOutcome: input.onOutcome } : {}), ...(input.nativeInput ? { nativeInput: input.nativeInput } : {}) });
   }
 
   async getThreadGoal(input: {

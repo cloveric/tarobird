@@ -3753,6 +3753,26 @@ describe("DeepSeekHarnessAdapter", () => {
     });
   });
 
+  it("steers the round Harness runs for the goal, and nothing between rounds", async () => {
+    const { adapter, gateway } = createAdapter();
+    const { sessionId } = await adapter.createSession(900);
+    const controller = new AbortController();
+    const watch = adapter.watchThreadGoal(sessionId, { objective: "long goal", abortSignal: controller.signal });
+    await waitForCall(gateway, "goal.create");
+    const steers = () => gateway.calls.filter((call) => call.method === "native.steerPrompt").map((call) => call.payload);
+    await expect(adapter.steerActiveTurn(sessionId, { text: "early", goal: true, throwOnError: true })).rejects.toMatchObject({ reason: "stale" });
+    await gateway.emitSessionEvent(sessionId, "turn/start", { turn: 1 }, 1);
+    await gateway.emitSessionEvent(sessionId, "user/message", { source: { kind: "goal", goalId: "goal-1", round: 1 } }, 2);
+    expect(adapter.supportsGoalSteering(sessionId)).toBe(true);
+    await expect(adapter.steerActiveTurn(sessionId, { text: "ordinary target", throwOnError: true })).rejects.toMatchObject({ reason: "stale" });
+    expect(await adapter.steerActiveTurn(sessionId, { text: "use staging", goal: true })).toBe(true);
+    expect(steers()).toEqual([expect.objectContaining({ sessionId, goalId: "goal-1", expectedTurn: 1, text: "use staging" })]);
+    expect(steers()[0]).not.toHaveProperty("sourceRpcId");
+    await gateway.emitSessionEvent(sessionId, "turn/end", { turn: 1, reason: completedReason() }, 3);
+    expect(adapter.supportsGoalSteering(sessionId)).toBe(false);
+    controller.abort(); await watch; await adapter.destroy();
+  });
+
   it.each([false, true])("fences goal cancellation from ordinary turns (already admitted: %s)", async (alreadyAdmitted) => {
     const { adapter, gateway } = createAdapter();
     const { sessionId } = await adapter.createSession(901);

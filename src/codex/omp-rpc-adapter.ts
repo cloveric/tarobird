@@ -95,6 +95,8 @@ interface GoalWatcher {
   goal?: CodexThreadGoal | null;
   /** Why the last answer of the model failed. */
   failure?: string;
+  /** Input added to the goal's own run, waiting for omp to take it. */
+  pendingSteers: PendingSteer[];
 }
 
 interface PendingSteer {
@@ -633,6 +635,13 @@ export class OmpRpcAdapter implements CodexAdapter {
     const turn = worker?.activeTurn;
     return !!worker && !worker.closed && worker.client.alive && !!turn?.sessionPublication
       && !turn.settled && !turn.finalizing && !turn.aborting;
+  }
+
+  /** omp is working on the session's goal, with no message of ours in that run. */
+  supportsGoalSteering(sessionId: string): boolean {
+    const worker = this.workers.get(sessionId), watcher = worker?.goalWatcher;
+    return !!worker && !worker.closed && worker.client.alive && !worker.activeTurn
+      && !!watcher?.started && !watcher.settled && !watcher.abortScope.signal.aborted;
   }
 
   hasPendingNativeWork(): boolean {
@@ -1377,7 +1386,7 @@ export class OmpRpcAdapter implements CodexAdapter {
   }
 
   private settlePendingSteers(
-    turn: ActiveOmpTurn,
+    turn: Pick<ActiveOmpTurn, "pendingSteers">,
     status: "applied" | "dropped",
     reason?: "stopped" | "turn_failed" | "not_started" | "engine_exit",
     meta?: { live: boolean },
@@ -2052,7 +2061,7 @@ export class OmpRpcAdapter implements CodexAdapter {
   /** Native CodexAdapter mid-turn steering (aligned with Codex, Claude, and Pi). */
   async steerActiveTurn(
     sessionId: string,
-    input: { text: string; media?: import("../client-protocol/steering-media.js").SteerMedia; throwOnError?: boolean; onOutcome?: (outcome: SteeringApplication, meta?: { live?: boolean }) => void },
+    input: { text: string; goal?: true; media?: import("../client-protocol/steering-media.js").SteerMedia; throwOnError?: boolean; onOutcome?: (outcome: SteeringApplication, meta?: { live?: boolean }) => void },
   ): Promise<boolean> {
     const reject = (reason: EngineSteeringRejectedError["reason"]): boolean => {
       if (input.throwOnError) throw new EngineSteeringRejectedError(reason);
@@ -2060,6 +2069,12 @@ export class OmpRpcAdapter implements CodexAdapter {
     };
     if (this.destroyed) return reject("stale");
     const worker = this.workers.get(sessionId);
+    if (input.goal) {
+      const watcher = this.supportsGoalSteering(sessionId) ? worker?.goalWatcher : undefined;
+      if (!worker || !watcher) return reject("stale");
+      if (!input.text.trim() || input.media && !worker.state.model?.input?.includes("image")) return reject(input.media ? "unsupported" : "not_ready");
+      return await this.sendSteer(worker, watcher.pendingSteers, () => watcher.settled ? "not_started" : undefined, input, reject);
+    }
     const turn = worker?.activeTurn;
     if (!worker || worker.closed || !worker.client.alive || !turn || turn.settled || turn.finalizing || turn.aborting) {
       return reject("stale");
@@ -2075,23 +2090,33 @@ export class OmpRpcAdapter implements CodexAdapter {
       history.userEvent = null;
     }
     if (input.media && !worker.state.model?.input?.includes("image")) return reject("unsupported");
+    return await this.sendSteer(worker, turn.pendingSteers, () => turn.aborting ? "stopped" : turn.settled ? "not_started" : undefined, input, reject);
+  }
+
+  /** `ended` says why the run can no longer take the input, once it cannot. */
+  private async sendSteer(
+    worker: OmpWorker, pendingSteers: PendingSteer[], ended: () => "stopped" | "not_started" | undefined,
+    input: { text: string; media?: import("../client-protocol/steering-media.js").SteerMedia; throwOnError?: boolean; onOutcome?: (outcome: SteeringApplication, meta?: { live?: boolean }) => void },
+    reject: (reason: EngineSteeringRejectedError["reason"]) => boolean,
+  ): Promise<boolean> {
     const entry: PendingSteer = { text: input.text, onOutcome: input.onOutcome, confirmed: false, settled: false };
     // Register before awaiting steer() so a synchronous message_start arriving in the same stdout chunk is never missed.
-    turn.pendingSteers.push(entry);
+    pendingSteers.push(entry);
     try {
       if (input.media) await worker.client.steer(input.text, input.media.map(({ mime, data }) => ({ type: "image", mimeType: mime, data })));
       else await worker.client.steer(input.text);
       entry.confirmed = true;
       if (entry.settled) return true;
-      if (turn.settled || turn.aborting) {
+      const reason = ended();
+      if (reason) {
         entry.settled = true;
-        entry.onOutcome?.({ status: "dropped", reason: turn.aborting ? "stopped" : "not_started" });
+        entry.onOutcome?.({ status: "dropped", reason });
         return false;
       }
       return true;
     } catch (error) {
-      const idx = turn.pendingSteers.indexOf(entry);
-      if (idx >= 0) turn.pendingSteers.splice(idx, 1);
+      const idx = pendingSteers.indexOf(entry);
+      if (idx >= 0) pendingSteers.splice(idx, 1);
       if (error instanceof OmpRpcCommandError) {
         const reason = error.code === "session_idle" || error.code === "no_active_turn" ? "stale" : "not_ready";
         return reject(reason);
@@ -2601,6 +2626,7 @@ export class OmpRpcAdapter implements CodexAdapter {
       reject,
       settled: false,
       started: false,
+      pendingSteers: [],
     };
     const onAbort = () => {
       if (watcher.settled) return;
@@ -2619,6 +2645,7 @@ export class OmpRpcAdapter implements CodexAdapter {
     const forget = () => {
       input.abortSignal?.removeEventListener("abort", onAbort);
       watcher.abortScope.abort();
+      this.settlePendingSteers(watcher, "dropped", input.abortSignal?.aborted ? "stopped" : "not_started");
       if (worker.goalWatcher === watcher) worker.goalWatcher = undefined;
     };
     void outcome.then(forget, forget);
@@ -2863,6 +2890,18 @@ export class OmpRpcAdapter implements CodexAdapter {
       // The worker is bound to this conversation and has started the prompt.
       // Publish its stable Host key before the first reply finishes.
       turn.sessionPublication = Promise.resolve().then(() => emit?.({ type: "session", sessionId: worker.sessionKey })).catch(() => undefined);
+    }
+
+    if (event.type === "message_start" && worker.goalWatcher?.pendingSteers.length && event.message && (event.message as { role?: unknown }).role === "user") {
+      const text = extractMessageText(event.message).trim();
+      const steer = worker.goalWatcher.pendingSteers.find(entry => !entry.settled && entry.text.trim() === text);
+      // The same words may also be the message that joined this run: that one is matched below.
+      if (steer && text !== turn?.promptText?.trim()) {
+        steer.appliedFromStream = true;
+        steer.settled = true;
+        steer.onOutcome?.({ status: "applied", via: "fold" }, { live: true });
+        return;
+      }
     }
 
     if (event.type === "message_start" && turn && event.message && (event.message as { role?: unknown }).role === "user") {

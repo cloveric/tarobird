@@ -2642,7 +2642,7 @@ async function applyCoreGoalCommand(
       } else {
         previousActive?.abort();
       }
-      input.runtime.activeRuns.set(conversationKey, { abortController: abort, hasRunCard: true, goalWatch: true, startedAt: Date.now(), updateGoalObjective: (objective) => runCard.setGoalObjective?.(objective) });
+      input.runtime.activeRuns.set(conversationKey, { abortController: abort, hasRunCard: true, goalWatch: true, goalMessageId: normalized.messageId, startedAt: Date.now(), ...(runCard.markSteer ? { markSteer: runCard.markSteer } : {}), updateGoalObjective: (objective) => runCard.setGoalObjective?.(objective) });
       input.channel.recordTurnOutcome?.(null);
       let resolveNativeDone!: () => void, resolveStartup!: () => void;
       const nativeDone = new Promise<void>((resolve) => { resolveNativeDone = resolve; });

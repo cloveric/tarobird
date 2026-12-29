@@ -44,6 +44,8 @@ export interface CoreActiveRun {
    * as their own turn instead). Absent → treated as steer-eligible.
    */
   startedAt?: number;
+  /** The `/goal` input a goalWatch run answers. Only names the reply a steer belongs to. */
+  goalMessageId?: string;
   /** The queued input this run executes, for an exactly targeted Stop. */
   sourceMessageId?: string;
   /** A card-triggered run replies to the question/choice card. Display only. */

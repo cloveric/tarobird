@@ -52,8 +52,9 @@ export function workbenchSteerText(conversationId: string, contextMessageId: str
   return `[Host: open Workbench context frozen with this follow-up: ${JSON.stringify({ conversationId, ...(contextMessageId ? { contextMessageId } : {}), context: compact })}. If the user refers to this open board/tab, use app_workbench or tarobot workbench with this turn's contextMessageId and target.]\n${text}`;
 }
 
-/** Explicit steering is bound to one live run. It never falls back to the queue,
- * never steers an autonomous goal, and doesn't inherit the automatic 30s window.
+/** Explicit steering is bound to one live run. It never falls back to the queue
+ * and doesn't inherit the automatic 30s window. A goal takes input like in its
+ * own CLI: while the engine runs the goal's turn, that turn is the live run.
  * An ordinary input sent to a background-review target is not a steer: it
  * starts a new foreground turn, reachable only from the review's own
  * conversation, whose prompt Claude admits natively. Claude may take it into
@@ -72,6 +73,18 @@ export function gatewaySteering(bridge: ReviewTargetBridge, runtime: CoreService
     const target = attached ?? (run?.goalWatch ? undefined : run);
     return target && !target.abortController.signal.aborted && !target.preparingMedia ? target : undefined;
   };
+  const goalLive = (conversationId: string, run: CoreActiveRun) => {
+    const key = buildCoreConversationKey(conversationId);
+    return !!run.goalWatch && runtime.activeRuns.get(key) === run && !run.abortController.signal.aborted && !runtime.chatQueue.pausedUntil(key);
+  };
+  /** What the owner's steer reaches: the goal's own turn while the engine runs
+   * it, else the ordinary turn. A message queued behind a goal is not running. */
+  const ownerTarget = async (conversationId: string) => {
+    const holder = runtime.activeRuns.get(buildCoreConversationKey(conversationId));
+    if (holder && goalLive(conversationId, holder) && await bridge.goalSteerReady?.(chat(conversationId)) === true && goalLive(conversationId, holder)) return holder;
+    return current(conversationId);
+  };
+  const stillTarget = (conversationId: string, run: CoreActiveRun) => run.goalWatch ? goalLive(conversationId, run) : current(conversationId) === run;
   const token = (run: CoreActiveRun) => { let id = ids.get(run); if (!id) { id = randomUUID(); ids.set(run, id); } return id; };
   // A turn started from a review target may still wait in Claude's queue, or
   // continue Claude's own review. Send-now would cut that review: never offer it.
@@ -208,7 +221,7 @@ export function gatewaySteering(bridge: ReviewTargetBridge, runtime: CoreService
       const behavior = await bridge.inFlightSendBehavior?.({ chatId: stableCoreNumericId(conversationKey), conversationKey }) === "steer" ? { sendBehavior: "steer" as const } : {};
       const nativeInput = channel.transport?.capabilities.includes(NATIVE_INPUT_CAPABILITY)
         ? await bridge.nativeInputCapability?.({ chatId: stableCoreNumericId(conversationKey), conversationKey }) : undefined;
-      const run = current(conversationId);
+      const run = await ownerTarget(conversationId);
       if (!run && backgroundReview && nativeInput && behavior.sendBehavior) {
         // Send-now is not offered: it would cut Claude's review short.
         const targetId = await reviewTarget(conversationId);
@@ -240,7 +253,7 @@ export function gatewaySteering(bridge: ReviewTargetBridge, runtime: CoreService
     const p = steerCallSchema.parse(raw);
     const send = async (): Promise<SteerResult> => {
       if (!supported()) return { outcome: "rejected", reason: "unsupported" };
-      const run = current(p.conversationId);
+      const run = await ownerTarget(p.conversationId);
       // A review target never matches a run token. Without a live run it can
       // only start a new turn; with one, the caller's status is outdated.
       if (p.media && (!run || reviewTurns.has(p.conversationId) || p.queueAttemptId || !canSteerFiles(mediaKind(engine), p.text, p.media.map(item => ({ type: item.mime, size: Buffer.byteLength(item.data, "base64") })))))
@@ -250,12 +263,13 @@ export function gatewaySteering(bridge: ReviewTargetBridge, runtime: CoreService
       if (!await channel.canSteerConversation?.(p.conversationId)) return { outcome: "rejected", reason: "binding_changed" };
       // Recheck after asynchronous binding/session reads. A queued next turn must
       // never inherit an instruction intended for the run which just finished.
-      const isCurrentTurn = () => current(p.conversationId) === run;
+      const isCurrentTurn = () => stillTarget(p.conversationId, run);
       if (!isCurrentTurn()) return { outcome: "rejected", reason: "stale" };
       const conversationKey = buildCoreConversationKey(p.conversationId);
       // Which run may now contain this input: the Hub stops design.open there
       // from reaching the run's original device until adoption is proven.
-      const source = idSchema.safeParse(run.sourceMessageId).success ? { sourceMessageId: run.sourceMessageId! } : {};
+      const sourceId = idSchema.safeParse(run.goalWatch ? run.goalMessageId : run.sourceMessageId);
+      const source = sourceId.success ? { sourceMessageId: sourceId.data } : {};
       const replyTo = idSchema.safeParse(run.replyToMessageId);
       if (p.mode && (!channel.transport?.capabilities.includes(NATIVE_INPUT_CAPABILITY) || !await bridge.nativeInputCapability?.({ chatId: stableCoreNumericId(conversationKey), conversationKey }))) return { outcome: "rejected", reason: "unsupported" };
       if (!isCurrentTurn()) return { outcome: "rejected", reason: "stale" };
@@ -282,7 +296,7 @@ export function gatewaySteering(bridge: ReviewTargetBridge, runtime: CoreService
           } : {}),
         });
         const accepted = await bridge.steerActiveTurn!({ chatId: stableCoreNumericId(conversationKey), conversationKey,
-          text: steerText, ...(p.media ? { media: p.media } : {}), isCurrentTurn, throwOnError: true,
+          text: steerText, ...(run.goalWatch ? { goal: true as const } : {}), ...(p.media ? { media: p.media } : {}), isCurrentTurn, throwOnError: true,
           ...(p.mode ? { nativeInput: { id: nativeId(p.userId, p.requestId), onProgress: split.onNativeProgress } } : { onOutcome: split.onOutcome }),
         });
         if (accepted) await split.onAccepted();
