@@ -1,8 +1,10 @@
 import { createHash, randomBytes } from "node:crypto";
+import { EventEmitter } from "node:events";
 import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import http from "node:http";
 import os from "node:os";
 import path from "node:path";
+import { PassThrough } from "node:stream";
 import { setTimeout as delay } from "node:timers/promises";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { conversationSchema, type Conversation } from "../src/client-protocol/index.js";
@@ -14,7 +16,7 @@ import type { CoreBridgeLike } from "../src/core/types.js";
 import { createCoreServiceRuntime } from "../src/core/runtime.js";
 import { attachGateway } from "../src/gateway/service.js";
 import { hashSecret } from "../src/hub/auth.js";
-import { assistantIdentity, assistantRedirect, type OutsideAssistantsOptions } from "../src/hub/outside-assistants.js";
+import { assistantIdentity, assistantRedirect, temporaryAddressExists, type OutsideAssistantsOptions } from "../src/hub/outside-assistants.js";
 import { HubServer } from "../src/hub/server.js";
 import { signedDeviceAction } from "./helpers/device-actions.js";
 import { deviceFields, enrollTrusted, loginFor, testDevice, type TestDevice } from "./helpers/pairing-invite.js";
@@ -182,6 +184,36 @@ describe("the address", () => {
     const again = await h.owner.run({ action: "enable", enabled: true });
     // Turning it back on keeps the connections the owner approved before.
     expect(await assistant({ ...h, address: again.body.addresses.at(-1).url.replace(/\/mcp$/, "") }, grok.token).tools()).toContain("list_bots");
+  });
+  it("offers a temporary address only once its new name can be reached", async () => {
+    const children: (EventEmitter & { kill(): boolean })[] = [], asked: string[] = []; let published = false;
+    const spawnProcess = (() => {
+      const child = Object.assign(new EventEmitter(), { stdout: new PassThrough(), stderr: new PassThrough(), exitCode: null as number | null, signalCode: null, killed: false, kill() { child.exitCode = 0; child.killed = true; child.emit("exit", 0); return true; } });
+      children.push(child); setImmediate(() => child.stderr.write(`INF |  https://new-name-${children.length}.trycloudflare.com  |\n`));
+      return child;
+    }) as unknown as NonNullable<OutsideAssistantsOptions["cloudflare"]>["spawnProcess"];
+    const h = await host({ assistants: { cloudflare: { detect: async () => ({ installed: true, path: "cloudflared" }), spawnProcess: spawnProcess! }, addressExists: async origin => { asked.push(origin); return published; }, nameCheckMs: 5 } });
+    const address = async () => { const { state, url } = (await h.owner.view()).addresses.find(entry => entry.way === "cloudflare")!; return { state, url }; };
+    await h.owner.run({ action: "address", way: "cloudflare", on: true });
+    await until(async () => asked.length > 2, "the name was looked up");
+    expect(await address()).toEqual({ state: "starting", url: undefined });
+    // Cancelling while the name is missing ends the wait and the tunnel.
+    await h.owner.run({ action: "address", way: "cloudflare", on: false });
+    await until(async () => (await address()).state === "off", "cancelled");
+    expect(children.map(child => (child as unknown as { killed: boolean }).killed)).toEqual([true]);
+    await h.owner.run({ action: "address", way: "cloudflare", on: true });
+    await until(async () => asked.includes("https://new-name-2.trycloudflare.com"), "the second name was looked up");
+    published = true;
+    await until(async () => (await address()).state === "ready", "ready");
+    expect(await address()).toEqual({ state: "ready", url: "https://new-name-2.trycloudflare.com/mcp" });
+  });
+  it("knows a temporary address that nobody can reach yet", async () => {
+    const answers = vi.spyOn(globalThis, "fetch"), exists = () => temporaryAddressExists("https://new-name.trycloudflare.com", new AbortController().signal), failed = (code: string) => Object.assign(new TypeError("fetch failed"), { cause: { code } });
+    answers.mockRejectedValueOnce(failed("ENOTFOUND")); expect(await exists()).toBe(false);
+    answers.mockResolvedValueOnce(new Response("error code: 1033", { status: 530 })); expect(await exists()).toBe(false);
+    answers.mockResolvedValueOnce(new Response("{}")); expect(await exists()).toBe(true);
+    // This computer's own network must not hold back an address others can use.
+    answers.mockRejectedValueOnce(failed("ECONNRESET")); expect(await exists()).toBe(true);
   });
   it("needs a fresh signature of an owner device for every change", async () => {
     const h = await host({ on: false }), command: OutsideAssistantsCommand = { action: "enable", enabled: true };

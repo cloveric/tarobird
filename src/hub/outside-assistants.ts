@@ -1,5 +1,6 @@
 import { createHash, randomBytes, randomInt, timingSafeEqual } from "node:crypto";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
+import { setTimeout as delay } from "node:timers/promises";
 import { z } from "zod";
 import type { DeviceActionProof } from "../client-protocol/device-actions.js";
 import {
@@ -119,8 +120,21 @@ export interface OutsideAssistantsOptions {
   port?: number;
   funnel?: Pick<TailscaleFunnel, "status" | "start" | "stop">;
   cloudflare?: Pick<HubCloudflareOptions, "detect" | "spawnProcess" | "startTimeoutMs">;
+  addressExists?: typeof temporaryAddressExists;
+  nameCheckMs?: number;
 }
 const DEFAULT: Config = { v: 1, enabled: false, tailscale: false, cloudflare: false };
+/** Cloudflare can take minutes to publish the name of a new temporary address.
+ * Until then nobody reaches it: the name does not exist, or Cloudflare itself
+ * answers 530. Any other failure can be this computer's own network. */
+export async function temporaryAddressExists(origin: string, signal: AbortSignal): Promise<boolean> {
+  try {
+    const response = await fetch(`${origin}/.well-known/oauth-protected-resource`, { redirect: "manual", signal: AbortSignal.any([signal, AbortSignal.timeout(10_000)]) });
+    await response.body?.cancel();
+    return response.status !== 530;
+  } catch (error) { return (error as { cause?: { code?: unknown } }).cause?.code !== "ENOTFOUND"; }
+}
+const NAME_CHECK_MS = 5_000, NAME_WAIT_MS = 30 * 60_000;
 const ROUTES = new Set(["/mcp", "/mcp/oauth/register", "/mcp/oauth/authorize", "/mcp/oauth/status", "/mcp/oauth/token",
   "/.well-known/oauth-protected-resource", "/.well-known/oauth-protected-resource/mcp", "/.well-known/oauth-authorization-server", "/.well-known/oauth-authorization-server/mcp"]);
 
@@ -138,6 +152,7 @@ export class HubOutsideAssistants {
   private readonly starting = new Set<"tailscale" | "cloudflare">();
   private readonly problems = new Map<"tailscale" | "cloudflare", { problem: AssistantAddressProblem; helpUrl?: string }>();
   private readonly tunnel: HubCloudflareTunnel;
+  private naming?: AbortController;
   private readonly funnel: Pick<TailscaleFunnel, "status" | "start" | "stop">;
   private funnelState?: { until: number; value: Awaited<ReturnType<TailscaleFunnel["status"]>> };
   private origins?: { until: number; value: Promise<{ way: "relay" | "cloudflare"; url: string }[]> };
@@ -226,7 +241,7 @@ export class HubOutsideAssistants {
   private async shut(tailscale: boolean): Promise<void> {
     await this.listening;
     const server = this.server, target = this.url;
-    this.server = undefined; this.requests.clear();
+    this.server = undefined; this.requests.clear(); this.naming?.abort();
     if (target && tailscale) await this.funnel.stop(target).catch(() => undefined);
     await this.tunnel.stopQuickTunnel().catch(() => undefined);
     this.url = undefined; this.funnelState = undefined;
@@ -235,7 +250,7 @@ export class HubOutsideAssistants {
   async close(): Promise<void> {
     if (this.closed) return;
     this.closed = true;
-    clearTimeout(this.usePush);
+    clearTimeout(this.usePush); this.naming?.abort();
     await this.listening;
     await this.tunnel.close();
     const server = this.server;
@@ -256,7 +271,7 @@ export class HubOutsideAssistants {
         this.funnelState = undefined;
         if (result.state === "failed") this.problems.set(way, { problem: result.problem, ...(result.helpUrl ? { helpUrl: result.helpUrl } : {}) });
       } else {
-        try { await this.tunnel.startQuickTunnel("http2"); }
+        try { const { activeUrl } = await this.tunnel.startQuickTunnel("http2"); if (activeUrl) await this.published(activeUrl); }
         catch (error) { this.problems.set(way, { problem: error instanceof HubError && error.code === "cloudflared_not_installed" ? "not_installed" : "failed" }); }
       }
       // Turned off again while it was starting.
@@ -264,9 +279,17 @@ export class HubOutsideAssistants {
     })().catch(() => { this.problems.set(way, { problem: "failed" }); }).finally(() => { this.starting.delete(way); if (!this.closed) this.options.changed(); });
     this.calls.add(work); void work.finally(() => this.calls.delete(work));
   }
+  /** Waits until a new temporary address can be reached, was turned off, or half an hour passed. */
+  private async published(origin: string): Promise<void> {
+    const { signal } = this.naming = new AbortController(), exists = this.options.addressExists ?? temporaryAddressExists;
+    for (const deadline = Date.now() + NAME_WAIT_MS; !this.closed && !signal.aborted && Date.now() < deadline;) {
+      if (await exists(origin, signal) || (await this.tunnel.view()).activeUrl !== origin) return;
+      await delay(this.options.nameCheckMs ?? NAME_CHECK_MS, undefined, { signal }).catch(() => undefined);
+    }
+  }
   private async turnOff(way: "tailscale" | "cloudflare", target = this.url): Promise<void> {
     this.problems.delete(way);
-    if (way === "cloudflare") await this.tunnel.stopQuickTunnel().catch(() => undefined);
+    if (way === "cloudflare") { this.naming?.abort(); await this.tunnel.stopQuickTunnel().catch(() => undefined); }
     else if (target) { await this.funnel.stop(target).catch(() => undefined); this.funnelState = undefined; }
   }
 
@@ -296,8 +319,8 @@ export class HubOutsideAssistants {
             : { state: "off" as const, ...(funnelProblem ? missing("tailscale", funnelProblem.problem, funnelProblem.helpUrl) : {}) }) });
     const tunnel = await this.tunnel.view(), tunnelProblem = this.problems.get("cloudflare");
     result.push({ way: "cloudflare", fixed: false, switchable: true,
-      ...(tunnel.running && tunnel.activeUrl ? { state: "ready" as const, url: mcp(tunnel.activeUrl) }
-        : this.starting.has("cloudflare") ? { state: "starting" as const }
+      ...(this.starting.has("cloudflare") ? { state: "starting" as const }
+        : tunnel.running && tunnel.activeUrl ? { state: "ready" as const, url: mcp(tunnel.activeUrl) }
           : !tunnel.installed ? { state: "unavailable" as const, ...missing("cloudflare", "not_installed") }
             : { state: "off" as const, ...(tunnelProblem ? missing("cloudflare", tunnelProblem.problem) : {}) }) });
     result.push({ way: "local", fixed: true, switchable: false, ...(this.url ? { state: "ready" as const, url: mcp(this.url) } : { state: "unavailable" as const, problem: "port_unavailable" as const }) });

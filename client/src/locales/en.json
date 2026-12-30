@@ -9989,6 +9989,7 @@
   "固定地址": "Fixed",
   "临时地址": "Temporary",
   "正在开启…": "Turning on…",
+  "正在开启。新地址有时要等几分钟才生效": "Turning on. A new address sometimes takes a few minutes to work",
   "复制{0}地址": "Copy the {0} address",
   "停用 {0} 地址": "Turn off the {0} address",
   "取消开启 {0} 地址": "Stop turning on the {0} address",
