@@ -5,12 +5,15 @@
 
 .paper {
   --paper: #fff; --paper-ink: #0c1a2e; --paper-muted: #5d6675; --paper-faint: #8e97a5; --paper-line: #e0e4ea; --paper-field: #f7f8fa; --paper-link: #1262b2;
-  --own: #d2460e; --own-ink: #fff; --own-odd: #b93b0a; --own-over: #ffd3bf; --slip-own: #ffc3a6;
-  --google: #1c74d6; --google-ink: #fff; --google-odd: #1262b2; --google-over: #d3e5fc; --slip-google: #c5ddfb;
-  --outlook: #ffc928; --outlook-ink: #2b1f00; --outlook-odd: #ffb81f; --outlook-over: #ffecb8; --slip-outlook: #ffdc78;
-  --link: #0f7f6b; --link-ink: #fff; --link-odd: #0b6a5a; --link-over: #c8e9e0; --slip-link: #b3e0d5;
-  --day: #b79bf0; --day-ink: #231448; --day-odd: #a78ae6; --day-over: #e6dcfb; --slip-day: #d9c9fa;
-  --alert: #ffd6cb; --alert-ink: #7c200b;
+  --own: #d2460e; --own-ink: #fff;
+  --google: #1c74d6; --google-ink: #fff; --google-over: #d3e5fc;
+  --outlook: #ffc928; --outlook-ink: #2b1f00; --outlook-over: #ffecb8;
+  --link: #0f7f6b; --link-ink: #fff;
+  --day: #b79bf0; --day-ink: #231448;
+  /* Entries of the agenda: a bar and a dot, the tint behind the words, and the words. */
+  --blue: #4f9be0; --blue-tint: #e3f0fc; --blue-text: #1c5890; --coral: #f47c62; --coral-tint: #ffe9e2; --coral-text: #9c3519; --amber: #f1a733; --amber-tint: #fff3d9; --amber-text: #7a4c00;
+  --violet: #8d7be2; --violet-tint: #eeeafd; --violet-text: #563fae; --green: #4db18a; --green-tint: #e0f4ec; --green-text: #156346; --pink: #e277a6; --pink-tint: #fde9f2; --pink-text: #96305f;
+  --alert: #ffd6cb; --alert-ink: #7c200b; --present: #d2380e; --chip: transparent; --under: .965;
   --button-ink: #0c1a2e; --button-ink-text: #fff;
   --sky-ground: #1161b1; --sky: url("./assets/calendar/sky-day.webp"); --scene: url("./assets/calendar/paper-day.webp");
   --sheet-shadow: 0 -5px 12px -4px #0a1c3a4d;
@@ -20,24 +23,28 @@
 }
 :root[data-theme=dark] .paper {
   --paper: #1b2d4b; --paper-ink: #f7eeda; --paper-muted: #b9b19e; --paper-faint: #7d8aa2; --paper-line: #2e4468; --paper-field: #12213a; --paper-link: #93c4ff;
-  --own: #c1410c; --own-odd: #a53708; --own-over: #4b2f2f; --slip-own: #7d3a20;
-  --google: #1a66bb; --google-odd: #155299; --google-over: #213f66; --slip-google: #28589a;
-  --outlook: #e8b325; --outlook-odd: #d6a012; --outlook-over: #4a432b; --slip-outlook: #7a641c;
-  --link: #0e7462; --link-odd: #0a6051; --link-over: #1c443f; --slip-link: #1b6255;
-  --day: #9c82db; --day-ink: #160c30; --day-odd: #8d72cf; --day-over: #39325b; --slip-day: #584589;
-  --alert: #5a2a22; --alert-ink: #ffd9cd;
+  --own: #c1410c;
+  --google: #1a66bb; --google-over: #213f66;
+  --outlook: #e8b325; --outlook-over: #4a432b;
+  --link: #0e7462;
+  --day: #9c82db; --day-ink: #160c30;
+  --blue: #62aaf0; --blue-tint: #223f63; --blue-text: #c3e0ff; --coral: #f58a72; --coral-tint: #46343f; --coral-text: #ffd2c6; --amber: #f0b04a; --amber-tint: #423c35; --amber-text: #ffe0a8;
+  --violet: #a08ff0; --violet-tint: #33386a; --violet-text: #dcd4ff; --green: #55bd95; --green-tint: #1f444c; --green-text: #bcefdb; --pink: #e985b1; --pink-tint: #443452; --pink-text: #ffcfe2;
+  --alert: #5a2a22; --alert-ink: #ffd9cd; --present: #ff8a68; --chip: #fff; --under: 1.12;
   --button-ink: #f7eeda; --button-ink-text: #12213a;
   --sky-ground: #041229; --sky: url("./assets/calendar/sky-night.webp"); --scene: url("./assets/calendar/paper-night.webp");
   --sheet-shadow: 0 -6px 14px -4px #00000080;
 }
 @media (prefers-color-scheme: dark) { :root[data-theme=system] .paper {
   --paper: #1b2d4b; --paper-ink: #f7eeda; --paper-muted: #b9b19e; --paper-faint: #7d8aa2; --paper-line: #2e4468; --paper-field: #12213a; --paper-link: #93c4ff;
-  --own: #c1410c; --own-odd: #a53708; --own-over: #4b2f2f; --slip-own: #7d3a20;
-  --google: #1a66bb; --google-odd: #155299; --google-over: #213f66; --slip-google: #28589a;
-  --outlook: #e8b325; --outlook-odd: #d6a012; --outlook-over: #4a432b; --slip-outlook: #7a641c;
-  --link: #0e7462; --link-odd: #0a6051; --link-over: #1c443f; --slip-link: #1b6255;
-  --day: #9c82db; --day-ink: #160c30; --day-odd: #8d72cf; --day-over: #39325b; --slip-day: #584589;
-  --alert: #5a2a22; --alert-ink: #ffd9cd;
+  --own: #c1410c;
+  --google: #1a66bb; --google-over: #213f66;
+  --outlook: #e8b325; --outlook-over: #4a432b;
+  --link: #0e7462;
+  --day: #9c82db; --day-ink: #160c30;
+  --blue: #62aaf0; --blue-tint: #223f63; --blue-text: #c3e0ff; --coral: #f58a72; --coral-tint: #46343f; --coral-text: #ffd2c6; --amber: #f0b04a; --amber-tint: #423c35; --amber-text: #ffe0a8;
+  --violet: #a08ff0; --violet-tint: #33386a; --violet-text: #dcd4ff; --green: #55bd95; --green-tint: #1f444c; --green-text: #bcefdb; --pink: #e985b1; --pink-tint: #443452; --pink-text: #ffcfe2;
+  --alert: #5a2a22; --alert-ink: #ffd9cd; --present: #ff8a68; --chip: #fff; --under: 1.12;
   --button-ink: #f7eeda; --button-ink-text: #12213a;
   --sky-ground: #041229; --sky: url("./assets/calendar/sky-night.webp"); --scene: url("./assets/calendar/paper-night.webp");
   --sheet-shadow: 0 -6px 14px -4px #00000080;
@@ -53,6 +60,12 @@
 .paper .is-ink { --sheet: var(--button-ink); --ink: var(--button-ink-text); }
 .paper .is-paper { --sheet: var(--paper); --ink: var(--paper-ink); }
 .paper .is-alert { --sheet: var(--alert); --ink: var(--alert-ink); }
+.paper .is-blue { --hue: var(--blue); --tint: var(--blue-tint); --tone: var(--blue-text); }
+.paper .is-coral { --hue: var(--coral); --tint: var(--coral-tint); --tone: var(--coral-text); }
+.paper .is-amber { --hue: var(--amber); --tint: var(--amber-tint); --tone: var(--amber-text); }
+.paper .is-violet { --hue: var(--violet); --tint: var(--violet-tint); --tone: var(--violet-text); }
+.paper .is-green { --hue: var(--green); --tint: var(--green-tint); --tone: var(--green-text); }
+.paper .is-pink { --hue: var(--pink); --tint: var(--pink-tint); --tone: var(--pink-text); }
 
 /* Sheets lie on top of each other: each covers the end of the one before it. */
 .paper-sheet { --lap: 24px; position: relative; margin-top: calc(-1 * var(--lap)) !important; border-radius: 26px 26px 0 0; background: var(--sheet); color: var(--ink); box-shadow: var(--sheet-shadow); }

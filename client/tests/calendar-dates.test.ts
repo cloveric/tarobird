@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { CalendarTime } from "../../src/client-protocol/calendar.js";
-import { addDays, addMonths, coveredDays, dayOf, eventsOn, firstWeekday, isOver, marksOf, momentOf, monthGrid, sameDateIn, startOfDay, suggestedTime, upcoming } from "../src/calendar-dates.js";
+import { addDays, addMonths, coveredDays, dayOf, eventsOn, fillsDay, firstWeekday, hourGrid, isOver, marksOf, momentOf, monthGrid, sameDateIn, startOfDay, suggestedTime, upcoming } from "../src/calendar-dates.js";
+import { HUES, titleHues } from "../src/calendar-hues.js";
 import { changeDraft, draftChanges, draftProblem, draftTime, editDraft, fieldsOf, moveDraft, newDraft } from "../src/calendar-draft.js";
 
 /** Node reads the zone again for every date, so one run covers several places. */
@@ -53,6 +54,44 @@ describe("agenda", () => {
     const list = [entry("over", hours("2026-12-24", "09:00", "10:00")), entry("runs", hours("2026-12-24", "11:30", "12:30")), entry("trip", days("2026-12-20", "2026-12-30")), entry("tomorrow", hours("2026-12-25", "09:00", "10:00")), entry("last", days("2026-12-26")), entry("far", days("2026-12-27")), entry("yesterday", days("2026-12-23"))];
     expect(upcoming(list, now, 3).map(({ day, events }) => [day, events.map(item => item.id)])).toEqual([["2026-12-24", ["trip", "runs"]], ["2026-12-25", ["tomorrow"]], ["2026-12-26", ["last"]]]);
     expect([isOver(days("2026-12-24"), momentOf("2026-12-24", "23:59")), isOver(days("2026-12-24"), startOfDay("2026-12-25")), isOver(hours("2026-12-24", "12:00", "12:00"), now)]).toEqual([false, true, false]);
+  });
+
+  it("gives an entry the hours it takes, and those at the same time a place side by side", () => {
+    const day = "2026-12-24", grid = (list: Parameters<typeof hourGrid>[0], now?: string) => hourGrid(list, day, now === undefined ? undefined : momentOf(day, now));
+    const places = (list: Parameters<typeof hourGrid>[0]) => grid(list)!.blocks.map(block => [block.event.id, block.from, block.to, block.column, block.columns]);
+    expect(grid([entry("trip", days(day)), entry("long", hours("2026-12-23", "09:00", "10:00", "2026-12-25"))])).toBeUndefined();
+    // Half hours one after the other each have the full width; the shortest are drawn as half an hour.
+    expect(places([entry("a", hours(day, "09:00", "09:30")), entry("b", hours(day, "09:30", "10:00")), entry("c", hours(day, "10:15", "10:20"))])).toEqual([["a", 9, 9.5, 0, 1], ["b", 9.5, 10, 0, 1], ["c", 10.25, 10.75, 0, 1]]);
+    // The third one goes below the first, where there is room again.
+    expect(places([entry("a", hours(day, "09:00", "10:00")), entry("b", hours(day, "09:30", "12:00")), entry("c", hours(day, "10:00", "11:00")), entry("d", hours(day, "12:00", "13:00"))])).toEqual([["a", 9, 10, 0, 2], ["b", 9.5, 12, 1, 2], ["c", 10, 11, 0, 2], ["d", 12, 13, 0, 1]]);
+    // Across midnight it takes the part that belongs to the day, and the last minutes still have room.
+    expect(places([entry("night", hours("2026-12-23", "22:00", "01:30", day)), entry("late", hours(day, "23:55", "02:00", "2026-12-25"))])).toEqual([["night", 0, 1.5, 0, 1], ["late", 23.5, 24, 0, 1]]);
+    expect([fillsDay(days(day), day), fillsDay(hours("2026-12-23", "22:00", "01:30", "2026-12-25"), day), fillsDay(hours("2026-12-23", "22:00", "01:30", day), day)]).toEqual([true, true, false]);
+  });
+
+  it("shows only the hours around what is planned, with the present moment where it is near", () => {
+    const day = "2026-12-24", one = [entry("one", hours(day, "09:15", "10:00"))], late = [entry("late", hours(day, "23:00", "23:30"))];
+    const range = (list: Parameters<typeof hourGrid>[0], now?: number) => { const grid = hourGrid(list, day, now)!; return [grid.first, grid.last, grid.now]; };
+    expect([range(one), range(late)]).toEqual([[9, 13, undefined], [20, 24, undefined]]);
+    expect([range(one, momentOf(day, "07:30")), range(one, momentOf(day, "06:30")), range(one, momentOf(day, "11:45")), range(one, momentOf(day, "16:00")), range(one, momentOf("2026-12-25", "09:30"))]).toEqual([[7, 11, 7.5], [9, 13, undefined], [9, 13, 11.75], [9, 13, undefined], [9, 13, undefined]]);
+  });
+
+  it("reads the hours off the wall clock where clocks change", () => {
+    inZone("Europe/Berlin", () => {
+      for (const day of ["2026-03-29", "2026-10-25"]) expect(hourGrid([entry("a", hours(day, "09:00", "10:00")), entry("b", hours(day, "01:00", "04:00"))], day)!.blocks.map(block => [block.from, block.to])).toEqual([[1, 4], [9, 10]]);
+      // The hour that comes twice: it ends before it begins on the clock.
+      const twice = Date.UTC(2026, 9, 25, 0, 45);
+      expect(hourGrid([entry("twice", { allDay: false, from: twice, to: twice + 1_800_000 })], "2026-10-25")!.blocks.map(block => [block.from, block.to])).toEqual([[2.75, 3.25]]);
+    });
+  });
+
+  it("gives the same title the same colour, and the most frequent ones different colours", () => {
+    const hues = titleHues(), often = ["water", "meeting", "call", "report", "gym", "stand-up"];
+    hues.meet([...often.flatMap(title => [{ title }, { title }]), { title: "once" }]);
+    expect(new Set(often.map(title => hues.of({ title }))).size).toBe(HUES.length);
+    const before = [...often, "once"].map(title => hues.of({ title }));
+    hues.meet(Array.from({ length: 40 }, (_, index) => ({ title: `new ${index}` })));
+    expect([...often, "once"].map(title => hues.of({ title: ` ${title.toUpperCase()} ` }))).toEqual(before);
   });
 
   it("marks every day an entry covers, once for each kind", () => {

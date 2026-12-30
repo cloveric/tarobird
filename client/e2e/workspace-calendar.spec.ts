@@ -276,7 +276,7 @@ if (googleLogin) test("in a low window every step of the sign-in starts at its t
     await button(page, "取消").scrollIntoViewIfNeeded(); expect(await top()).toBeGreaterThan(0);
     await google.consent((await rail(page).getByRole("link", { name: "重新打开浏览器" }).getAttribute("href"))!, true);
     await expect(entries(page)).toHaveText(["来自 Google"]); expect(await top()).toBe(0);
-    // The colour lies on the sheet behind the entry, and on the number of the day.
+    // The colour lies behind the words of the entry, and behind the number of the day.
     for (const theme of ["light", "dark"] as const) {
       await setTheme(page, theme);
       for (const item of [rail(page).locator(".calendar-entry"), cell(page, day(0))]) { await item.hover(); await expect(item).toHaveCSS("background-color", "rgba(0, 0, 0, 0)"); }
@@ -284,23 +284,39 @@ if (googleLogin) test("in a low window every step of the sign-in starts at its t
     expect(errors).toEqual([]);
   } finally { await closeHub(f); }
 });
-test("the time label lies on the sheet below it and covers no date, also above the first entry", async ({ browser }) => {
+test("an entry takes the hours it lasts, what overlaps stands side by side, and the present moment has its place", async ({ browser }) => {
   const f = await makeHub("zh");
   try {
     const { page } = await device(browser, f, { now: NOW });
-    const box = async (selector: string) => (await rail(page).locator(selector).last().boundingBox())!;
-    const add = async (title: string, start: string, end: string) => {
+    const row = (title: string) => rail(page).locator(".calendar-row").filter({ hasText: title }), box = async (title: string) => (await row(title).boundingBox())!;
+    const add = async (title: string, start?: string, end?: string) => {
       await button(page, "新建日程").last().click(); await field(page, "标题").fill(title);
-      await field(page, "开始时间").fill(start); await field(page, "结束时间").fill(end); await button(page, "保存").click();
-      await expect(entries(page).getByText(title)).toBeVisible();
+      if (start && end) { await field(page, "开始时间").fill(start); await field(page, "结束时间").fill(end); } else await rail(page).getByRole("switch", { name: "全天" }).check({ force: true });
+      await button(page, "保存").click(); await expect(entries(page).getByText(title, { exact: true })).toBeVisible();
     };
-    for (const entry of [["对稿", "15:00", "16:00"], ["晨会", "09:00", "10:00"]] as const) {
-      await add(...entry);
-      await expect(async () => {
-        const label = await box(".calendar-now > span"), sheet = await box(".calendar-now + .paper-sheet"), dates = await box(".calendar-number");
-        expect(label.y).toBeGreaterThan(dates.y + dates.height); expect(label.y).toBeLessThan(sheet.y); expect(label.y + label.height).toBeGreaterThan(sheet.y);
-      }).toPass({ timeout: 5_000 });
-    }
+    const hoursShown = () => rail(page).locator(".calendar-hours > i > b").allTextContents(), present = rail(page).locator(".calendar-now");
+    // Near an entry of the afternoon the hours begin with the present one; its own time stands in place of 12:00.
+    await add("对稿", "13:30", "15:00");
+    expect(await hoursShown()).toEqual(["13:00", "14:00", "15:00", "16:00"]); await expect(present).toContainText("现在 12:05");
+    await add("晨会", "09:00", "09:30"); await add("电话", "14:00", "14:30"); await add("出差");
+    expect(await hoursShown()).toEqual(["09:00", "10:00", "11:00", "13:00", "14:00", "15:00"]);
+    await expect(async () => {
+      const [draft, early, call, trip, now, dates] = [await box("对稿"), await box("晨会"), await box("电话"), await box("出差"), (await present.boundingBox())!, (await rail(page).locator(".calendar-number").last().boundingBox())!];
+      expect(draft.height / early.height).toBeGreaterThan(2.7); expect(draft.height / early.height).toBeLessThan(3.4);
+      expect(call.x).toBeGreaterThanOrEqual(draft.x + draft.width); expect(early.width).toBeGreaterThan(draft.width * 1.8);
+      expect(call.x + call.width).toBeLessThanOrEqual(early.x + early.width + 1);
+      expect(trip.y).toBeGreaterThan(dates.y + dates.height); expect(early.y).toBeGreaterThan(trip.y + trip.height);
+      expect(now.y).toBeGreaterThan(early.y + early.height); expect(now.y).toBeLessThan(draft.y);
+    }).toPass({ timeout: 5_000 });
+    // Read out in the order of the day, with the time also where there is no room to show it.
+    expect(await rail(page).locator(".calendar-hours > ul > li").allTextContents()).toEqual(["09:00晨会到 09:30", "12:05现在 12:05", "13:30对稿到 15:00", "14:00电话到 14:30"].map(text => expect.stringContaining(text)));
+    // The same title keeps its colour on another day, in the list and as the dot in the month.
+    const hue = async (title: string) => /is-(blue|coral|amber|violet|green|pink)/.exec((await row(title).getAttribute("class"))!)![1]!, before = await hue("晨会");
+    await cell(page, "2027-03-18").click(); await add("晨会", "16:00", "17:00");
+    expect(await hue("晨会")).toBe(before); await expect(present).toHaveCount(0);
+    await cell(page, "2027-03-19").click(); await expect(cell(page, "2027-03-18").locator(".calendar-dots > i")).toHaveClass(`is-${before}`);
+    await expect(cell(page, "2027-03-17").locator(".calendar-dots > i")).toHaveCount(3);
+    await button(page, "接下来").click(); expect(await hue("晨会")).toBe(before);
   } finally { await closeHub(f); }
 });
 if (googleLogin) test("a Host whose keychain is closed opens on the month and says why Google cannot be added", async ({ browser }) => {
@@ -340,8 +356,8 @@ for (const host of ["no-client", "unsupported", ...googleLogin ? [] : ["ready"]]
 
 test("stays quick and in shape with two thousand entries, long words and hasty clicks", async ({ browser }) => {
   const f = await makeHub("en");
-  const start = new Date(); start.setDate(1);
-  const events = Array.from({ length: 1999 }, (_, index) => { const from = new Date(start.getFullYear(), start.getMonth(), 1 + index % 28, 7 + index % 12).getTime(); return { id: `e${index}`, title: index % 9 ? `Entry ${index}` : `Donaudampfschifffahrtsgesellschaftskapitänsmütze ${"长".repeat(60)} ${index}`, time: { allDay: false, from, to: from + 1_800_000 }, notes: "x".repeat(index % 300), updatedAt: 1 }; });
+  const start = new Date(), length = new Date(start.getFullYear(), start.getMonth() + 1, 0).getDate();
+  const events = Array.from({ length: 1999 }, (_, index) => { const from = new Date(start.getFullYear(), start.getMonth(), 1 + index % length, 7 + index % 12).getTime(); return { id: `e${index}`, title: index % 9 ? `Entry ${index}` : `Donaudampfschifffahrtsgesellschaftskapitänsmütze ${"长".repeat(60)} ${index}`, time: { allDay: false, from, to: from + 1_800_000 }, notes: "x".repeat(index % 300), updatedAt: 1 }; });
   await f.hub.store.db.run("INSERT INTO meta(key,value) VALUES('calendar:owner',?)", [JSON.stringify({ version: 1, events })]);
   try {
     const { page, errors } = await device(browser, f, { locale: "en", width: 800 });
@@ -352,7 +368,7 @@ test("stays quick and in shape with two thousand entries, long words and hasty c
     for (const theme of ["light", "dark"] as const) {
       await setTheme(page, theme);
       // Nothing is cut off or pushes the rail wider.
-      expect(await rail(page).evaluate(node => [...node.querySelectorAll<HTMLElement>(".workspace-calendar, .calendar-entries, .calendar-entry, .calendar-month, .calendar-choice, .workspace-tab, .calendar-bar")].filter(item => item.scrollWidth > item.clientWidth + 1).map(item => item.className))).toEqual([]);
+      expect(await rail(page).evaluate(node => [...node.querySelectorAll<HTMLElement>(".workspace-calendar, .calendar-agenda, .calendar-hours, .calendar-row, .calendar-month, .calendar-choice, .workspace-tab, .calendar-bar")].filter(item => item.scrollWidth > item.clientWidth + 1).map(item => item.className))).toEqual([]);
     }
     expect(await rail(page).evaluate(node => node.scrollLeft)).toBe(0);
     await rail(page).getByRole("button", { name: "New event", exact: true }).click(); await rail(page).getByLabel("Title", { exact: true }).fill("Number 2000"); await rail(page).getByRole("button", { name: "Save", exact: true }).click();
@@ -441,7 +457,7 @@ test("keeps the calendars and the new entry in one small capsule, however little
     expect(Math.abs((await box()).y - few.y)).toBeLessThanOrEqual(1);
     await entries(page).last().scrollIntoViewIfNeeded(); await rail(page).locator(".calendar-dock").hover();
     await page.mouse.wheel(0, 5_000);
-    await expect.poll(async () => { const last = (await rail(page).locator(".calendar-entries > li").last().boundingBox())!; return (await box()).y - last.y - last.height; }).toBeGreaterThanOrEqual(0);
+    await expect.poll(async () => { const last = (await rail(page).locator(".calendar-hours .calendar-row.is-block").last().boundingBox())!; return (await box()).y - last.y - last.height; }).toBeGreaterThanOrEqual(0);
     await button(page, "我的日历").click(); await expect(rail(page).getByRole("switch", { name: "显示 Google" })).toBeChecked();
   } finally { await closeHub(f); }
 });

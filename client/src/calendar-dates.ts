@@ -57,6 +57,36 @@ export const inOrder = (a: Entry, b: Entry): number => Number(b.time.allDay) - N
 const byStart = (a: Entry, b: Entry): number => startsAt(a.time) - startsAt(b.time) || (a.time.allDay || b.time.allDay ? 0 : a.time.to - b.time.to) || a.title.localeCompare(b.title) || (a.id < b.id ? -1 : 1);
 export const eventsOn = <T extends Entry>(events: readonly T[], day: string): T[] => events.filter(event => covers(event.time, day)).sort(inOrder);
 
+/** On this day it has no hours of its own: a whole day, or one in the middle of a longer entry. */
+export const fillsDay = (time: CalendarTime, day: string): boolean => { const { from, to } = coveredDays(time); return time.allDay || from < day && day < to; };
+export type HourBlock<T> = { event: T; /** Hours since midnight, as the clock shows them. */ from: number; to: number; /** Its place among entries at the same time. */ column: number; columns: number };
+export type HourGrid<T> = { first: number; last: number; now?: number; blocks: HourBlock<T>[] };
+/** Shorter ones are drawn this long, so that their title can be read. */
+const LEAST = .5;
+/** The hours of a day that have something in them, by the clock on the wall. Entries at the same time stand side by side. */
+export function hourGrid<T extends Entry>(events: readonly T[], day: string, now?: number): HourGrid<T> | undefined {
+  const start = startOfDay(day), end = startOfDay(addDays(day, 1));
+  const clock = (moment: number) => { if (moment < start) return 0; if (moment >= end) return 24; const date = new Date(moment); return date.getHours() + date.getMinutes() / 60; };
+  const blocks: HourBlock<T>[] = [];
+  let group: HourBlock<T>[] = [], ends: number[] = [];
+  const close = () => { for (const block of group) block.columns = ends.length; group = []; ends = []; };
+  for (const event of events.filter(({ time }) => covers(time, day) && !fillsDay(time, day)).sort(byStart)) {
+    if (event.time.allDay) continue;
+    const from = Math.min(clock(event.time.from), 24 - LEAST), to = Math.max(clock(event.time.to), from + LEAST);
+    if (ends.every(until => until <= from)) close();
+    const free = ends.findIndex(until => until <= from), column = free < 0 ? ends.length : free, block = { event, from, to, column, columns: 1 };
+    ends[column] = to; group.push(block); blocks.push(block);
+  }
+  close();
+  if (!blocks.length) return undefined;
+  let first = Math.floor(Math.min(...blocks.map(block => block.from))), last = Math.ceil(Math.max(...blocks.map(block => block.to)));
+  // The present moment is shown where it is near what is planned, not across an empty afternoon.
+  const present = now === undefined || now < start || now >= end ? undefined : clock(now), near = present !== undefined && present >= first - 2 && present <= last + 2;
+  if (near) { first = Math.min(first, Math.floor(present)); last = Math.max(last, Math.ceil(present)); }
+  last = Math.min(24, Math.max(last, first + 4)); first = Math.min(first, last - 4);
+  return { first, last, blocks, ...near ? { now: present } : {} };
+}
+
 /** What comes next, each entry once: under the day it starts, or under today if it has already begun. */
 export function upcoming<T extends Entry>(events: readonly T[], now: number, days: number): { day: string; events: T[] }[] {
   const today = dayOf(now), last = addDays(today, days - 1), byDay = new Map<string, T[]>();

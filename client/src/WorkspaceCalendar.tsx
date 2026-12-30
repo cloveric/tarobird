@@ -3,13 +3,14 @@ import { ArrowLeft, ArrowUpRight, CalendarDays, ChevronLeft, ChevronRight, MapPi
 import { CALENDAR_EVENTS_LIMIT, CALENDAR_NOTES_LIMIT, CALENDAR_TITLE_LIMIT } from "../../src/client-protocol/calendar.js";
 import type { HubConnection } from "./connection.js";
 import nap from "./assets/calendar/nap.webp";
-import { addDays, addMonths, coveredDays, covers, dayOf, eventsOn, firstWeekday, isOver, marksOf, monthGrid, monthOf, sameDateIn, startOfDay, timeOf, upcoming } from "./calendar-dates.js";
+import { addDays, addMonths, coveredDays, covers, dayOf, eventsOn, fillsDay, firstWeekday, hourGrid, isOver, marksOf, monthGrid, monthOf, sameDateIn, startOfDay, timeOf, upcoming, type HourBlock } from "./calendar-dates.js";
 import { changeDraft, draftChanges, draftProblem, draftTime, editDraft, feedEntry, googleEntry, isReadOnly, moveDraft, newDraft, rebaseDraft, tooLong, type CalendarDraft, type CalendarEntry, type DraftFields } from "./calendar-draft.js";
 import { feedErrorText, feedName, outlookAddress, useFeedEvents, useFeedScope, type FollowedCalendar } from "./calendar-feeds.js";
 import { ReconnectCalendar, AccountList } from "./CalendarAccounts.js";
 import { type Account, useCalendarAccounts, calendarProblem } from "./calendar-accounts.js";
 import { ConnectPage, FeedMark, FollowPage, MyCalendarsPage, OutlookMark } from "./CalendarPages.js";
 import { showCalendar, useCalendarWelcomed, useHiddenCalendars, welcomeCalendar } from "./calendar-visibility.js";
+import { titleHues } from "./calendar-hues.js";
 import { CalendarSync, liveCalendarEvents, readCalendar, removeCalendarEvent, saveCalendarEvent, subscribeCalendarRecords } from "./calendar-store.js";
 import { errorCode, googleCalendarOffered, googleErrorText, googleSignInEnded, useGoogleAccount } from "./google-account.js";
 import { GOOGLE_CALENDAR_LOGIN } from "./google-calendar-feature.js";
@@ -59,11 +60,12 @@ type Kind = "day" | "google" | "outlook" | "link" | "own";
 const sourceOf = (entry: CalendarEntry): Kind => entry.google || entry.privateSource?.provider === "google" ? "google"
   : entry.privateSource ? ["exchange","microsoft"].includes(entry.privateSource.provider) ? "outlook" : "link" : entry.feed?.kind ?? "own";
 const kindOf = (entry: CalendarEntry): Kind => entry.time.allDay ? "day" : sourceOf(entry);
+const hues = titleHues(), hueOf = hues.of;
 
 /** When an entry begins, as it reads under one day, and in words how it goes on. */
 function timeOn(entry: CalendarEntry, day: string, now: number, locale: string): { main: string; more?: string } {
   const { time } = entry, { from, to } = coveredDays(time), today = dayOf(now);
-  if (time.allDay || day > from && day < to) return { main: t("全天"), more: from === to ? undefined : t("第 {0} 天，共 {1} 天", daysFrom(from, day) + 1, daysFrom(from, to) + 1) };
+  if (time.allDay || fillsDay(time, day)) return { main: t("全天"), more: from === to ? undefined : t("第 {0} 天，共 {1} 天", daysFrom(from, day) + 1, daysFrom(from, to) + 1) };
   if (from !== to && day === to) return { main: timeOf(time.to), more: t("结束") };
   const until = from === to ? timeOf(time.to) : `${nearDay(to, today) ?? dateText(to, locale, { month: "short", day: "numeric" })} ${timeOf(time.to)}`, wait = Math.ceil((time.from - now) / 60_000), left = Math.ceil((time.to - now) / 60_000);
   return { main: timeOf(time.from), more: day !== today || left <= 0 || time.to <= time.from ? time.to > time.from ? t("到 {0}", until) : undefined
@@ -74,7 +76,7 @@ const daysFrom = (from: string, to: string) => Math.round((Date.parse(to) - Date
 function Month({ day, today, entries, browse, choose, add }: { day: string; today: string; entries: readonly CalendarEntry[]; browse: (day: string) => void; choose: (day: string) => void; /** On the chosen day: a first click on a neighbouring month has already turned the page. */ add: () => void }) {
   const locale = useLocale(), month = monthOf(day), firstDay = firstWeekday(navigator.language, locale === "zh" ? 1 : 0);
   const days = useMemo(() => monthGrid(month, firstDay), [month, firstDay]);
-  const marks = useMemo(() => marksOf(days, entries, kindOf), [days, entries]);
+  const marks = useMemo(() => marksOf(days, entries, hueOf), [days, entries]);
   const grid = useRef<HTMLDivElement>(null), follow = useRef(false), sheet = useRef<HTMLDivElement>(null), turned = useRef(month), chosen = days.indexOf(day);
   // Another month comes in from the side it lies on.
   useLayoutEffect(() => {
@@ -103,13 +105,13 @@ function Month({ day, today, entries, browse, choose, add }: { day: string; toda
     <div className="calendar-weekdays" role="row">{days.slice(0, 7).map(date => <span key={date} role="columnheader" aria-label={dateText(date, locale, { weekday: "long" })}>{dateText(date, locale, { weekday: locale === "zh" ? "narrow" : "short" })}</span>)}</div>
     <div className="calendar-weeks" role="rowgroup" ref={sheet}><i className="calendar-ring" aria-hidden="true" style={{ "--column": chosen % 7, "--row": Math.floor(chosen / 7) } as CSSProperties}/>
     {[0, 7, 14, 21, 28, 35].map(first => <div key={first} className="calendar-week" role="row">{days.slice(first, first + 7).map((date, column) => {
-      const { count, kinds } = marks[first + column]!, share = 100 / Math.max(1, kinds.length);
+      const { count, kinds } = marks[first + column]!;
       return <div key={column} role="gridcell" aria-selected={date === day} className="calendar-cell">
         <button type="button" className={`calendar-day${monthOf(date) === month ? "" : " is-outside"}`} tabIndex={date === day ? 0 : -1}
           aria-current={date === today ? "date" : undefined} aria-label={`${dateText(date, locale, { month: "long", day: "numeric", weekday: "long" })}${count ? t("，{0} 项日程", count) : ""}`}
           onClick={event => { if (event.detail < 2) choose(date); }} onDoubleClick={add}>
-          {/* A slip in the colour of what is on that day, cut into parts where there are several. */}
-          <span className={`calendar-number${count ? " is-marked" : ""}`} style={count ? { "--slip": `linear-gradient(105deg, ${kinds.map((kind, index) => `var(--slip-${kind}) ${index * share}% ${(index + 1) * share}%`).join(", ")})` } as CSSProperties : undefined}>{Number(date.slice(8))}</span>
+          <span className={`calendar-number${count ? " is-marked" : ""}`}>{Number(date.slice(8))}</span>
+          {count > 0 && <span className="calendar-dots" aria-hidden="true">{kinds.slice(0, 3).map(hue => <i key={hue} className={`is-${hue}`}/>)}</span>}
         </button>
       </div>;
     })}</div>)}</div>
@@ -128,31 +130,33 @@ function SourceMark({ entry, size = 15 }: { entry: CalendarEntry; size?: number 
 type PageView = "connect" | "calendars" | "link";
 type OpenPage = { view: PageView; from?: PageView; reconnect?: Account };
 type Rows = { now: number; open: (entry: CalendarEntry) => void; /** Was saved a moment ago. */ fresh?: string };
-/** Neighbours on the same paper alternate between two shades, so that each sheet is seen on its own. */
-function shades(list: readonly CalendarEntry[], now: number): boolean[] {
-  let odd = false;
-  return list.map((entry, index) => { const before = list[index - 1]; return odd = !!before && kindOf(before) === kindOf(entry) && isOver(before.time, now) === isOver(entry.time, now) && !odd; });
-}
-/** A longer entry is a taller sheet. */
-const tall = ({ time }: CalendarEntry) => time.allDay ? 0 : Math.min(4, Math.max(0, (time.to - time.from) / 3_600_000 - .5));
-function EntryRow({ entry, day, now, odd, open, fresh }: Rows & { entry: CalendarEntry; day: string; odd: boolean }) {
+/** An entry as a line of its own, or as a block between the hours it takes. */
+function EntryRow({ entry, day, now, open, fresh, block, first = 0 }: Rows & { entry: CalendarEntry; day: string; block?: HourBlock<CalendarEntry>; /** The hour the grid begins with. */ first?: number }) {
   const { main, more } = timeOn(entry, day, now, useLocale()), detail = detailOf(entry);
-  return <li className={`paper-sheet is-${kindOf(entry)}${odd ? " is-odd" : ""}${isOver(entry.time, now) ? " is-over" : ""}${fresh === entry.id ? " is-fresh" : ""}`}>
-    <button type="button" className="calendar-entry" data-entry={entry.id} style={{ "--tall": tall(entry) } as CSSProperties} onClick={() => open(entry)}>
+  return <li className={`calendar-row is-${hueOf(entry)}${block ? ` is-block${block.to - block.from < .95 ? " is-short" : block.to - block.from > 1.4 ? " is-tall" : ""}${block.columns > 1 ? " is-narrow" : ""}` : ""}${isOver(entry.time, now) ? " is-over" : ""}${fresh === entry.id ? " is-fresh" : ""}`}
+    style={block && { "--at": block.from - first, "--long": block.to - block.from, "--column": block.column, "--columns": block.columns } as CSSProperties}>
+    <button type="button" className="calendar-entry" data-entry={entry.id} title={block && block.columns > 1 ? titleOf(entry) : undefined} onClick={() => open(entry)}>
       <span className="calendar-entry-time">{main}</span>
       <span className="calendar-entry-text"><strong>{titleOf(entry)}</strong>{(more || detail) && <small>{more && <span>{more}</span>}{detail && <span className="calendar-entry-detail">{detail}</span>}</small>}</span>
-      <SourceMark entry={entry}/>
+      <SourceMark entry={entry} size={12}/>
     </button></li>;
 }
 
 function Day({ day, today, now, entries, open, fresh, add }: Rows & { day: string; today: string; entries: readonly CalendarEntry[]; add: () => void }) {
   const list = useMemo(() => eventsOn(entries, day), [entries, day]);
   if (!list.length) return <Empty title={day === today ? t("今天没有安排") : t("这天没有安排")} add={add}/>;
-  // The present moment stands before the first timed entry that has not started.
-  const nowAt = day === today ? list.findIndex(entry => !entry.time.allDay && entry.time.from > now) : -1, odd = shades(list, now);
-  return <ul className="calendar-entries">
-    {list.map((entry, index) => <Fragment key={entry.id}>{index === nowAt && <li className="calendar-now"><span>{t("现在 {0}", timeOf(now))}</span></li>}<EntryRow entry={entry} day={day} now={now} odd={odd[index]!} open={open} fresh={fresh}/></Fragment>)}
-  </ul>;
+  const whole = list.filter(entry => fillsDay(entry.time, day)), grid = hourGrid(list, day, now), row = { day, now, open, fresh };
+  const nowAt = grid?.now === undefined ? -1 : grid.blocks.filter(block => block.from <= grid.now!).length;
+  const present = grid?.now !== undefined && <li key="now" className="calendar-now" style={{ "--at": grid.now - grid.first } as CSSProperties}><span aria-hidden="true">{timeOf(now)}</span><span className="calendar-said">{t("现在 {0}", timeOf(now))}</span></li>;
+  return <div className="calendar-agenda">
+    {whole.length > 0 && <ul className="calendar-rows">{whole.map(entry => <EntryRow key={entry.id} entry={entry} {...row}/>)}</ul>}
+    {grid && <div className="calendar-hours" style={{ "--hours": grid.last - grid.first } as CSSProperties}>
+      {Array.from({ length: grid.last - grid.first + 1 }, (_, index) => { const hour = grid.first + index; return <i key={hour} aria-hidden="true" style={{ "--at": index } as CSSProperties}>
+        {/* The present moment takes the place of the hour beside it. */}
+        {(grid.now === undefined || Math.abs(grid.now - hour) > .36) && <b>{`${String(hour).padStart(2, "0")}:00`}</b>}</i>; })}
+      <ul>{grid.blocks.map((block, index) => <Fragment key={block.event.id}>{index === nowAt && present}<EntryRow entry={block.event} block={block} first={grid.first} {...row}/></Fragment>)}{nowAt === grid.blocks.length && present}</ul>
+    </div>}
+  </div>;
 }
 function Empty({ title, add }: { title: string; add?: () => void }) {
   return <div className="calendar-empty paper-sheet is-paper"><img src={nap} alt="" draggable={false}/><h3>{title}</h3>{add && <><p>{t("想到什么，点一下就能记下来。")}</p>
@@ -162,9 +166,9 @@ function Empty({ title, add }: { title: string; add?: () => void }) {
 function Upcoming({ today, now, entries, open, fresh }: Rows & { today: string; entries: readonly CalendarEntry[] }) {
   const locale = useLocale(), days = useMemo(() => upcoming(entries, now, UPCOMING_DAYS), [entries, now]);
   if (!days.length) return <Empty title={t("接下来 {0} 天没有安排", UPCOMING_DAYS)}/>;
-  return <ol className="calendar-days">{days.map(({ day, events }) => { const odd = shades(events, now), near = nearDay(day, today); return <li key={day}>
-    <h4 className="paper-sheet is-paper"><strong>{near ?? dateText(day, locale, { month: "short", day: "numeric" })}</strong><span>{near ? dateText(day, locale, { month: "short", day: "numeric", weekday: "short" }) : dateText(day, locale, { weekday: "short", ...(day.slice(0, 4) === today.slice(0, 4) ? {} : { year: "numeric" }) })}</span></h4>
-    <ul className="calendar-entries">{events.map((entry, index) => <EntryRow key={entry.id} entry={entry} day={day} now={now} odd={odd[index]!} open={open} fresh={fresh}/>)}</ul>
+  return <ol className="calendar-days">{days.map(({ day, events }) => { const near = nearDay(day, today); return <li key={day}>
+    <h4><strong>{near ?? dateText(day, locale, { month: "short", day: "numeric" })}</strong><span>{near ? dateText(day, locale, { month: "short", day: "numeric", weekday: "short" }) : dateText(day, locale, { weekday: "short", ...(day.slice(0, 4) === today.slice(0, 4) ? {} : { year: "numeric" }) })}</span></h4>
+    <ul className="calendar-rows">{events.map(entry => <EntryRow key={entry.id} entry={entry} day={day} now={now} open={open} fresh={fresh}/>)}</ul>
   </li>; })}</ol>;
 }
 
@@ -348,7 +352,7 @@ function ScopedCalendar({ hosts, current, refresh }: CalendarProps) {
   const { feeds } = monthFeeds, hidden = useHiddenCalendars(), googleShown = google && !hidden.has("google");
   const own = useMemo((): CalendarEntry[] => hidden.has("own") ? [] : liveCalendarEvents(records), [records, hidden]);
   const merge = (events: typeof monthEvents.events, followed: typeof monthFeeds.events): CalendarEntry[] => [...own, ...accounts.events, ...googleShown ? events.map(googleEntry) : [], ...followed.filter(({ feed }) => !hidden.has(feed.id)).map(feedEntry)];
-  const monthEntries = useMemo(() => merge(monthEvents.events, monthFeeds.events), [own, accounts.events, googleShown, hidden, monthEvents.events, monthFeeds.events]);
+  const monthEntries = useMemo(() => { const all = merge(monthEvents.events, monthFeeds.events); hues.meet(all); return all; }, [own, accounts.events, googleShown, hidden, monthEvents.events, monthFeeds.events]);
   const nextEntries = useMemo(() => merge(nextEvents.events, nextFeeds.events), [own, accounts.events, googleShown, hidden, nextEvents.events, nextFeeds.events]);
   const late = feeds.find(feed => feed.error && !hidden.has(feed.id));
   const shown = list === "next" ? nextEvents : monthEvents;
