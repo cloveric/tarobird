@@ -4,7 +4,7 @@
 @font-face { font-family: "Bricolage Grotesque"; src: url("./assets/fonts/bricolage-grotesque/BricolageGrotesque-Bold.woff2") format("woff2"); font-weight: 700 800; font-display: swap; }
 
 .paper {
-  --paper: #fff6e4; --paper-ink: #0c1a2e; --paper-muted: #76684a; --paper-faint: #a39474; --paper-line: #ecdfc2; --paper-field: #fffdf8; --paper-link: #1262b2;
+  --paper: #fff; --paper-ink: #0c1a2e; --paper-muted: #5d6675; --paper-faint: #8e97a5; --paper-line: #e0e4ea; --paper-field: #f7f8fa; --paper-link: #1262b2;
   --own: #d2460e; --own-ink: #fff; --own-odd: #b93b0a; --own-over: #ffd3bf; --slip-own: #ffc3a6;
   --google: #1c74d6; --google-ink: #fff; --google-odd: #1262b2; --google-over: #d3e5fc; --slip-google: #c5ddfb;
   --outlook: #ffc928; --outlook-ink: #2b1f00; --outlook-odd: #ffb81f; --outlook-over: #ffecb8; --slip-outlook: #ffdc78;
@@ -122,7 +122,6 @@
 .google-panel { display: flex; flex-direction: column; gap: 14px; margin-top: 10px; }
 .google-panel .paper-sky { height: 220px; border-radius: 18px; }
 .google-panel .paper-waiting { min-height: 460px; padding: 34px 20px 18px; border-radius: 18px; }
-:root:not([data-theme=dark]) .google-panel { --paper-muted: #5d6675; }
 @media (max-width: 760px) { .creation-dialog.google-dialog { width: 100%; } }
 
 @media (prefers-reduced-motion: reduce) { .paper, .paper * { transition: none !important; animation: none !important; } }
