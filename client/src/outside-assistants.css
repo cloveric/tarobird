@@ -23,6 +23,7 @@
 .oa-row-text > small { color: var(--muted); font-size: 12.5px; line-height: 1.5; }
 .oa-row-text > small[data-problem] { color: var(--orange); }
 .oa-row-text > code { overflow: hidden; padding: 0; background: none; color: var(--text); font: 12.5px/1.5 var(--font-mono, ui-monospace, monospace); text-overflow: ellipsis; white-space: nowrap; user-select: text; }
+.oa-row-text wbr { display: none; }
 .oa-pill { flex: none; padding: 1px 8px; border-radius: 20px; background: color-mix(in srgb, #b08a5a 13%, var(--raised)); color: var(--grey); font-size: 11.5px; font-weight: 550; line-height: 1.6; }
 .oa-pill[data-tone=good] { background: var(--green-soft); color: var(--green); }
 .oa-pill[data-tone=warn] { background: var(--orange-soft); color: var(--orange); }
@@ -103,6 +104,7 @@
   .oa-head-phone { display: block; font-size: 15px; font-weight: 550; }
   .oa-row { gap: 12px; padding: 12px 14px; }
   .oa-row-text > code { white-space: normal; overflow-wrap: anywhere; }
+  .oa-row-text wbr { display: inline; }
   .oa-row-actions { flex-direction: column; align-items: stretch; gap: 4px; }
   .oa-row-actions > .oa-ready { display: none; }
   .oa-row[data-state=ready] .oa-row-text > strong::after { content: ""; flex: none; width: 7px; height: 7px; border-radius: 50%; background: var(--green); }

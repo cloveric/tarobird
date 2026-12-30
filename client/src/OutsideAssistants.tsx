@@ -96,6 +96,8 @@ function CopyButton({ text, primary = false, label }: { text: string; primary?: 
   </button>;
 }
 
+/** A narrow row breaks before the path, not inside it. */
+const AddressText = ({ url }: { url: string }) => <code>{url.replace(/\/mcp$/, "")}{url.endsWith("/mcp") && <><wbr/>/mcp</>}</code>;
 type Command = (command: OutsideAssistantsCommand, key: string) => Promise<boolean>;
 type Addresses = { busy?: string; online: boolean; run: Command; openNetwork?: () => void };
 function AddressRow({ address, busy, online, run, openNetwork }: { address: AssistantAddress } & Addresses) {
@@ -108,7 +110,7 @@ function AddressRow({ address, busy, online, run, openNetwork }: { address: Assi
     <span className="oa-tile" aria-hidden="true"><Icon size={18}/></span>
     <span className="oa-row-text">
       <strong>{wayName(way)}{way !== "local" && <span className="oa-pill" data-tone={address.fixed ? "good" : "warn"}>{address.fixed ? t("固定地址") : t("临时地址")}</span>}</strong>
-      {url && way !== "local" ? <code>{url}</code> : <small data-problem={problem ? "" : undefined}>{problem ? problemText(way, problem) : starting ? way === "cloudflare" ? t("正在开启。新地址有时要等几分钟才生效") : t("正在开启…") : detail}</small>}
+      {url && way !== "local" ? <AddressText url={url}/> : <small data-problem={problem ? "" : undefined}>{problem ? problemText(way, problem) : starting ? way === "cloudflare" ? t("正在开启。新地址有时要等几分钟才生效") : t("正在开启…") : detail}</small>}
     </span>
     <span className="oa-row-actions">
       {state === "ready" && url && <><span className="oa-ready">{t("可用")}</span><CopyButton text={url} label={t("复制{0}地址", wayName(way))}/></>}
