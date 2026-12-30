@@ -1,6 +1,6 @@
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
-import { Check, ChevronRight, Cloud, Copy, Grip, Monitor, Plus, Server } from "lucide-react";
-import { ASSISTANT_LEVELS, type AssistantAddress, type AssistantBots, type AssistantKind, type AssistantLevel, type AssistantRequest, type AssistantWay, type ConnectedAssistant, type OutsideAssistantsCommand, type OutsideAssistantsView } from "../../src/client-protocol/outside-assistants.js";
+import { Check, ChevronRight, Cloud, Copy, Globe, Grip, Monitor, Plus, Server } from "lucide-react";
+import { ASSISTANT_LEVELS, ownDomainOrigin, type AssistantAddress, type AssistantBots, type AssistantKind, type AssistantLevel, type AssistantRequest, type AssistantWay, type ConnectedAssistant, type OutsideAssistantsCommand, type OutsideAssistantsView } from "../../src/client-protocol/outside-assistants.js";
 import { timeoutSignal } from "./abort-signals.js";
 import { putOffAssistantRequest, showAssistantRequest, type ApprovalHost } from "./assistant-requests.js";
 import { AssistantMark, assistantName } from "./assistant-brand.js";
@@ -13,8 +13,8 @@ import { HubHttpError } from "./http-error.js";
 import { getLocale, localeIntlTag, t, useLocale } from "./i18n.js";
 import "./outside-assistants.css";
 
-const wayName = (way: AssistantWay) => way === "relay" ? t("中转") : way === "tailscale" ? "Tailscale" : way === "cloudflare" ? "Cloudflare" : t("本机");
-const WAY_ICONS = { relay: Server, tailscale: Grip, cloudflare: Cloud, local: Monitor } as const;
+const wayName = (way: AssistantWay) => way === "relay" ? t("中转") : way === "own" ? t("自己的域名") : way === "tailscale" ? "Tailscale" : way === "cloudflare" ? "Cloudflare" : t("本机");
+const WAY_ICONS = { relay: Server, own: Globe, tailscale: Grip, cloudflare: Cloud, local: Monitor } as const;
 const levelName = (level: AssistantLevel) => level === "read" ? t("只读") : level === "work" ? t("派活") : t("全部");
 const levelDetail = (level: AssistantLevel, allBots: boolean) => level === "read" ? t("看 Bot、对话、进度、文件改动和额度")
   : level === "work" ? t("再加：开对话、发消息和文件、引导、停止、回答提问、批准权限")
@@ -66,6 +66,7 @@ function problemText(way: AssistantWay, problem: NonNullable<AssistantAddress["p
     case "ports_in_use": return t("Tailscale 的公网端口都被占用了");
     case "unsupported": return t("现在的 Tailscale 不带公网入口。Mac 要用命令行版");
     case "port_unavailable": return t("没能打开本机端口，请重启 TaroBird 再试");
+    case "unreachable": return t("这个网址还没连到这台电脑");
     case "failed": return t("没有成功，请重试");
   }
 }
@@ -96,9 +97,46 @@ function CopyButton({ text, primary = false, label }: { text: string; primary?: 
   </button>;
 }
 
+/** A narrow row breaks before the path, not inside it. */
+const AddressText = ({ url }: { url: string }) => <code>{url.replace(/\/mcp$/, "")}{url.endsWith("/mcp") && <><wbr/>/mcp</>}</code>;
 type Command = (command: OutsideAssistantsCommand, key: string) => Promise<boolean>;
-type Addresses = { busy?: string; online: boolean; run: Command; openNetwork?: () => void };
-function AddressRow({ address, busy, online, run, openNetwork }: { address: AssistantAddress } & Addresses) {
+/** `local` is where a tunnel or proxy on the Host has to send the owner's domain. */
+type Addresses = { busy?: string; online: boolean; run: Command; openNetwork?: () => void; local?: string };
+function OwnDomainRow({ address: { url, state, problem, helpUrl }, busy, online, run, local }: { address: AssistantAddress } & Addresses) {
+  const [draft, setDraft] = useState<string>(), [invalid, setInvalid] = useState(false), note = useId(), open = useRef<HTMLButtonElement>(null);
+  const working = busy === "own-domain", editing = draft !== undefined, target = local?.replace(/\/mcp$/, "");
+  const close = () => { setDraft(undefined); setInvalid(false); requestAnimationFrame(() => open.current?.focus({ preventScroll: true })); };
+  const save = async (value: string | null) => { if (await run({ action: "own-domain", url: value }, "own-domain")) close(); };
+  const help = helpUrl && <a href={helpUrl} target="_blank" rel="noreferrer noopener">{t("看说明")}</a>;
+  const guide = target && <small id={note}>{t("在隧道或反向代理里，把这个域名转到 {0}", target)} {help}</small>;
+  return <li className="oa-row oa-own" data-way="own" data-state={state}>
+    <span className="oa-tile" aria-hidden="true"><Globe size={18}/></span>
+    <span className="oa-row-text">
+      <strong>{t("自己的域名")}<span className="oa-pill" data-tone="good">{t("固定地址")}</span></strong>
+      {editing ? guide : <>
+        {url && <AddressText url={url}/>}
+        {problem ? <><small data-problem="">{problemText("own", problem)}</small>{guide}</> : state === "starting" ? <small>{t("正在检查…")}</small> : !url && <small>{t("有域名就填上，比如 mcp.example.com")}</small>}</>}
+    </span>
+    {!editing && <span className="oa-row-actions">
+      {state === "ready" && url && <><span className="oa-ready">{t("可用")}</span><CopyButton text={url} label={t("复制{0}地址", t("自己的域名"))}/></>}
+      <button ref={open} type="button" className={url ? "oa-button is-quiet" : "oa-button primary"} aria-label={url ? t("修改自己的域名") : t("填写自己的域名")} disabled={!online || !!busy} onClick={() => setDraft(url?.replace(/^https:\/\/|\/mcp$/g, "") ?? "")}>{url ? t("修改") : t("填写")}</button>
+    </span>}
+    {editing && <form className="oa-own-form" onSubmit={event => { event.preventDefault(); const origin = ownDomainOrigin(draft); if (origin) void save(origin); else setInvalid(true); }}>
+      <input autoFocus type="text" inputMode="url" autoComplete="off" autoCapitalize="none" autoCorrect="off" spellCheck={false} maxLength={300} placeholder="mcp.example.com" aria-label={t("自己的域名")} aria-invalid={invalid} aria-describedby={note}
+        value={draft} disabled={working} onChange={event => { setDraft(event.target.value); setInvalid(false); }}
+        onKeyDown={event => { if (event.key === "Escape" && !event.nativeEvent.isComposing) { event.preventDefault(); event.stopPropagation(); close(); } }}/>
+      <span className="oa-own-buttons">
+        {url && <button type="button" className="oa-button is-danger-text" disabled={!online || !!busy} onClick={() => void save(null)}>{t("移除")}</button>}
+        <button type="button" className="oa-button" disabled={working} onClick={close}>{t("取消")}</button>
+        <button type="submit" className="oa-button primary" disabled={!online || !!busy || !draft.trim()}>{working ? <BusyMark size={14}/> : t("保存")}</button></span>
+      {invalid && <small className="oa-own-error" role="alert">{t("要填带域名的 https 网址，端口是 443，比如 mcp.example.com")}</small>}
+    </form>}
+  </li>;
+}
+function AddressRow({ address, ...rest }: { address: AssistantAddress } & Addresses) {
+  return address.way === "own" ? <OwnDomainRow address={address} {...rest}/> : <SwitchRow address={address} {...rest}/>;
+}
+function SwitchRow({ address, busy, online, run, openNetwork }: { address: AssistantAddress } & Addresses) {
   const { way, state, url, problem, helpUrl, switchable } = address, Icon = WAY_ICONS[way];
   const turn = (on: boolean) => { if (way === "tailscale" || way === "cloudflare") void run({ action: "address", way, on }, `address:${way}`); };
   const working = busy === `address:${way}`, starting = state === "starting", consent = problem === "permission_needed";
@@ -108,7 +146,7 @@ function AddressRow({ address, busy, online, run, openNetwork }: { address: Assi
     <span className="oa-tile" aria-hidden="true"><Icon size={18}/></span>
     <span className="oa-row-text">
       <strong>{wayName(way)}{way !== "local" && <span className="oa-pill" data-tone={address.fixed ? "good" : "warn"}>{address.fixed ? t("固定地址") : t("临时地址")}</span>}</strong>
-      {url && way !== "local" ? <code>{url}</code> : <small data-problem={problem ? "" : undefined}>{problem ? problemText(way, problem) : starting ? t("正在开启…") : detail}</small>}
+      {url && way !== "local" ? <AddressText url={url}/> : <small data-problem={problem ? "" : undefined}>{problem ? problemText(way, problem) : starting ? t("正在开启…") : detail}</small>}
     </span>
     <span className="oa-row-actions">
       {state === "ready" && url && <><span className="oa-ready">{t("可用")}</span><CopyButton text={url} label={t("复制{0}地址", wayName(way))}/></>}
@@ -212,18 +250,18 @@ const reachable = (kind: AssistantKind, url: string) => {
   if (kind !== "claude" && kind !== "muse") return true;
   try { const { port, hostname } = new URL(url); return port === "" && (kind === "claude" || !/^[\d.]+$|^\[/.test(hostname)); } catch { return false; }
 };
-/** The address to hand out: one that survives a restart first. */
+/** The address to hand out: the owner's own domain first, then one that survives a restart. */
 export function publicAddress(kind: AssistantKind, addresses: readonly AssistantAddress[]): AssistantAddress | undefined {
   const ready = addresses.filter(entry => entry.way !== "local" && entry.state === "ready" && entry.url);
   const fit = ready.filter(entry => reachable(kind, entry.url!));
-  return fit.find(entry => entry.fixed) ?? fit[0];
+  return fit.find(entry => entry.way === "own") ?? fit.find(entry => entry.fixed) ?? fit[0];
 }
 function CopyBox({ text, note, children }: { text: string; note?: string; children?: ReactNode }) {
   return <span className="oa-copy"><code>{text}</code><CopyButton text={text} primary/>{note && <small>{note}</small>}{children}</span>;
 }
 function Guide({ kind, view, ...rest }: { kind: AssistantKind; view: OutsideAssistantsView } & Addresses) {
   const name = choiceName(kind), local = view.addresses.find(entry => entry.way === "local")?.url, address = publicAddress(kind, view.addresses);
-  const open = view.addresses.filter(entry => entry.way === "tailscale" || entry.way === "cloudflare" && !entry.fixed);
+  const open = view.addresses.filter(entry => entry.way === "own" || entry.way === "tailscale" || entry.way === "cloudflare" && !entry.fixed);
   const narrowed = !address && view.addresses.some(entry => entry.way !== "local" && entry.state === "ready");
   const note = address && (address.fixed ? `${wayName(address.way)} · ${t("固定地址")}` : t("临时地址，重启后要重新连接"));
   const rows = <ul className="oa-card">{open.map(entry => <AddressRow key={entry.way} address={entry} {...rest}/>)}</ul>;
@@ -231,8 +269,8 @@ function Guide({ kind, view, ...rest }: { kind: AssistantKind; view: OutsideAssi
   const box = (text = address?.url) => text ? <CopyBox text={text} note={note}/> : missing;
   const allow = <li><span>{t("回到这里，数字一致就点允许。手机上也能允许")}</span></li>;
   if (kind === "muse") return <><ol className="oa-steps">
-    {!address && <li><span>{t("先准备一个 Muse 连得上的地址")}<span className="oa-need">{open.some(entry => entry.way === "tailscale" && entry.state === "ready") ? t("Muse 只支持带域名的网址，端口要是 443") : t("Muse 只支持带域名的网址，端口要是 443。自己的域名也行，在「设备与网络」里填上；没有就开启下面一个，推荐 Tailscale")}</span>{rows}</span></li>}
-    <li><span>{address ? <>{t("把这段话发给 Muse，它会自己建好连接")}{box(`Create a Custom Connector for a new remote MCP server, then connect to it:\nName: TaroBird\nTransport: remote streamable HTTP\nURL: ${address.url}\nAuth: OAuth`)}</> : t("地址开启后，这里会出现一段话，把它发给 Muse")}</span></li>
+    {!address && <li><span>{t("先准备一个 Muse 连得上的地址")}<span className="oa-need">{open.some(entry => entry.way === "tailscale" && entry.state === "ready") || !open.some(entry => entry.way === "own") ? t("Muse 只支持带域名的网址，端口要是 443") : t("Muse 只支持带域名的网址，端口要是 443。有自己的域名就填上；没有就开启一个，推荐 Tailscale")}</span>{rows}</span></li>}
+    <li><span>{address ? <>{t("把这段话发给 Muse，它会自己建好连接")}{box(`Create a Custom Connector for a new remote MCP server, then connect to it:\nName: TaroBird\nTransport: remote streamable HTTP\nURL: ${address.url}\nAuth: OAuth`)}</> : t("地址可用后，这里会出现一段话，把它发给 Muse")}</span></li>
     <li><span>{t("点 Muse 给出的连接按钮，它会打开一个网页，显示 6 位数字")}</span></li>{allow}
     <li><span>{t("Muse 问能不能和这个网址共享信息时，也点允许")}</span></li></ol>
     {address && <p className="oa-need">{t("连不上时：刚开启的地址可能要等 10 分钟。还不行，就在浏览器登录 muse.ai，换个名字，在新对话里重发")}</p>}</>;
@@ -288,7 +326,7 @@ export function OutsideAssistantsSettings({ connection, active, onBusy, openNetw
 
   // The Host says when something changed; the slow read only refreshes what
   // happens outside it (Tailscale, a new relay). Starting an address is quick.
-  const revision = state.assistantsRevision ?? 0, poll = view?.addresses.some(entry => entry.state === "starting") ? 2_000 : 20_000;
+  const revision = state.assistantsRevision ?? 0, poll = view?.addresses.some(entry => entry.state === "starting") ? 2_000 : view?.addresses.some(entry => entry.problem === "unreachable") ? 6_000 : 20_000;
   useEffect(() => {
     if (!readable) return;
     let stopped = false, timer: ReturnType<typeof setTimeout> | undefined;
@@ -317,7 +355,7 @@ export function OutsideAssistantsSettings({ connection, active, onBusy, openNetw
     } catch (cause) { if (mounted.current) setError({ text: commandError(cause), dialog }); return false; }
     finally { flight.current = false; if (mounted.current) setBusy(undefined); }
   };
-  const on = view?.enabled === true, shared: Addresses = { busy, online, run, openNetwork };
+  const on = view?.enabled === true, shared: Addresses = { busy, online, run, openNetwork, local: view?.addresses.find(entry => entry.way === "local")?.url };
   const detail = view?.assistants.find(entry => entry.id === selected);
   const directory = useMemo(() => bots, [bots]);
   return <AvatarProvider connection={connection} conversations={NO_CONVERSATIONS} directory={directory}><div className="outside-assistants">
@@ -333,7 +371,7 @@ export function OutsideAssistantsSettings({ connection, active, onBusy, openNetw
           <span className="oa-row-text"><strong>{t("{0} 想连接", assistantName(request))}</strong><small>{t("网页上的数字是 {0} 吗？", spaced(request.code))}</small></span>
           <span className="oa-row-actions"><button type="button" className="oa-button primary" disabled={!online} onClick={() => showAssistantRequest(connection, request.id)}>{t("确认")}</button></span></li>)}</ul></section>}
       <section aria-label={t("连接地址")}><div className="oa-group"><h4>{t("连接地址")}</h4><small>{t("Muse 只支持带域名的网址，端口要是 443")}</small></div>
-        <ul className="oa-card">{view.addresses.map((address, index) => <AddressRow key={`${address.way}:${index}`} address={address} {...shared}/>)}</ul></section>
+        <ul className="oa-card">{view.addresses.map((address, index) => <AddressRow key={address.way === "own" ? "own" : `${address.way}:${index}`} address={address} {...shared}/>)}</ul></section>
       <section aria-label={t("已连接的助手")}><div className="oa-group"><h4>{t("已连接的助手")}</h4>
         <button type="button" className="oa-button primary" onClick={() => { setError(undefined); setConnecting(true); }}><Plus size={15} aria-hidden="true"/>{t("连接助手")}</button></div>
         {view.assistants.length ? <ul className="oa-card">{view.assistants.map(assistant => <li key={assistant.id}><button type="button" className="oa-row" onClick={() => { setError(undefined); setSelected(assistant.id); }}>
