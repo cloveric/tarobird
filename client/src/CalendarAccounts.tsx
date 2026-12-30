@@ -2,7 +2,6 @@ import { useRef, useState, type FormEvent } from "react";
 import { CalendarDays, FileUp, Server, Globe } from "lucide-react";
 import { t, useLocale } from "./i18n.js";
 import { type Account, type Accounts, type Provider, calendarProblem } from "./calendar-accounts.js";
-import { GOOGLE_CALENDAR_LOGIN } from "./google-calendar-feature.js";
 import { GoogleMark } from "./GoogleConnect.js";
 import type { CalendarHost } from "./google-events.js";
 import { Back, OutlookMark, Page } from "./CalendarPages.js";
@@ -84,8 +83,8 @@ export function AccountList({ state, reconnect }: { state: Accounts; reconnect: 
   const [remove, setRemove] = useState<string>();
   return <>{state.accounts.map(account => {
     const { provider, label: name, id } = account, error = state.issues.find(issue => issue.account === id);
-    const canReconnect = provider === "google" ? GOOGLE_CALENDAR_LOGIN
-      : provider !== "microsoft" || state.clients?.microsoft === "ready";
+    // These read-only Google accounts ask for permissions that Google has not approved for TaroBird's client.
+    const canReconnect = provider !== "google" && (provider !== "microsoft" || state.clients?.microsoft === "ready");
     return <section className="calendar-account" key={id}>
       <strong><Mark provider={provider}/>{provider === "file" ? "ICS" : label(provider)}</strong>
       {name && provider !== "file" && <small>{name}</small>}

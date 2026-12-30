@@ -55,6 +55,12 @@ export function calendarClientRequirements(requireBoth = false) {
   };
 }
 
+/** Google Calendar sign-in is part of a released package, so a release without the client must not get out unnoticed. */
+export function requireReleaseGoogleClient(client, env = process.env) {
+  if (!client && env.VITE_TAROBIRD_GOOGLE_CALENDAR_LOGIN !== '0')
+    throw new Error(missing + ' Set VITE_TAROBIRD_GOOGLE_CALENDAR_LOGIN=0 for a package without it.');
+}
+
 export async function verifyCalendarClients(root, requireBoth = false, renderer) {
   const required = calendarClientRequirements(requireBoth);
   // The Host and Electron can ship independently built renderers.

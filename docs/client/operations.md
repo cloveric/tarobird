@@ -239,12 +239,19 @@ References: [Google installed-app OAuth](https://developers.google.com/identity/
 
 ## Workspace calendar
 
-Calendar opens on the month. To add an external calendar, use
-**Calendar → Subscribe by URL** or **My calendars → Subscribe by URL**.
-The default build hides new Google and Microsoft calendar sign-ins and Google
-reconnection. Existing accounts and events remain available. Microsoft accounts
-show Reconnect only with a working desktop client. General → Google Docs uses
-its own sign-in and never requests Calendar permission.
+The calendar first opens with **Sign in with Google**, a link subscription and the
+way straight to the month. Later both are under **My calendars → Add a calendar
+account**. Google's page opens in the browser of the Host's computer, so sign in there; phones and
+other computers then show the same calendar. When Google ends the sign-in, **My
+calendars** offers it again. The Host needs a Mac or Linux with Secret Service to
+keep the sign-in and a client to sign in with. Released Mac, Windows and CLI
+packages contain TaroBird's; elsewhere the owner's own client from
+`tarobot google configure` is used. Without either, and on a Windows Host, the
+calendar opens on the month with **Subscribe by URL**.
+New Microsoft calendar sign-ins are hidden. Existing accounts and events remain
+available. Microsoft accounts show Reconnect only with a working desktop client;
+the desktop's read-only Google accounts cannot be reconnected. General → Google
+Docs uses its own sign-in and never requests Calendar permission.
 The Host stores no copy of the Google
 events on disk and does not pass them to Bots or AI models. The bundled client
 uses `calendar.events.owned` and keeps its grant by Host identity and client.
@@ -257,7 +264,7 @@ those accounts. The existing TaroBird calendar still syncs between the owner's H
 | Source | Access and storage |
 | --- | --- |
 | TaroBird | Create, edit and delete in the owner's calendar. Included in Host backups. |
-| Existing Host Google account | Primary-calendar editing through the Host. |
+| Google account of the Host | Primary-calendar editing through the Host. |
 | Existing Google | Desktop sign-in in the system browser. Read calendar lists and events only. |
 | Existing Microsoft | Microsoft 365 work/school or personal Outlook.com via Microsoft Graph. Read basic calendar information only. |
 | Existing calendars on this Mac | macOS requires full calendar access to read. The App lists calendars, including configured Exchange and iCloud accounts, then reads events only from checked calendars. |

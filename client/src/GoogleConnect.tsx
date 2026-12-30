@@ -4,7 +4,7 @@ import phoenix from "./assets/calendar/phoenix.webp";
 import { CreationDialog } from "./CreationDialog.js";
 import type { HubConnection } from "./connection.js";
 import { isDesktop, openDesktopUrl } from "./desktop-bridge.js";
-import { browserOnHost, googleErrorText, useGoogleAccount, type GooglePurpose } from "./google-account.js";
+import { browserOnHost, googleCalendarOffered, googleErrorText, useGoogleAccount, type GooglePurpose } from "./google-account.js";
 import { t, useLocale } from "./i18n.js";
 import "./calendar-paper.css";
 
@@ -26,6 +26,7 @@ export function useGoogleSignIn(connection: HubConnection, hostName: string, loc
         : error === "google_platform_unsupported" || !status.configured ? googleErrorText(error ?? "google_not_configured") : undefined;
   return {
     purpose, remote: !here, calendar: !!status?.calendar, docs: !!status?.docs, /** Documents are part of this sign-in. */ withDocs: !!(status?.asksDocs || status?.docs), blocked, available,
+    /** This Host can take a new calendar sign-in. */ offered: googleCalendarOffered(connection, { status, available }),
     /** The answer of the Host is still on its way. */
     reading: available && !status && !error,
     waiting: here && !!status?.connecting, url,

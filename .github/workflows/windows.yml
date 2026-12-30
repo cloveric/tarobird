@@ -86,6 +86,9 @@ jobs:
       - run: npm ci --prefix client
       - name: Build full Windows host installer
         if: ${{ !inputs.signed_updates }}
+        env:
+          # A test installer has no Google client. Signed builds stop without TAROBIRD_GOOGLE_CLIENT_FILE.
+          VITE_TAROBIRD_GOOGLE_CALENDAR_LOGIN: "0"
         run: npm run desktop:windows --prefix client -- --arch ${{ inputs.arch }}
       - name: Build signed private GitHub updater installer
         if: inputs.signed_updates

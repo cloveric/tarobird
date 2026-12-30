@@ -1,4 +1,4 @@
-import { verifyCalendarClients } from '../../scripts/google-client.mjs';
+import { requireReleaseGoogleClient, verifyCalendarClients } from '../../scripts/google-client.mjs';
 import { build } from 'esbuild';
 import { packager } from '@electron/packager';
 import { flipFuses, FuseVersion, FuseV1Options } from '@electron/fuses';
@@ -69,7 +69,9 @@ export async function packageDesktop(options) {
     cp(addon, path.join(native, 'tarobot-desktop-native.node')),
     cp(await realpath(options.host), host, { recursive: true, dereference: true }),
   ]);
-  await verifyCalendarClients(host, undefined, path.join(source, 'dist'));
+  const clients = await verifyCalendarClients(host, undefined, path.join(source, 'dist'));
+  // Linux packages are also built by people without TaroBird's client.
+  if (production && platform !== 'linux') requireReleaseGoogleClient(clients.google);
   if (platform === 'darwin') {
     const target = arch === 'arm64' ? 'arm64' : 'x86_64';
     await exec('/usr/bin/xcrun', ['swiftc', '-O', '-target', target + '-apple-macos13.0',

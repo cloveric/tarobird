@@ -4,7 +4,7 @@ import { CALENDAR_FEED_NAME_CHARS, CALENDAR_LINK_CHARS } from "../../src/client-
 import phoenix from "./assets/calendar/phoenix.webp";
 import { feedErrorText, feedName, followCalendar, unfollowCalendar, type FollowedCalendar } from "./calendar-feeds.js";
 import { showCalendar, useHiddenCalendars } from "./calendar-visibility.js";
-import { errorCode } from "./google-account.js";
+import { errorCode, googleErrorText } from "./google-account.js";
 import { GOOGLE_CALENDAR_LOGIN } from "./google-calendar-feature.js";
 import { GoogleButton, GoogleNotice, GoogleLeave, GoogleMark, GoogleWaiting, useGoogleSignIn } from "./GoogleConnect.js";
 import type { CalendarHost } from "./google-events.js";
@@ -69,7 +69,7 @@ function Card({ kind, off, logo, name, detail, error, children }: { kind: string
 }
 
 /** Every calendar that is shown together: what is connected, what can be, and which are switched on. */
-export function MyCalendarsPage({ account, feeds, names, add, children, close }: { /** Host whose Google account and links are managed here. */ account: CalendarHost; feeds: readonly FollowedCalendar[]; names: string; add: () => void; children: ReactNode; close: () => void }) {
+export function MyCalendarsPage({ account, ended, feeds, names, add, children, close }: { /** Google ended this sign-in: the way back in takes the place of the switch. */ ended?: string; /** Host whose Google account and links are managed here. */ account: CalendarHost; feeds: readonly FollowedCalendar[]; names: string; add: () => void; children: ReactNode; close: () => void }) {
   const locale = useLocale(), google = useGoogleSignIn(account.connection, account.name, account.local);
   const [managing, setManaging] = useState(false), [leaving, setLeaving] = useState<string>(), [busy, setBusy] = useState(false), [error, setError] = useState<string>();
   const remove = async (feed: FollowedCalendar) => {
@@ -82,8 +82,8 @@ export function MyCalendarsPage({ account, feeds, names, add, children, close }:
   return <Page label={t("我的日历")} back={close} className="is-calendars">
     <header><Back back={close}/><h2>{t("我的日历")}</h2>{(signedIn || feeds.length > 0) && <button type="button" className="paper-link" aria-pressed={managing} onClick={() => { setManaging(!managing); setLeaving(undefined); }}>{managing ? t("完成") : t("管理")}</button>}</header>
     <ul className="paper-cards">
-      {signedIn && <Card kind="google" off={!google.calendar} logo={<GoogleMark size={21}/>} name="Google" error={!!google.error} detail={google.error ?? (google.calendar ? t("可以查看和修改") : google.blocked ?? (google.docs ? t("还没有允许使用日历") : t("登录后可以查看和修改")))}>
-        {managing && signedIn ? drop("google", t("断开 Google 账号"), t("断开")) : google.calendar && !google.error ? <Show id="google" name="Google"/> : GOOGLE_CALENDAR_LOGIN && !google.blocked && <button type="button" className="paper-chip" disabled={google.busy} onClick={google.connect}>{t("登录")}</button>}
+      {signedIn && <Card kind="google" off={!google.calendar} logo={<GoogleMark size={21}/>} name="Google" error={!!google.error || !!ended} detail={google.error ?? (ended ? google.blocked ?? googleErrorText(ended) : google.calendar ? t("可以查看和修改") : google.blocked ?? (google.docs ? t("还没有允许使用日历") : t("登录后可以查看和修改")))}>
+        {managing && signedIn ? drop("google", t("断开 Google 账号"), t("断开")) : google.calendar && !google.error && !ended ? <Show id="google" name="Google"/> : GOOGLE_CALENDAR_LOGIN && !google.blocked && <button type="button" className="paper-chip" disabled={google.busy} onClick={google.connect}>{t("登录")}</button>}
       </Card>}
       {feeds.map(feed => <Card key={feed.id} kind={feed.kind} logo={<FeedMark kind={feed.kind} size={feed.kind === "outlook" ? 23 : 19}/>} name={feedName(feed)} error={!!feed.error} detail={feed.error ? feedErrorText(feed.error) : [t("只能查看"), feed.readAt === undefined ? undefined : readAgo(feed.readAt, locale)].filter(Boolean).join(" · ")}>
         {managing ? drop(feed.id, t("移除 {0}", feedName(feed)), t("移除")) : <Show id={feed.id} name={feedName(feed)}/>}
@@ -97,7 +97,7 @@ export function MyCalendarsPage({ account, feeds, names, add, children, close }:
       <div><button type="button" autoFocus disabled={busy} onClick={() => setLeaving(undefined)}>{t("取消")}</button><button type="button" className="is-danger" disabled={busy} onClick={() => { void remove(gone); }}>{busy ? t("正在移除…") : t("移除")}</button></div>
     </div>}
     {error && <p className="paper-alert" role="alert">{error}</p>}
-    <button type="button" className="paper-button is-ink" onClick={add} disabled={!GOOGLE_CALENDAR_LOGIN && !account.connection.calendarAvailable}>{GOOGLE_CALENDAR_LOGIN ? t("添加日历账户") : t("订阅日历链接")}</button>
+    <button type="button" className="paper-button is-ink" onClick={add} disabled={!google.offered && !account.connection.calendarAvailable}>{google.offered ? t("添加日历账户") : t("订阅日历链接")}</button>
   </Page>;
 }
 

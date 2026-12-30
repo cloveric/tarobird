@@ -15,6 +15,7 @@ import { verifyDesktopUpdateArtifact } from './desktop-update-manifest.mjs';
 import { preparationEnvironment } from '../../scripts/build-environment.mjs';
 import { releaseArtifactNames } from '../../scripts/release-artifact-names.mjs';
 import { releaseConfig } from './desktop-release.mjs';
+import { requireReleaseGoogleClient } from '../../scripts/google-client.mjs';
 import { normalizeMacAddonIdentity } from './macos-addon-identity.mjs';
 import { MAC_RUST_STRIP, stripMacBinary } from './macos-macho-linkedit.mjs';
 const client = fileURLToPath(new URL('..', import.meta.url)), repository = path.dirname(client);
@@ -81,6 +82,7 @@ export function electronBuildPlan(options, env = process.env) {
   if (production && platform === 'darwin' && (!env.APPLE_SIGNING_IDENTITY || env.APPLE_SIGNING_IDENTITY === '-' || !env.TAROBOT_APPLE_TEAM_ID || !env.TAROBOT_NOTARY_PROFILE)) throw new Error('Production Mac builds require Developer ID, Team ID and a notarytool keychain profile');
   for (const name of ['out', 'cache', 'targetDir']) if (!options[name] || !path.isAbsolute(options[name])) throw new Error(`An absolute --${name} path below .noindex is required`);
   if (production && !options.sourceCommit) throw new Error('--sourceCommit is required for production');
+  if (production) requireReleaseGoogleClient(env.TAROBIRD_GOOGLE_CLIENT_FILE, env);
   // #15: rustc's Apple strip can leave LC_SYMTAB's string table only 4-byte
   // aligned, which some macOS dyld versions refuse to load. Mac crates link
   // unstripped; their packaged copies are stripped with Apple's strip instead.

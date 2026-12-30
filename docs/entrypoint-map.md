@@ -3534,7 +3534,8 @@ and the existing network/run/delete suites listed in that audit.
   `google-calendar`, `hub-control-revocation`, browser `google-docs-setup` and
   `message-actions`.
   `scripts/google-client.mjs` validates optional Calendar clients for Host staging,
-  Electron and standalone packages. Dedicated renderers record their requirements
+  Electron and standalone packages, and stops Mac, Windows and `--official` CLI releases
+  without the Google one. Dedicated renderers record their requirements
   in `calendar-login.json` via `client/vite.config.ts`. Test the build boundary with `client/electron/tests/google-client.test.mjs`.
   [First configuration and error acceptance](client/google-docs-setup-2026-10-30.md).
 - `client/src/WorkspaceCalendar.tsx`
