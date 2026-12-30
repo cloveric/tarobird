@@ -85,13 +85,14 @@ test("Muse first gets an address it can reach: not a bare IP address, even on po
     start: async () => { on = allowed; return on ? { state: "ready", url: TAILSCALE } : { state: "failed", problem: "permission_needed", helpUrl: CONSENT }; } } });
   try {
     await h.open(); await page.getByRole("switch", { name: "外部助手", exact: true }).click();
+    await expect(h.panel.getByRole("region", { name: "连接地址", exact: true })).toContainText("Muse 只支持带域名的网址，端口要是 443");
     await h.panel.getByRole("button", { name: "连接助手", exact: true }).click();
     const sheet = page.getByRole("dialog", { name: "连接助手", exact: true }), offered = sheet.locator(".oa-copy code");
     await sheet.getByText("Claude", { exact: true }).click(); await expect(offered).toHaveText(`${relay}/mcp`);
     await sheet.getByText("Muse", { exact: true }).click();
     // The first step is the address; the message for Muse comes after it.
     const steps = sheet.locator(".oa-steps > li"), tailscale = steps.first().locator('.oa-row[data-way="tailscale"]');
-    await expect(steps.first()).toContainText("先开启一个 Muse 连得上的地址"); await expect(steps).toHaveCount(5); await expect(offered).toHaveCount(0);
+    await expect(steps.first()).toContainText("先开启一个 Muse 连得上的地址"); await expect(steps.first()).toContainText("端口要是 443。推荐 Tailscale"); await expect(steps).toHaveCount(5); await expect(offered).toHaveCount(0);
     // Tailscale asks for consent once: the page says where, and to come back.
     await tailscale.getByRole("button", { name: "开启 Tailscale 地址", exact: true }).click();
     await expect(tailscale).toContainText("再回来点「开启」"); await expect(tailscale.getByRole("link", { name: "去允许", exact: true })).toHaveAttribute("href", CONSENT);

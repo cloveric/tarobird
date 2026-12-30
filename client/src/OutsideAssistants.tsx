@@ -231,7 +231,7 @@ function Guide({ kind, view, ...rest }: { kind: AssistantKind; view: OutsideAssi
   const box = (text = address?.url) => text ? <CopyBox text={text} note={note}/> : missing;
   const allow = <li><span>{t("回到这里，数字一致就点允许。手机上也能允许")}</span></li>;
   if (kind === "muse") return <><ol className="oa-steps">
-    {!address && <li><span>{t("先开启一个 Muse 连得上的地址")}<span className="oa-need">{narrowed ? t("现在的地址它连不上：要有域名，并且用 443 端口。推荐 Tailscale，地址不会变") : t("推荐 Tailscale，地址不会变")}</span>{rows}</span></li>}
+    {!address && <li><span>{t("先开启一个 Muse 连得上的地址")}<span className="oa-need">{open.some(entry => entry.way === "tailscale" && entry.state === "ready") ? t("Muse 只支持带域名的网址，端口要是 443") : t("Muse 只支持带域名的网址，端口要是 443。推荐 Tailscale，地址不会变")}</span>{rows}</span></li>}
     <li><span>{address ? <>{t("把这段话发给 Muse，它会自己建好连接")}{box(`Create a Custom Connector for a new remote MCP server, then connect to it:\nName: TaroBird\nTransport: remote streamable HTTP\nURL: ${address.url}\nAuth: OAuth`)}</> : t("地址开启后，这里会出现一段话，把它发给 Muse")}</span></li>
     <li><span>{t("点 Muse 给出的连接按钮，它会打开一个网页，显示 6 位数字")}</span></li>{allow}
     <li><span>{t("Muse 问能不能和这个网址共享信息时，也点允许")}</span></li></ol>
@@ -332,7 +332,7 @@ export function OutsideAssistantsSettings({ connection, active, onBusy, openNetw
         <ul className="oa-card">{view.requests.map(request => <li key={request.id} className="oa-row"><AssistantMark kind={request.kind}/>
           <span className="oa-row-text"><strong>{t("{0} 想连接", assistantName(request))}</strong><small>{t("网页上的数字是 {0} 吗？", spaced(request.code))}</small></span>
           <span className="oa-row-actions"><button type="button" className="oa-button primary" disabled={!online} onClick={() => showAssistantRequest(connection, request.id)}>{t("确认")}</button></span></li>)}</ul></section>}
-      <section aria-label={t("连接地址")}><div className="oa-group"><h4>{t("连接地址")}</h4></div>
+      <section aria-label={t("连接地址")}><div className="oa-group"><h4>{t("连接地址")}</h4><small>{t("Muse 只支持带域名的网址，端口要是 443")}</small></div>
         <ul className="oa-card">{view.addresses.map((address, index) => <AddressRow key={`${address.way}:${index}`} address={address} {...shared}/>)}</ul></section>
       <section aria-label={t("已连接的助手")}><div className="oa-group"><h4>{t("已连接的助手")}</h4>
         <button type="button" className="oa-button primary" onClick={() => { setError(undefined); setConnecting(true); }}><Plus size={15} aria-hidden="true"/>{t("连接助手")}</button></div>
@@ -341,7 +341,7 @@ export function OutsideAssistantsSettings({ connection, active, onBusy, openNetw
           <span className="oa-row-text"><strong>{assistantName(assistant)}<span className="oa-pill">{levelName(assistant.level)}</span></strong>
             <small>{assistant.lastUsedAt ? `${since(assistant.lastUsedAt)} · ${lastAction(assistant.lastTool ?? "")}` : t("已连接，还没用过")}</small></span>
           <BotFaces assistant={assistant} bots={bots}/><ChevronRight size={16} aria-hidden="true"/></button></li>)}</ul>
-          : <p className="oa-empty">{t("还没有助手。点「连接助手」，按三步接上。")}</p>}</section>
+          : <p className="oa-empty">{t("还没有助手。点「连接助手」，按步骤接上。")}</p>}</section>
     </>}
     {connecting && view && on && <ConnectDialog view={view} error={error?.dialog ? error.text : ""} close={() => { setConnecting(false); setError(undefined); }} {...shared}
       openNetwork={undefined}/>}
