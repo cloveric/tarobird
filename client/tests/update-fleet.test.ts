@@ -110,3 +110,43 @@ it("does nothing for the many changes of a connection that are not about updates
   for (let index = 0; index < 5; index++) pc.status("online");
   expect(heard).not.toHaveBeenCalled();
 });
+
+it("stops a slow computer even when its first update frame arrives after Stop and before the POST response", async () => {
+  const mini = computer("mini", {}, { local: true }), book = computer("book"), pc = computer("pc");
+  const fleet = fleetOf(mini, book, pc);
+  const send = pc.connection.appUpdateCommand;
+  let release!: () => void;
+  const response = new Promise<void>(resolve => { release = resolve; });
+  pc.connection.appUpdateCommand = async command => {
+    if (command.action !== "start") return send(command);
+    const view = await response.then(() => pc.connection.state.appUpdate!);
+    return view;
+  };
+  const batch = fleet.startAll();
+  expect(fleet.snapshot().running).toBe(true);
+  const stopping = fleet.stop();
+  pc.set({ request: { id: "late" } });
+  expect(pc.sent).toEqual(["cancel"]);
+  release();
+  await Promise.all([batch, stopping]);
+  expect(book.sent).toEqual(["start", "cancel"]);
+  expect(pc.sent).toEqual(["cancel"]);
+  expect(mini.sent).toEqual([]);
+  expect(fleet.snapshot().running).toBe(false);
+});
+
+it("shows Stop on a phone as soon as it sends the request and avoids double starts", async () => {
+  const pc = computer("pc"), fleet = fleetOf(pc), send = pc.connection.appUpdateCommand;
+  let accept!: () => void;
+  const request = new Promise<void>(resolve => { accept = resolve; });
+  pc.connection.appUpdateCommand = async command => {
+    if (command.action === "start") await request;
+    return send(command);
+  };
+  const first = fleet.startAll(), second = fleet.startAll();
+  expect(fleet.snapshot()).toMatchObject({ running: true, updatable: 0 });
+  const stop = fleet.stop();
+  accept(); await Promise.all([first, second, stop]);
+  expect(pc.sent).toEqual(["start", "cancel"]);
+  expect(pc.connection.state.appUpdate!.request).toBeNull();
+});

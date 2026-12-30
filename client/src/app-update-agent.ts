@@ -65,7 +65,10 @@ export class AppUpdateAgent {
     this.request = undefined; this.set({ active: false }); this.wake?.();
     void this.updater.cancelInstall();
   }
-  async skip(): Promise<void> { if (this.host) await this.host.appUpdateCommand({ action: "cancel" }); }
+  async skip(): Promise<void> {
+    const request = this.host?.state.appUpdate?.request;
+    if (this.host && request) await this.host.appUpdateCommand({ action: "cancel", requestId: request.id });
+  }
 
   private async run(id: string) {
     const known = this.options.attempts ?? attempts, mine = () => this.request === id;
@@ -155,6 +158,7 @@ export class AppWithoutHost implements AgentHost {
   refreshAppUpdate = async () => this.state.appUpdate;
   appUpdateCommand = async (command: AppUpdateCommand) => {
     const old = this.state.appUpdate;
+    if (command.action === "cancel" && command.requestId && command.requestId !== old.request?.id) return old;
     const appUpdate: AppUpdateView = command.action === "start" ? { ...old, request: old.request ?? { id: crypto.randomUUID() } } : command.action === "cancel" ? { ...old, request: null }
       : { ...old, version: command.report.version, app: command.report, request: command.finished && command.finished === old.request?.id ? null : old.request };
     this.state = { ...this.state, appUpdate }; this.listeners.forEach(listener => listener());

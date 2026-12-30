@@ -115,3 +115,33 @@ test("a phone starts all of them and sees how far they are", async ({ page }) =>
     expect(app.errors).toEqual([]);
   } finally { await app.close(); }
 });
+
+test("Stop on a phone also cancels a computer whose start request is still on the way", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  const app = await updateComputers(page, vite, [{ name: "Desktop" }, { name: "Laptop" }], { phone: true });
+  let release!: () => void;
+  const delayed = new Promise<void>(resolve => { release = resolve; });
+  const starts: string[] = [], cancels: string[] = [];
+  await page.route("**/api/app-update", async route => {
+    const req = route.request();
+    if (req.method() === "POST") {
+      const { action } = req.postDataJSON();
+      if (action === "start" && starts.push(req.url()) === 2) await delayed;
+      if (action === "cancel") cancels.push(req.url());
+    }
+    await route.continue();
+  });
+  try {
+    await waitForClientOnline(page); await openSettings(page);
+    const head = page.locator(".update-computers-head");
+    await head.getByRole("button", { name: "全部更新", exact: true }).click();
+    await expect.poll(() => starts.length).toBe(2);
+    await head.getByRole("button", { name: "停止", exact: true }).click();
+    await expect.poll(() => cancels.length).toBe(1);
+    release();
+    await expect.poll(() => [...cancels].sort()).toEqual([...starts].sort());
+    await expect(head.getByRole("button", { name: "全部更新", exact: true })).toBeVisible();
+    for (const host of app.hosts) expect(await host.request()).toBeUndefined();
+    expect(app.errors).toEqual([]);
+  } finally { release(); await app.close(); }
+});

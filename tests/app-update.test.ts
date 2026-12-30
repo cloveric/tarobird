@@ -144,3 +144,13 @@ it("counts conversations in which a Bot is working", async () => {
   await add("r5", 4, "b", "bot", "streaming"); // its Bot is not running
   expect(await runningConversations(db)).toBe(2);
 });
+
+it("a delayed cancel for one update cannot stop the owner's next request", async () => {
+  const { updates, phone } = service();
+  const first = await updates.command({ action: "start" }, phone);
+  const cancel = { action: "cancel", requestId: first.request!.id };
+  expect((await updates.command(cancel, phone)).request).toBeNull();
+  const next = await updates.command({ action: "start" }, phone);
+  expect(next.request?.id).not.toBe(first.request?.id);
+  expect((await updates.command(cancel, phone)).request).toEqual(next.request);
+});

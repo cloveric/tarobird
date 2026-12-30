@@ -125,3 +125,12 @@ it("updates an App that runs no Host on its computer", async () => {
   expect(calls).toEqual(["check", "check", "download", "install"]);
   await vi.waitFor(() => expect(own.state.appUpdate.request).toBeNull());
 });
+
+it("ignores a late skip for the previous App-only update", async () => {
+  const own = new AppWithoutHost();
+  const first = await own.appUpdateCommand({ action: "start" });
+  const cancel = { action: "cancel" as const, requestId: first.request!.id };
+  expect((await own.appUpdateCommand(cancel)).request).toBeNull();
+  const next = await own.appUpdateCommand({ action: "start" });
+  expect((await own.appUpdateCommand(cancel)).request).toEqual(next.request);
+});

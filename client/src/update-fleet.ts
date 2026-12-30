@@ -71,6 +71,8 @@ export class UpdateFleet {
   private queue = false;
   /** Commands on their way to the other computers. */
   private sending = 0;
+  /** Stop may be pressed before the first reply. Keep the intent until a frame or the POST gives us the request id. */
+  private starting = new Map<string, { connection: FleetConnection; stopped: boolean }>();
   private started = new Map<string, number>();
   private refused = new Map<string, string>();
   private offline = new Map<string, number>();
@@ -111,6 +113,7 @@ export class UpdateFleet {
     const rows = this.hosts.map(host => {
       if (host.connection?.state.status === "online") this.offline.delete(host.id); else if (!this.offline.has(host.id)) this.offline.set(host.id, now);
       const row = computerRow(host, { target, queued: this.queue && host.local, started: this.started.has(host.id), offlineFor: now - (this.offline.get(host.id) ?? now) });
+      if (this.starting.has(host.id) && (row.state === "available" || row.state === "failed")) return { ...row, state: "starting" as const, busy: true };
       const refused = this.refused.get(host.id);
       return refused && row.state === "available" ? { ...row, state: "failed" as const, error: refused } : row;
     });
@@ -121,6 +124,12 @@ export class UpdateFleet {
     };
   }
   private changed(): void {
+    for (const [id, pending] of this.starting) {
+      const request = pending.connection.state.appUpdate?.request;
+      if (!request) continue;
+      this.starting.delete(id);
+      if (pending.stopped) void this.cancel(pending.connection, request.id);
+    }
     const next = this.compute();
     if (JSON.stringify(next) !== JSON.stringify(this.state)) { this.state = next; this.listeners.forEach(listener => listener()); }
     // Only while something is going on: offline time and the hold run out without any message.
@@ -138,11 +147,21 @@ export class UpdateFleet {
   }
   async start(id: string): Promise<void> {
     const host = this.hosts.find(item => item.id === id);
-    if (!host?.connection) return;
-    this.started.set(id, this.now()); this.refused.delete(id);
-    try { await host.connection.appUpdateCommand({ action: "start" }); }
-    catch { this.refused.set(id, "github_update_failed"); }
-    this.changed();
+    if (!host?.connection || this.starting.has(id) || host.connection.state.appUpdate?.request) return;
+    const pending = { connection: host.connection, stopped: false };
+    this.starting.set(id, pending);
+    this.started.set(id, this.now()); this.refused.delete(id); this.changed();
+    try {
+      const view = await host.connection.appUpdateCommand({ action: "start" });
+      if (this.starting.get(id) === pending && pending.stopped && view.request) {
+        this.starting.delete(id);
+        await this.cancel(pending.connection, view.request.id);
+      }
+    } catch { if (!pending.stopped && this.starting.get(id) === pending) this.refused.set(id, "github_update_failed"); }
+    finally {
+      if (this.starting.get(id) === pending) this.starting.delete(id);
+      this.changed();
+    }
   }
   async startAll(): Promise<void> {
     const rows = this.state.rows.filter(row => row.state === "available" || row.state === "failed"), others = rows.filter(row => !row.local), local = rows.find(row => row.local);
@@ -151,15 +170,21 @@ export class UpdateFleet {
     try { await Promise.all(others.map(row => this.start(row.id))); } finally { this.sending--; }
     this.changed();
   }
+  private async cancel(connection: FleetConnection, requestId: string): Promise<void> {
+    await connection.appUpdateCommand({ action: "cancel", requestId }).catch(() => undefined);
+  }
   async skip(id: string): Promise<void> {
     const host = this.hosts.find(item => item.id === id); this.started.delete(id);
     if (host?.local) this.queue = false;
-    if (host?.connection?.state.appUpdate?.request) await host.connection.appUpdateCommand({ action: "cancel" }).catch(() => undefined);
+    const pending = this.starting.get(id);
+    if (pending) pending.stopped = true;
+    else if (host?.connection?.state.appUpdate?.request) await this.cancel(host.connection, host.connection.state.appUpdate.request.id);
     this.changed();
   }
   async stop(): Promise<void> {
     this.queue = false;
-    await Promise.all(this.state.rows.filter(row => row.busy).map(row => this.skip(row.id)));
+    const ids = new Set([...this.starting.keys(), ...this.state.rows.filter(row => row.busy).map(row => row.id)]);
+    await Promise.all([...ids].map(id => this.skip(id)));
     this.changed();
   }
 }

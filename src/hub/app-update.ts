@@ -110,8 +110,9 @@ export class HubAppUpdate {
   async command(raw: unknown, device: { id: string; local(): Promise<boolean> }): Promise<AppUpdateView> {
     const command = appUpdateCommandSchema.parse(raw);
     if (command.action === "start") await this.start();
-    else if (command.action === "cancel") this.request = undefined;
-    else {
+    else if (command.action === "cancel") {
+      if (!command.requestId || command.requestId === this.request?.id) this.request = undefined;
+    } else {
       if (!await device.local()) throw new HubError("local_controller_required", 403);
       this.report = { ...command.report, deviceId: device.id }; this.openingUntil = 0;
       if (this.request && command.finished === this.request.id) this.request = undefined;

@@ -25,7 +25,7 @@ export type AppUpdateReport = z.infer<typeof appUpdateReportSchema>;
 
 export const appUpdateCommandSchema = z.discriminatedUnion("action", [
   z.object({ action: z.literal("start") }).strict(),
-  z.object({ action: z.literal("cancel") }).strict(),
+  z.object({ action: z.literal("cancel"), requestId: requestIdSchema.optional() }).strict(),
   /** Only from the App on this computer. `finished` names the request it is done with. */
   z.object({ action: z.literal("report"), report: appUpdateReportSchema, finished: requestIdSchema.optional() }).strict(),
 ]);
