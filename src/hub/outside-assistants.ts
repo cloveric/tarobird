@@ -1,5 +1,4 @@
 import { createHash, randomBytes, randomInt, timingSafeEqual } from "node:crypto";
-import { Resolver } from "node:dns/promises";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { setTimeout as delay } from "node:timers/promises";
 import { z } from "zod";
@@ -10,6 +9,7 @@ import {
   type AssistantAddress, type AssistantAddressProblem, type AssistantBots, type AssistantKind, type AssistantLevel, type AssistantPermission, type AssistantRequest, type OutsideAssistantsView,
 } from "../client-protocol/outside-assistants.js";
 import type { AuthSession } from "./auth.js";
+import { lookUpName, nameMissing } from "./name-lookup.js";
 import { HubCloudflareTunnel, type HubCloudflareOptions } from "./cloudflare-tunnel.js";
 import type { HubDatabase } from "./database.js";
 import { answerMcp, type McpTool, type McpToolResult } from "./outside-assistant-mcp.js";
@@ -125,20 +125,13 @@ export interface OutsideAssistantsOptions {
   nameCheckMs?: number;
 }
 const DEFAULT: Config = { v: 1, enabled: false, tailscale: false, cloudflare: false };
-/** Asks the name servers themselves. The lookup of the operating system keeps a
- * first "does not exist" long after the name is there, for the browser too. */
-async function lookUp(name: string, signal: AbortSignal): Promise<string[]> {
-  const resolver = new Resolver({ timeout: 3_000, tries: 2 }), cancel = () => resolver.cancel();
-  signal.addEventListener("abort", cancel, { once: true });
-  try { return await resolver.resolve4(name); } finally { signal.removeEventListener("abort", cancel); }
-}
 /** Cloudflare can take minutes to publish the name of a new temporary address.
  * Until then nobody reaches it: the name does not exist, or Cloudflare itself
  * answers 530. Any other failure can be this computer's own network. */
-export async function temporaryAddressExists(origin: string, signal: AbortSignal, resolve = lookUp): Promise<boolean> {
+export async function temporaryAddressExists(origin: string, signal: AbortSignal, resolve = lookUpName): Promise<boolean> {
   let named = false;
   try { named = (await resolve(new URL(origin).hostname, signal)).length > 0; }
-  catch (error) { if (["ENOTFOUND", "ENODATA"].includes((error as NodeJS.ErrnoException).code ?? "")) return false; }
+  catch (error) { if (nameMissing(error)) return false; }
   try {
     const response = await fetch(`${origin}/.well-known/oauth-protected-resource`, { redirect: "manual", signal: AbortSignal.any([signal, AbortSignal.timeout(10_000)]) });
     await response.body?.cancel();
