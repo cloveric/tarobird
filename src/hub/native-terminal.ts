@@ -164,9 +164,16 @@ export function bindWindowsTerminal(child: ChildProcess, shell: string): Promise
   return startup;
 }
 
+/** The environment of a terminal shell. macOS gives an App opened from the Finder no locale at all; without one,
+ * zsh echoes a typed "中文" as raw bytes. A locale the user has set is left alone. */
+export function terminalEnvironment(base: NodeJS.ProcessEnv = process.env, platform: NodeJS.Platform = process.platform): NodeJS.ProcessEnv {
+  const env: NodeJS.ProcessEnv = { ...base, TERM: "xterm-256color", COLORTERM: "truecolor" };
+  return platform === "darwin" && !env.LC_ALL && !env.LC_CTYPE && !env.LANG ? { ...env, LC_CTYPE: "en_US.UTF-8" } : env;
+}
+
 export async function spawnNativeTerminal(options: NativeTerminalOptions): Promise<TerminalProcessHandle | undefined> {
   const { command, args, label, cols, rows, cwd } = options;
-  const env = { ...process.env, TERM: "xterm-256color", COLORTERM: "truecolor", ...options.env };
+  const env = { ...terminalEnvironment(), ...options.env };
 
   try {
     if (process.platform === "win32") {

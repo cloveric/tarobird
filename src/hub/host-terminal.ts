@@ -26,7 +26,7 @@ import { killProcessTree } from "../codex/process-tree.js";
 import { loadInstanceConfig, resolveInstanceWorkspacePath } from "../state/instance-config.js";
 import { hashSecret, type AuthSession, type HubAuth } from "./auth.js";
 import { HubError, type Device, type HubStore } from "./store.js";
-import { createBufferedProcessEmitter, MAX_SCROLLBACK_BYTES, spawnNativeTerminal, type TerminalProcessHandle } from "./native-terminal.js";
+import { createBufferedProcessEmitter, MAX_SCROLLBACK_BYTES, spawnNativeTerminal, terminalEnvironment, type TerminalProcessHandle } from "./native-terminal.js";
 
 export type { TerminalProcessHandle } from "./native-terminal.js";
 
@@ -300,9 +300,7 @@ export async function trySpawnPtyScript(cwd: string, cols: number, rows: number)
   if (!python3) return undefined;
   const { command, args, label } = defaultShell(process.platform);
   const env = {
-    ...process.env,
-    TERM: "xterm-256color",
-    COLORTERM: "truecolor",
+    ...terminalEnvironment(),
     COLUMNS: String(cols),
     LINES: String(rows),
   };
@@ -356,9 +354,7 @@ export async function trySpawnPtyScript(cwd: string, cols: number, rows: number)
 export async function spawnPipeShell(cwd: string, cols: number, rows: number): Promise<TerminalProcessHandle> {
   const { command, label } = defaultShell(process.platform);
   const env = {
-    ...process.env,
-    TERM: "xterm-256color",
-    COLORTERM: "truecolor",
+    ...terminalEnvironment(),
     COLUMNS: String(cols),
     LINES: String(rows),
   };
