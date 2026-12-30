@@ -103,7 +103,7 @@ function AddressRow({ address, busy, online, run, openNetwork }: { address: Assi
   const turn = (on: boolean) => { if (way === "tailscale" || way === "cloudflare") void run({ action: "address", way, on }, `address:${way}`); };
   const working = busy === `address:${way}`, starting = state === "starting";
   const detail = way === "tailscale" ? t("用 Tailscale 自带的公网入口（Funnel），只开放这一个地址")
-    : way === "cloudflare" ? t("什么都没有也能用；重启后地址会变，要重新连接") : way === "local" ? t("给这台电脑上的 Claude Code、Codex、Cursor 用") : "";
+    : way === "cloudflare" ? t("不用账号；新地址要等几分钟才能用，重启后会变，要重新连接") : way === "local" ? t("给这台电脑上的 Claude Code、Codex、Cursor 用") : "";
   return <li className="oa-row" data-way={way} data-state={state}>
     <span className="oa-tile" aria-hidden="true"><Icon size={18}/></span>
     <span className="oa-row-text">

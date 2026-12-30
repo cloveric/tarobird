@@ -9984,7 +9984,7 @@
   "有 Bot 已被删除，请重新选择。": "One of these Bots was deleted. Choose again.",
   "外部助手已关闭，请先打开开关。": "Outside assistants are off. Turn them on first.",
   "用 Tailscale 自带的公网入口（Funnel），只开放这一个地址": "Uses Tailscale's own public access (Funnel) for this one address only",
-  "什么都没有也能用；重启后地址会变，要重新连接": "Works without any setup. The address changes after a restart, so you connect again",
+  "不用账号；新地址要等几分钟才能用，重启后会变，要重新连接": "No account needed. A new address takes a few minutes to work and changes after a restart, so you connect again",
   "给这台电脑上的 Claude Code、Codex、Cursor 用": "For Claude Code, Codex and Cursor on this computer",
   "固定地址": "Fixed",
   "临时地址": "Temporary",
