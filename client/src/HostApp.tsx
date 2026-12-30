@@ -51,7 +51,7 @@ import { defaultDeviceName } from "./device-presentation.js";
 import { canOfferDesktopJoin, readDesktopJoinIntent, writeDesktopJoinIntent, type DesktopJoinIntent } from "./desktop-join-intent.js";
 import { electronBridge, invoke, isDesktop, isElectron } from "./desktop-bridge.js";
 import { buildTrayActivity, currentTrayConversation, type TrayConversationTarget, type TrayReplyAuthors } from "./windows-tray-activity.js";
-import { DesktopUpdateNotice, startDesktopUpdateChecks } from "./DesktopUpdates.js";
+import { DesktopUpdateNotice, startDesktopUpdateChecks, useComputerUpdates, type UpdateHost } from "./DesktopUpdates.js";
 import { maintainSystemPush } from "./system-push.js";
 import { maintainUnifiedPush, migrateLegacyUnifiedPush } from "./unifiedpush.js";
 import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ComponentProps, type ComponentType, type ReactNode, type RefObject } from "react";
@@ -1206,6 +1206,10 @@ function HostAppSession({ Workspace, Pairing }: HostAppProps) {
   // One calendar, whichever Host the open conversation runs on.
   const calendarHosts = useMemo((): CalendarHost[] => allHosts.flatMap(({ host, connection }) => connection && host.state === "ready" && !connection.identity.pendingPairing && !networkHostBlocked({ host, connection }, localHostKey)
     ? [{ id: host.id, name: host.name, connection, local: isDesktop() && !!localHostKey && host.publicKey === localHostKey }] : []), [allHosts, localHostKey]);
+  // 「全部更新」: every computer whose owner this is, also while it is switched off.
+  const updateHosts = useMemo((): UpdateHost[] => allHosts.flatMap(({ host, connection }) => host.state === "ready" && !connection?.identity.pendingPairing && !networkHostBlocked({ host, connection }, localHostKey)
+    && (connection?.state.user?.role ?? "owner") === "owner" ? [{ id: host.id, name: host.name, local: isDesktop() && !!localHostKey && host.publicKey === localHostKey, ...(connection ? { connection } : {}) }] : []), [allHosts, localHostKey]);
+  useComputerUpdates(updateHosts, !localHostKey);
   const openLibraryFile = async (target: WorkbenchLibraryHost, file: WorkbenchFileTarget) => {
     const valid = () => entriesRef.current.some(entry => entry.host.id === target.id && entry.host.state === "ready"
       && entry.connection === target.connection && !networkHostBlocked(entry, localHostKey))

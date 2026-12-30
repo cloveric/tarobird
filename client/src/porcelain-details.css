@@ -312,7 +312,7 @@
 :root:is(:not([data-palette]),[data-palette^=white-],[data-palette=mono]) .message-grants-self{color:var(--muted)}
 :root:is(:not([data-palette]),[data-palette^=white-],[data-palette=mono]) :is(.device-id,.device-facts code){font-family:var(--font-mono);font-size:12px;color:var(--muted)}
 @media(min-width:761px) and (hover:hover) and (pointer:fine){
-  :root:is(:not([data-palette]),[data-palette^=white-],[data-palette=mono]) .settings-content button:not(.icon-button,[role=switch],.model-brand-toggle,.network-settings-option,.network-member,.network-add-row,.network-option,.network-danger-button,.settings-help>summary){min-height:36px}
+  :root:is(:not([data-palette]),[data-palette^=white-],[data-palette=mono]) .settings-content button:not(.icon-button,[role=switch],.model-brand-toggle,.network-settings-option,.network-member,.network-add-row,.network-option,.network-danger-button,.update-computer-link,.settings-help>summary){min-height:36px}
   :root:is(:not([data-palette]),[data-palette^=white-],[data-palette=mono]) .settings-content .device-row button{min-height:32px}
   :root:is(:not([data-palette]),[data-palette^=white-],[data-palette=mono]) .settings-content select{min-height:36px}
 }
