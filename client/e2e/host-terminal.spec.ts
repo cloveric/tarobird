@@ -107,8 +107,27 @@ test("TerminalPanel only sends Ctrl+C when the Host reports interrupt support", 
   ]);
 });
 
-test("a computer that may switch the terminal on does so from the panel, for itself only", async ({ page }) => {
-  await page.goto(url("?setup=1"));
+test("opening the terminal for the first time starts it at once, for this computer only", async ({ page }) => {
+  await page.goto(url("?setup=first"));
+  const panel = page.getByRole("complementary", { name: "主机终端", exact: true });
+  await expect(panel.getByRole("tab", { name: "zsh #1" })).toBeVisible();
+  await expect(panel.getByRole("button", { name: "开启终端", exact: true })).toHaveCount(0);
+  expect(await page.evaluate(() => (window as any).terminalFixture.state.configured)).toMatchObject([
+    { expectedRevision: 0, enabled: true, grants: [{ deviceId: "dev_mac" }] },
+  ]);
+});
+
+test("the first opening asks when an outside assistant would get the terminal too", async ({ page }) => {
+  await page.goto(url("?setup=assistant"));
+  const panel = page.getByRole("complementary", { name: "主机终端", exact: true });
+  await expect(panel.getByText("有完全权限的外部助手（Muse）也能在这里运行命令")).toBeVisible();
+  expect(await page.evaluate(() => (window as any).terminalFixture.state.configured)).toEqual([]);
+  await panel.getByRole("button", { name: "开启终端", exact: true }).click();
+  await expect(panel.getByRole("tab", { name: "zsh #1" })).toBeVisible();
+});
+
+test("a terminal that was switched off asks before it comes back, for this computer only", async ({ page }) => {
+  await page.goto(url("?setup=off"));
   const panel = page.getByRole("complementary", { name: "主机终端", exact: true });
   const configured = () => page.evaluate(() => (window as any).terminalFixture.state.configured);
   await expect(panel.getByRole("heading", { name: "在这台电脑上使用终端", exact: true })).toBeVisible();

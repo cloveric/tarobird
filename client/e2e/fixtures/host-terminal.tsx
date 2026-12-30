@@ -75,6 +75,7 @@ const listeners = new Set<() => void>();
 let snapshot = {
   status: fixtureState.status,
   hostTerminalAvailable: fixtureState.hostTerminalAvailable,
+  outsideAssistantsAvailable: true,
   user: { id: "owner", name: "Owner", role: "owner" as const },
 };
 
@@ -82,15 +83,17 @@ const notify = () => {
   snapshot = {
     status: fixtureState.status,
     hostTerminalAvailable: fixtureState.hostTerminalAvailable,
+    outsideAssistantsAvailable: true,
     user: { id: "owner", name: "Owner", role: "owner" as const },
   };
   for (const l of listeners) l();
 };
 
-/** The terminal is off, and another computer still has a grant from before it was switched off. */
-const setup = new URLSearchParams(location.search).get("setup") === "1";
+/** "first": nobody has touched the terminal setting; "assistant" is the same with a fully trusted outside assistant. "off": it was switched off, and another computer still has a
+ * grant from before that. */
+const setup = new URLSearchParams(location.search).get("setup");
 if (setup) fixtureState.statusData = { ...fixtureState.statusData, enabled: false, allowed: false,
-  policy: { revision: 4, enabled: false, grants: [{ deviceId: "dev_win", publicKey: PUB_B }] } };
+  policy: setup !== "off" ? { revision: 0, enabled: false, grants: [] } : { revision: 4, enabled: false, grants: [{ deviceId: "dev_win", publicKey: PUB_B }] } };
 
 let seqCounter = 0;
 
@@ -100,6 +103,11 @@ const fakeConnection = {
   subscribe(listener: () => void) {
     listeners.add(listener);
     return () => listeners.delete(listener);
+  },
+  async outsideAssistants() {
+    return { v: 1, enabled: true, addresses: [], requests: [], assistants: [
+      { id: "a1", name: "Muse", kind: "muse", returnsTo: "", level: setup === "assistant" ? "full" : "work", bots: "all", createdAt: 1 },
+    ] };
   },
   async terminalStatus(): Promise<TerminalStatus> {
     if (fixtureState.failStatusLoad) throw new HubHttpError(503, "unavailable");

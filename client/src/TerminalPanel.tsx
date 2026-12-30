@@ -98,7 +98,7 @@ export function TerminalPanel({
   visible: boolean;
   /** The side panel's own tab row, drawn above the terminal. */
   tabRow?: ReactNode;
-  /** False until this computer is granted the terminal; the panel then offers to switch it on. */
+  /** False until this computer is granted the terminal; opening the panel for the first time grants it. */
   allowed?: boolean;
   onAllowed?: () => void;
   onUnauthorized?: () => void;
@@ -463,7 +463,7 @@ export function TerminalPanel({
     <aside ref={panel} id={panelId} className="terminal-panel conversation-side-panel" aria-label={t("主机终端")} hidden={!visible}>
       {tabRow}
       <SidePanelResize panel={panel} visible={visible} controls={panelId} label={t("调整终端面板宽度")}/>
-      {!allowed ? <TerminalSetup connection={connection} online={online} onAllowed={onAllowed}/> : <>
+      {!allowed ? <TerminalSetup connection={connection} visible={visible} online={online} onAllowed={onAllowed}/> : <>
       <header className="terminal-strip">
         <div className="terminal-tabs" role="tablist" aria-label={t("终端标签页")}>
           {tabs.map((tab) => {
@@ -584,14 +584,29 @@ export function TerminalPanel({
 }
 
 /** Shown on the Host's own desktop App before the terminal is switched on. It grants this computer only. */
-function TerminalSetup({ connection, online, onAllowed }: { connection: HubConnection; online: boolean; onAllowed?: () => void }) {
+/** The first time someone opens the terminal it is switched on for this computer without another question. It asks
+ * when the setting was changed before (revision above 0: somebody chose "off" or left this computer out), and when
+ * an outside assistant has full access, because the same switch lets that assistant run commands here. */
+function TerminalSetup({ connection, visible, online, onAllowed }: { connection: HubConnection; visible: boolean; online: boolean; onAllowed?: () => void }) {
   const [busy, setBusy] = useState(false);
+  const [ask, setAsk] = useState(false);
+  const [assistants, setAssistants] = useState<string[]>([]);
   const [error, setError] = useState("");
-  const enable = async () => {
+  const opened = useRef(false);
+  const enable = async (asked: boolean) => {
     setBusy(true);
     setError("");
     try {
       const { policy, devices } = await connection.terminalStatus();
+      if (!asked) {
+        const outside = connection.state.outsideAssistantsAvailable ? await connection.outsideAssistants() : undefined;
+        const names = outside?.enabled ? outside.assistants.filter((entry) => entry.level === "full").map((entry) => entry.name) : [];
+        setAssistants(names);
+        if (policy?.revision || names.length) {
+          setAsk(true);
+          return;
+        }
+      }
       const own = devices?.find((device) => device.id === connection.identity.deviceId);
       if (!policy || !own) throw new Error("terminal_controller_missing");
       // Grants kept from before the terminal was switched off would come back with it; only this computer was asked for.
@@ -604,17 +619,26 @@ function TerminalSetup({ connection, online, onAllowed }: { connection: HubConne
       });
       onAllowed?.();
     } catch {
+      setAsk(true);
       setError(t("终端未能开启，请重试。"));
     } finally {
       setBusy(false);
     }
   };
+  useEffect(() => {
+    if (!visible || !online || opened.current) return;
+    opened.current = true;
+    void enable(false);
+  }, [visible, online]);
+  if (!ask) return null;
   return (
     <div className="terminal-setup">
       <h3>{t("在这台电脑上使用终端")}</h3>
-      <p>{t("命令直接在这台电脑上运行，权限和系统自带的终端一样。只对这台电脑开启，可随时在「设置 → 安全」里关掉。")}</p>
+      <p>{assistants.length
+        ? t("命令直接在这台电脑上运行，权限和系统自带的终端一样。开启后，有完全权限的外部助手（{0}）也能在这里运行命令。可随时在「设置 → 安全」里关掉。", assistants.join(t("、")))
+        : t("命令直接在这台电脑上运行，权限和系统自带的终端一样。只对这台电脑开启，可随时在「设置 → 安全」里关掉。")}</p>
       {error && <p className="terminal-setup-error" role="alert">{error}</p>}
-      <button type="button" className="primary" disabled={busy || !online} onClick={() => void enable()}>{t("开启终端")}</button>
+      <button type="button" className="primary" disabled={busy || !online} onClick={() => void enable(true)}>{t("开启终端")}</button>
     </div>
   );
 }
@@ -749,7 +773,7 @@ export function HostTerminalSettings({
         <div>
           <strong>{t("主机终端")}</strong>
           <p className="settings-note muted">
-            {t("默认关闭。开启后仅被授权的电脑设备可在对话工作区中打开主机 Shell，所有开启和关闭记录均写入审计日志。")}
+            {t("第一次在侧边栏打开终端时，会为这台电脑开启；其他电脑要在这里授权才能使用。所有开启和关闭记录均写入审计日志。")}
           </p>
         </div>
         <label className="terminal-settings-toggle">
