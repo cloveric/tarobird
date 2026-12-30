@@ -115,11 +115,11 @@
   .oa-row { gap: 12px; padding: 12px 14px; }
   .oa-row-text > code { white-space: normal; overflow-wrap: anywhere; }
   .oa-row-text wbr { display: inline; }
+  .oa-row-actions { flex-direction: column; align-items: stretch; gap: 4px; }
+  .oa-row-actions > .oa-ready { display: none; }
   .oa-own-form { padding-inline-start: 0; }
   .oa-own-form > input { flex-basis: 100%; min-height: 44px; height: 44px; font-size: 16px; }
   .oa-own-buttons { flex: 1 1 100%; justify-content: flex-end; }
-  .oa-row-actions { flex-direction: column; align-items: stretch; gap: 4px; }
-  .oa-row-actions > .oa-ready { display: none; }
   .oa-row[data-state=ready] .oa-row-text > strong::after { content: ""; flex: none; width: 7px; height: 7px; border-radius: 50%; background: var(--green); }
   .oa-card > li + li::before { inset-inline-start: 60px; }
   .oa-choices { grid-template-columns: repeat(2, minmax(0, 1fr)); }
