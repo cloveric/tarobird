@@ -1,11 +1,12 @@
-import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type KeyboardEvent } from "react";
-import { Plus, Terminal as TerminalIcon, Trash2, X } from "lucide-react";
+import { useCallback, useEffect, useId, useMemo, useRef, useState, useSyncExternalStore, type KeyboardEvent, type ReactNode } from "react";
+import { Plus, Trash2, X } from "lucide-react";
 import type { TerminalPolicy, TerminalSessionInfo, TerminalStatus } from "../../src/client-protocol/host-terminal.js";
 import type { HubConnection } from "./connection.js";
 import { HubHttpError } from "./http-error.js";
 import { t, useLocale } from "./i18n.js";
 import { platformName } from "./SettingsParts.js";
-import { parseAnsiOutput, type AnsiSegment } from "./terminal-ansi.js";
+import { SidePanelResize } from "./SidePanelResize.js";
+import { appendTerminalOutput, clearTerminalOutput, parseAnsiOutput, terminalWidthMark, type AnsiSegment } from "./terminal-ansi.js";
 import "./terminal.css";
 
 export { parseAnsiOutput, type AnsiSegment };
@@ -86,19 +87,28 @@ export function TerminalPanel({
   conversationId,
   hostName,
   visible,
-  close,
+  tabRow,
+  allowed = true,
+  onAllowed,
   onUnauthorized,
 }: {
   connection: HubConnection;
   conversationId: string;
   hostName: string;
   visible: boolean;
-  close: () => void;
+  /** The side panel's own tab row, drawn above the terminal. */
+  tabRow?: ReactNode;
+  /** False until this computer is granted the terminal; opening the panel for the first time grants it. */
+  allowed?: boolean;
+  onAllowed?: () => void;
   onUnauthorized?: () => void;
 }) {
   useLocale();
   const connectionState = useSyncExternalStore((notify) => connection.subscribe(notify), () => connection.state);
   const online = connectionState.status === "online";
+  const shown = visible && allowed;
+  const panel = useRef<HTMLElement>(null);
+  const panelId = useId();
   const hostScope = connection.identity.hubPublicKey ?? "";
 
   const [tabsState, setTabsState] = useState<ScopedTabsState>(() => ({
@@ -181,13 +191,13 @@ export function TerminalPanel({
   }, [connection, conversationId, onUnauthorized]);
 
   useEffect(() => {
-    if (!visible || !online) return;
+    if (!shown || !online) return;
     void refreshTabs(true);
-  }, [visible, online, conversationId, refreshTabs]);
+  }, [shown, online, conversationId, refreshTabs]);
 
   // Keep PTY dimensions synced with the rendered panel container.
   useEffect(() => {
-    if (!visible) return;
+    if (!shown) return;
     const node = screenRef.current;
     if (!node) return;
     let timer: ReturnType<typeof setTimeout> | undefined;
@@ -202,7 +212,9 @@ export function TerminalPanel({
       const token = `${next.cols}x${next.rows}`;
       if (lastSizeRef.current[key] === token) return;
       lastSizeRef.current[key] = token;
-      void connection.terminalResize(activeTabId, next.cols, next.rows).catch((cause) => {
+      void connection.terminalResize(activeTabId, next.cols, next.rows).then(() => {
+        setBuffers((old) => ({ ...old, [key]: appendTerminalOutput(old[key] ?? "", terminalWidthMark(next.cols)) }));
+      }).catch((cause) => {
         if (lastSizeRef.current[key] === token) delete lastSizeRef.current[key];
         if (isAuthError(cause)) onUnauthorized?.();
       });
@@ -219,15 +231,16 @@ export function TerminalPanel({
       if (timer) clearTimeout(timer);
       observer.disconnect();
     };
-  }, [visible, activeTab?.id, activeTab?.running, online, connection, hostScope, onUnauthorized]);
+  }, [shown, activeTab?.id, activeTab?.running, online, connection, hostScope, onUnauthorized]);
 
   // Stream output for the active tab while panel is visible; hiding panel aborts
   // the in-flight long-poll immediately without stopping the Host shell.
   useEffect(() => {
-    if (!visible || !activeTab || !activeTab.running || !online) return;
+    if (!shown || !activeTab || !activeTab.running || !online) return;
     const controller = new AbortController();
     let cancelled = false;
     const termId = activeTab.id;
+    const openedWidth = terminalWidthMark(activeTab.cols);
     const key = bufferKey(termId);
     const targetConnection = connection;
     const targetConversationId = conversationId;
@@ -241,7 +254,7 @@ export function TerminalPanel({
           if (out.chunks.length > 0) {
             seqRef.current[key] = out.seq;
             const appended = out.chunks.map((c) => c.data).join("");
-            setBuffers((old) => ({ ...old, [key]: ((old[key] ?? "") + appended).slice(-120_000) }));
+            setBuffers((old) => ({ ...old, [key]: appendTerminalOutput(old[key] ?? openedWidth, appended) }));
           }
           setTabsState((prev) => {
             if (prev.connection !== targetConnection || prev.conversationId !== targetConversationId) return prev;
@@ -283,13 +296,26 @@ export function TerminalPanel({
       cancelled = true;
       controller.abort();
     };
-  }, [visible, activeTab?.id, activeTab?.running, online, connection, conversationId, hostScope, onUnauthorized]);
+  }, [shown, activeTab?.id, activeTab?.running, online, connection, conversationId, hostScope, onUnauthorized]);
+
+  const clearOutput = (termId: string) => {
+    const key = bufferKey(termId);
+    setBuffers((old) => ({ ...old, [key]: clearTerminalOutput(old[key] ?? "") }));
+  };
 
   const activeBuffer = activeTab ? (buffers[bufferKey(activeTab.id)] ?? "") : "";
 
   useEffect(() => {
     if (screenRef.current) screenRef.current.scrollTop = screenRef.current.scrollHeight;
   }, [activeBuffer, activeTab?.id]);
+
+  // Typing can start at once, unless the user is already writing somewhere else.
+  const activeTabId = activeTab?.id;
+  useEffect(() => {
+    if (!shown || !activeTabId) return;
+    const focused = document.activeElement;
+    if (!focused || focused === document.body || panel.current?.contains(focused)) inputRef.current?.focus({ preventScroll: true });
+  }, [shown, activeTabId]);
 
   const createTab = async () => {
     if (busy || !conversationId || !online) return;
@@ -425,81 +451,62 @@ export function TerminalPanel({
       void sendRaw("\x04");
     } else if (event.ctrlKey && event.key.toLowerCase() === "l") {
       event.preventDefault();
-      if (activeTab) setBuffers((old) => ({ ...old, [bufferKey(activeTab.id)]: "" }));
+      if (activeTab) clearOutput(activeTab.id);
     }
   };
 
   const rendered = useMemo(() => parseAnsiOutput(activeBuffer), [activeBuffer]);
 
+  const folder = activeTab?.cwd.split(/[\\/]/).filter(Boolean).at(-1);
+
   return (
-    <aside className="terminal-panel conversation-side-panel" aria-label={t("主机终端")} hidden={!visible}>
-      <header className="terminal-header">
-        <div className="terminal-heading">
-          <TerminalIcon size={16} aria-hidden="true" />
-          <strong>{t("终端")}</strong>
-          <span className="terminal-host-badge">{hostName}</span>
+    <aside ref={panel} id={panelId} className="terminal-panel conversation-side-panel" aria-label={t("主机终端")} hidden={!visible}>
+      {tabRow}
+      <SidePanelResize panel={panel} visible={visible} controls={panelId} label={t("调整终端面板宽度")}/>
+      {!allowed ? <TerminalSetup connection={connection} visible={visible} online={online} onAllowed={onAllowed}/> : <>
+      <header className="terminal-strip">
+        <div className="terminal-tabs" role="tablist" aria-label={t("终端标签页")}>
+          {tabs.map((tab) => {
+            const selected = tab.id === activeTab?.id;
+            return (
+              <div key={tab.id} className={`terminal-tab${selected ? " is-active" : ""}`}>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={selected}
+                  className="terminal-tab-select"
+                  onClick={() => setTabsState((prev) => prev.connection === connection && prev.conversationId === conversationId ? { ...prev, activeId: tab.id } : prev)}
+                >
+                  <span>{tab.title}</span>
+                </button>
+                <button
+                  type="button"
+                  className="terminal-tab-close"
+                  disabled={!!closingIds[tab.id]}
+                  aria-label={t("关闭并结束 {0}", tab.title)}
+                  title={t("关闭标签页并结束该终端")}
+                  onClick={() => void closeTab(tab.id)}
+                >
+                  <X size={12} />
+                </button>
+              </div>
+            );
+          })}
         </div>
-        <div className="terminal-header-actions">
-          <button
-            type="button"
-            className="icon-button"
-            aria-label={t("新建终端")}
-            title={t("新建终端")}
-            disabled={busy || !online}
-            onClick={() => void createTab()}
-          >
-            <Plus size={16} />
-          </button>
-          <button
-            type="button"
-            className="icon-button"
-            aria-label={t("隐藏终端面板")}
-            title={t("隐藏面板（终端继续在后台运行）")}
-            onClick={close}
-          >
-            <X size={16} />
-          </button>
-        </div>
+        <button
+          type="button"
+          className="icon-button terminal-new"
+          aria-label={t("新建终端")}
+          title={t("新建终端")}
+          disabled={busy || !online}
+          onClick={() => void createTab()}
+        >
+          <Plus size={16} />
+        </button>
+        <span className="terminal-place" title={activeTab ? `${hostName} · ${activeTab.cwd}` : hostName}>
+          {activeTab && !activeTab.running ? t("已退出 ({0})", activeTab.exitCode ?? 0) : [hostName, folder].filter(Boolean).join(" · ")}
+        </span>
       </header>
-
-      <div className="terminal-tabs" role="tablist" aria-label={t("终端标签页")}>
-        {tabs.map((tab) => {
-          const selected = tab.id === activeTab?.id;
-          return (
-            <div key={tab.id} className={`terminal-tab${selected ? " is-active" : ""}`}>
-              <button
-                type="button"
-                role="tab"
-                aria-selected={selected}
-                className="terminal-tab-select"
-                onClick={() => setTabsState((prev) => prev.connection === connection && prev.conversationId === conversationId ? { ...prev, activeId: tab.id } : prev)}
-              >
-                <i className={`terminal-tab-dot ${tab.running ? "is-live" : "is-exited"}`} aria-hidden="true" />
-                <span>{tab.title}</span>
-              </button>
-              <button
-                type="button"
-                className="terminal-tab-close"
-                disabled={!!closingIds[tab.id]}
-                aria-label={t("关闭并结束 {0}", tab.title)}
-                title={t("关闭标签页并结束该终端")}
-                onClick={() => void closeTab(tab.id)}
-              >
-                <X size={12} />
-              </button>
-            </div>
-          );
-        })}
-      </div>
-
-      {activeTab && (
-        <div className="terminal-meta">
-          <span className="terminal-cwd" title={activeTab.cwd}>{activeTab.cwd}</span>
-          <span className="terminal-state">
-            {activeTab.running ? t("运行中") : t("已退出 ({0})", activeTab.exitCode ?? 0)}
-          </span>
-        </div>
-      )}
 
       {error && <p className="terminal-error" role="alert">{error}</p>}
 
@@ -543,7 +550,7 @@ export function TerminalPanel({
             type="text"
             className="terminal-input"
             aria-label={t("终端命令输入")}
-            placeholder={activeTab.running ? t(supportsInterrupt ? "输入命令，按回车执行（Ctrl+C 中断）" : "输入命令，按回车执行") : t("此终端已退出")}
+            placeholder={activeTab.running ? t("输入命令，按回车执行") : t("此终端已退出")}
             disabled={!activeTab.running || !online}
             value={commandInput}
             onChange={(e) => setCommandInput(e.target.value)}
@@ -565,13 +572,74 @@ export function TerminalPanel({
             className="icon-button"
             aria-label={t("清空输出")}
             title={t("清空输出")}
-            onClick={() => setBuffers((old) => ({ ...old, [bufferKey(activeTab.id)]: "" }))}
+            onClick={() => clearOutput(activeTab.id)}
           >
             <Trash2 size={14} />
           </button>
         </div>
       )}
+      </>}
     </aside>
+  );
+}
+
+/** Shown on the Host's own desktop App before the terminal is switched on. It grants this computer only. */
+/** The first time someone opens the terminal it is switched on for this computer without another question. It asks
+ * when the setting was changed before (revision above 0: somebody chose "off" or left this computer out), and when
+ * an outside assistant has full access, because the same switch lets that assistant run commands here. */
+function TerminalSetup({ connection, visible, online, onAllowed }: { connection: HubConnection; visible: boolean; online: boolean; onAllowed?: () => void }) {
+  const [busy, setBusy] = useState(false);
+  const [ask, setAsk] = useState(false);
+  const [assistants, setAssistants] = useState<string[]>([]);
+  const [error, setError] = useState("");
+  const opened = useRef(false);
+  const enable = async (asked: boolean) => {
+    setBusy(true);
+    setError("");
+    try {
+      const { policy, devices } = await connection.terminalStatus();
+      if (!asked) {
+        const outside = connection.state.outsideAssistantsAvailable ? await connection.outsideAssistants() : undefined;
+        const names = outside?.enabled ? outside.assistants.filter((entry) => entry.level === "full").map((entry) => entry.name) : [];
+        setAssistants(names);
+        if (policy?.revision || names.length) {
+          setAsk(true);
+          return;
+        }
+      }
+      const own = devices?.find((device) => device.id === connection.identity.deviceId);
+      if (!policy || !own) throw new Error("terminal_controller_missing");
+      // Grants kept from before the terminal was switched off would come back with it; only this computer was asked for.
+      const others = policy.enabled ? policy.grants.filter((grant) => grant.deviceId !== own.id) : [];
+      await connection.terminalConfigure({
+        expectedRevision: policy.revision,
+        enabled: true,
+        grants: [...others, { deviceId: own.id, publicKey: own.publicKey }],
+        requestId: crypto.randomUUID(),
+      });
+      onAllowed?.();
+    } catch {
+      setAsk(true);
+      setError(t("终端未能开启，请重试。"));
+    } finally {
+      setBusy(false);
+    }
+  };
+  useEffect(() => {
+    if (!visible || !online || opened.current) return;
+    opened.current = true;
+    void enable(false);
+  }, [visible, online]);
+  if (!ask) return null;
+  return (
+    <div className="terminal-setup">
+      <h3>{t("在这台电脑上使用终端")}</h3>
+      <p>{assistants.length
+        ? t("命令直接在这台电脑上运行，权限和系统自带的终端一样。开启后，有完全权限的外部助手（{0}）也能在这里运行命令。可随时在「设置 → 安全」里关掉。", assistants.join(t("、")))
+        : t("命令直接在这台电脑上运行，权限和系统自带的终端一样。只对这台电脑开启，可随时在「设置 → 安全」里关掉。")}</p>
+      {error && <p className="terminal-setup-error" role="alert">{error}</p>}
+      <button type="button" className="primary" disabled={busy || !online} onClick={() => void enable(true)}>{t("开启终端")}</button>
+    </div>
   );
 }
 
@@ -705,7 +773,7 @@ export function HostTerminalSettings({
         <div>
           <strong>{t("主机终端")}</strong>
           <p className="settings-note muted">
-            {t("默认关闭。开启后仅被授权的电脑设备可在对话工作区中打开主机 Shell，所有开启和关闭记录均写入审计日志。")}
+            {t("第一次在侧边栏打开终端时，会为这台电脑开启；其他电脑要在这里授权才能使用。所有开启和关闭记录均写入审计日志。")}
           </p>
         </div>
         <label className="terminal-settings-toggle">

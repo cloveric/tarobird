@@ -107,6 +107,46 @@ test("TerminalPanel only sends Ctrl+C when the Host reports interrupt support", 
   ]);
 });
 
+test("opening the terminal for the first time starts it at once, for this computer only", async ({ page }) => {
+  await page.goto(url("?setup=first"));
+  const panel = page.getByRole("complementary", { name: "主机终端", exact: true });
+  await expect(panel.getByRole("tab", { name: "zsh #1" })).toBeVisible();
+  await expect(panel.getByRole("button", { name: "开启终端", exact: true })).toHaveCount(0);
+  expect(await page.evaluate(() => (window as any).terminalFixture.state.configured)).toMatchObject([
+    { expectedRevision: 0, enabled: true, grants: [{ deviceId: "dev_mac" }] },
+  ]);
+});
+
+test("the first opening asks when an outside assistant would get the terminal too", async ({ page }) => {
+  await page.goto(url("?setup=assistant"));
+  const panel = page.getByRole("complementary", { name: "主机终端", exact: true });
+  await expect(panel.getByText("有完全权限的外部助手（Muse）也能在这里运行命令")).toBeVisible();
+  expect(await page.evaluate(() => (window as any).terminalFixture.state.configured)).toEqual([]);
+  await panel.getByRole("button", { name: "开启终端", exact: true }).click();
+  await expect(panel.getByRole("tab", { name: "zsh #1" })).toBeVisible();
+});
+
+test("a terminal that was switched off asks before it comes back, for this computer only", async ({ page }) => {
+  await page.goto(url("?setup=off"));
+  const panel = page.getByRole("complementary", { name: "主机终端", exact: true });
+  const configured = () => page.evaluate(() => (window as any).terminalFixture.state.configured);
+  await expect(panel.getByRole("heading", { name: "在这台电脑上使用终端", exact: true })).toBeVisible();
+  // Nothing starts before the button is pressed.
+  await expect(panel.getByRole("tab")).toHaveCount(0);
+  expect(await configured()).toEqual([]);
+
+  await page.evaluate(() => (window as any).terminalFixture.setFailStatusLoad(true));
+  await panel.getByRole("button", { name: "开启终端", exact: true }).click();
+  await expect(panel.getByRole("alert")).toHaveText("终端未能开启，请重试。");
+  expect(await configured()).toEqual([]);
+
+  await page.evaluate(() => (window as any).terminalFixture.setFailStatusLoad(false));
+  await panel.getByRole("button", { name: "开启终端", exact: true }).click();
+  await expect(panel.getByRole("tab", { name: "zsh #1" })).toBeVisible();
+  // The other computer's old grant does not come back with it.
+  expect(await configured()).toMatchObject([{ expectedRevision: 4, enabled: true, grants: [{ deviceId: "dev_mac" }] }]);
+});
+
 test("HostTerminalSettings subscribes to connection status, formats platformName, excludes ungranted mobile devices, surfaces load errors, and reports busy state", async ({ page }) => {
   await page.setViewportSize({ width: 1100, height: 700 });
   await page.goto(url());
@@ -205,7 +245,7 @@ async function setupRealHubWithTerminalGrant() {
   };
 }
 
-test("Workspace Rail and Terminal panel stay mutually exclusive with active trigger styling, and landscape mobile UAs stay hidden", async ({ browser }) => {
+test("the terminal is a page of the side panel, leaves room for the workspace rail, and stays off phones in landscape", async ({ browser }) => {
   const { hub, grantDevice, dispose } = await setupRealHubWithTerminalGrant();
   const desktopContext = await browser.newContext({ viewport: { width: 1200, height: 760 }, serviceWorkers: "block" });
   const mobileContext = await browser.newContext({
@@ -228,28 +268,48 @@ test("Workspace Rail and Terminal panel stay mutually exclusive with active trig
     await waitForClientOnline(page);
 
     const desktopRow = await hub.store.db.get<{ public_key: string }>("SELECT public_key FROM devices WHERE id=?", [desktopDeviceId]);
+    const terminal = page.getByRole("complementary", { name: "主机终端", exact: true });
+    const workspacePanel = page.getByRole("complementary", { name: "会话工作区" });
+    const start = page.locator(".side-panel-start").filter({ visible: true });
+    const card = start.getByRole("button", { name: "终端", exact: true });
+    const tab = (name: string) => page.locator(".workbench-tabrow").filter({ visible: true }).getByRole("tab", { name, exact: true });
+    await expect(workspacePanel).toBeVisible();
+
+    // Neither allowed nor able to switch it on: this computer is not offered a terminal.
+    await page.getByRole("button", { name: "侧边栏", exact: true }).click();
+    await expect(start.getByRole("button", { name: "笔记", exact: true })).toBeVisible();
+    await expect(card).toHaveCount(0);
+
     await grantDevice(desktopDeviceId, desktopRow!.public_key, 0);
     await page.evaluate(() => window.dispatchEvent(new Event("focus")));
-
-    const terminalBtn = page.getByRole("button", { name: "终端", exact: true });
-    await expect(terminalBtn).toBeVisible();
-    const workspacePanel = page.getByRole("complementary", { name: "会话工作区" });
-    await expect(workspacePanel).toBeVisible();
-
-    // Open Terminal -> Workspace Rail must hide (no simultaneous overlap!) and trigger must be expanded/highlighted
-    await terminalBtn.click();
-    await expect(terminalBtn).toHaveAttribute("aria-expanded", "true");
-    await expect(page.getByRole("complementary", { name: "主机终端", exact: true })).toBeVisible();
+    await card.click();
+    await expect(terminal.getByRole("tab", { name: "zsh #1", exact: true })).toBeVisible();
+    await expect(tab("终端")).toHaveAttribute("aria-selected", "true");
+    await expect(page.getByRole("button", { name: "侧边栏", exact: true })).toHaveAttribute("aria-expanded", "true");
     await expect(workspacePanel).toHaveCount(0);
-    const expandedBg = await terminalBtn.evaluate((el) => getComputedStyle(el).backgroundColor);
-    expect(expandedBg).not.toBe("rgba(0, 0, 0, 0)");
+    // Typing goes to the terminal at once, and it runs in the conversation's folder.
+    await expect(terminal.getByLabel("终端命令输入", { exact: true })).toBeFocused();
+    await page.keyboard.type("pwd"); await page.keyboard.press("Enter");
+    await expect(terminal.locator(".terminal-output")).toContainText(/\/ws\b/);
 
-    // Open Workspace Rail -> Terminal hides; close Workspace Rail -> Terminal restores!
+    // Another page of the panel keeps its tab; hiding the tab keeps the shell.
+    await page.locator(".workbench-new-tab").filter({ visible: true }).click();
+    await expect(terminal).toBeHidden();
+    await tab("终端").click();
+    await expect(terminal).toBeVisible();
+    await page.locator(".workbench-tabrow").filter({ visible: true }).getByRole("button", { name: "隐藏面板（终端继续在后台运行）", exact: true }).click();
+    await expect(terminal).toBeHidden();
+    await expect(tab("终端")).toHaveCount(0);
+    await card.click();
+    await expect(terminal.getByRole("tab", { name: "zsh #1", exact: true })).toBeVisible();
+    await expect(terminal.locator(".terminal-tab")).toHaveCount(1);
+
+    // The workspace rail covers the terminal and gives it back.
     await page.getByRole("button", { name: "会话工作区", exact: true }).click();
     await expect(workspacePanel).toBeVisible();
-    await expect(page.getByRole("complementary", { name: "主机终端", exact: true })).toBeHidden();
+    await expect(terminal).toBeHidden();
     await page.getByRole("button", { name: "会话工作区", exact: true }).click();
-    await expect(page.getByRole("complementary", { name: "主机终端", exact: true })).toBeVisible();
+    await expect(terminal).toBeVisible();
     await expect(workspacePanel).toHaveCount(0);
 
     // 2. Landscape mobile UA (width 900 > 760px): even if granted, Terminal button MUST stay hidden

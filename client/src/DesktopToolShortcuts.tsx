@@ -1,5 +1,5 @@
 import { useId, useLayoutEffect, useRef, useState, type KeyboardEvent, type MouseEvent, type ReactNode } from "react";
-import { FileText, Folder, PanelRight, Presentation, SquarePen } from "lucide-react";
+import { FileText, Folder, PanelRight, Presentation, SquarePen, Terminal } from "lucide-react";
 import { DesktopMenu } from "./DesktopMenu.js";
 import { t } from "./i18n.js";
 import { desktopRailStorage } from "./use-desktop-rail-order.js";
@@ -17,9 +17,9 @@ export function createWorkbenchShortcut(controller: WorkbenchController, kind: W
 
 export type DesktopToolShortcut = { id: string; label: string; icon: ReactNode; run?: () => void };
 
-export function builtInToolShortcuts(actions: Partial<Record<"files" | "side" | WorkbenchCreation, () => void>>): DesktopToolShortcut[] {
-  const glyphs = { files: Folder, side: PanelRight, slides: Presentation, board: SquarePen, note: FileText };
-  const labels = { files: t("文件"), side: t("侧边对话"), slides: t("演示文稿"), board: t("白板"), note: t("笔记") };
+export function builtInToolShortcuts(actions: Partial<Record<"files" | "side" | "terminal" | WorkbenchCreation, () => void>>): DesktopToolShortcut[] {
+  const glyphs = { files: Folder, side: PanelRight, slides: Presentation, board: SquarePen, note: FileText, terminal: Terminal };
+  const labels = { files: t("文件"), side: t("侧边对话"), slides: t("演示文稿"), board: t("白板"), note: t("笔记"), terminal: t("终端") };
   return (Object.keys(glyphs) as Array<keyof typeof glyphs>).map(id => {
     const Glyph = glyphs[id];
     return { id, label: labels[id], icon: <Glyph size={18} strokeWidth={1.85} aria-hidden="true"/>, run: actions[id] };

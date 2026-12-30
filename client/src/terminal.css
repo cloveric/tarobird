@@ -1,8 +1,24 @@
-.terminal-panel.conversation-side-panel {
-  height: 100%;
-  background: #14161a;
-  color: #e4e4e7;
+/* The terminal is a page of the side panel and wears the App's theme. The sixteen named colours: text at least
+   4.5:1 on the panel. */
+.terminal-panel {
+  --ansi-black: #1d1c1a; --ansi-red: #b3261e; --ansi-green: #177245; --ansi-yellow: #8a5a00; --ansi-blue: #1f5fbf; --ansi-magenta: #8238b0; --ansi-cyan: #0b6f82; --ansi-white: #57534c;
+  --ansi-bright-black: #6e6961; --ansi-bright-red: #c4372c; --ansi-bright-green: #1b7c4c; --ansi-bright-yellow: #8f6200; --ansi-bright-blue: #2f6fd0; --ansi-bright-magenta: #9446c4; --ansi-bright-cyan: #127b8f; --ansi-bright-white: #2f2c28;
+  --ansi-on-black: #dedad3; --ansi-on-red: #f8d6d2; --ansi-on-green: #cfeadb; --ansi-on-yellow: #f7e6bd; --ansi-on-blue: #d5e4fb; --ansi-on-magenta: #ecdcf7; --ansi-on-cyan: #cdeaf0; --ansi-on-white: #ece8e1;
+  --ansi-on-bright-black: #e8e4dd; --ansi-on-bright-red: #fbe1de; --ansi-on-bright-green: #dcf1e5; --ansi-on-bright-yellow: #faeed0; --ansi-on-bright-blue: #e1ecfc; --ansi-on-bright-magenta: #f3e7fa; --ansi-on-bright-cyan: #dbf1f5; --ansi-on-bright-white: #f3f0ea;
+  color: var(--text);
 }
+:root[data-theme=dark] .terminal-panel {
+  --ansi-black: #a19c94; --ansi-red: #f58a84; --ansi-green: #62cf92; --ansi-yellow: #e6bb5c; --ansi-blue: #83b1fb; --ansi-magenta: #cb9cf4; --ansi-cyan: #5cc9dc; --ansi-white: #e4e1db;
+  --ansi-bright-black: #a8a39b; --ansi-bright-red: #fba9a4; --ansi-bright-green: #8ae0b0; --ansi-bright-yellow: #f2d07f; --ansi-bright-blue: #a6c8ff; --ansi-bright-magenta: #dcb9fa; --ansi-bright-cyan: #86dcea; --ansi-bright-white: #ffffff;
+  --ansi-on-black: #35332f; --ansi-on-red: #642522; --ansi-on-green: #17492f; --ansi-on-yellow: #553f10; --ansi-on-blue: #223f73; --ansi-on-magenta: #4b2a63; --ansi-on-cyan: #154650; --ansi-on-white: #45423d;
+  --ansi-on-bright-black: #403d38; --ansi-on-bright-red: #732c28; --ansi-on-bright-green: #1c5537; --ansi-on-bright-yellow: #624a15; --ansi-on-bright-blue: #284a86; --ansi-on-bright-magenta: #573173; --ansi-on-bright-cyan: #1a525d; --ansi-on-bright-white: #524e48;
+}
+@media (prefers-color-scheme: dark) { :root[data-theme=system] .terminal-panel {
+  --ansi-black: #a19c94; --ansi-red: #f58a84; --ansi-green: #62cf92; --ansi-yellow: #e6bb5c; --ansi-blue: #83b1fb; --ansi-magenta: #cb9cf4; --ansi-cyan: #5cc9dc; --ansi-white: #e4e1db;
+  --ansi-bright-black: #a8a39b; --ansi-bright-red: #fba9a4; --ansi-bright-green: #8ae0b0; --ansi-bright-yellow: #f2d07f; --ansi-bright-blue: #a6c8ff; --ansi-bright-magenta: #dcb9fa; --ansi-bright-cyan: #86dcea; --ansi-bright-white: #ffffff;
+  --ansi-on-black: #35332f; --ansi-on-red: #642522; --ansi-on-green: #17492f; --ansi-on-yellow: #553f10; --ansi-on-blue: #223f73; --ansi-on-magenta: #4b2a63; --ansi-on-cyan: #154650; --ansi-on-white: #45423d;
+  --ansi-on-bright-black: #403d38; --ansi-on-bright-red: #732c28; --ansi-on-bright-green: #1c5537; --ansi-on-bright-yellow: #624a15; --ansi-on-bright-blue: #284a86; --ansi-on-bright-magenta: #573173; --ansi-on-bright-cyan: #1a525d; --ansi-on-bright-white: #524e48;
+} }
 
 .terminal-panel[hidden] {
   display: none;
@@ -14,149 +30,96 @@
   }
 }
 
-.terminal-header {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  padding: 10px 12px;
-  border-bottom: 1px solid #272a30;
-  background: #1a1d23;
-}
-
-.terminal-heading {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  font-size: 13px;
-}
-
-.terminal-host-badge {
-  font-size: 11px;
-  padding: 1px 7px;
-  border-radius: 999px;
-  background: #272a30;
-  color: #a1a1aa;
-}
-
-.terminal-header-actions {
+/* One line: the open terminals, a new one, and where the active one runs. */
+.terminal-strip {
   display: flex;
   align-items: center;
   gap: 4px;
-}
-
-.terminal-header .icon-button,
-.terminal-input-bar .icon-button {
-  color: #d4d4d8;
-}
-
-.terminal-header .icon-button:hover,
-.terminal-input-bar .icon-button:hover {
-  background: #2b2f38;
+  flex: none;
+  padding: 8px 12px 8px 10px;
+  border-bottom: 1px solid var(--border);
 }
 
 .terminal-tabs {
   display: flex;
   align-items: center;
-  gap: 4px;
-  padding: 6px 8px;
-  background: #181b20;
-  border-bottom: 1px solid #272a30;
+  gap: 2px;
+  min-width: 0;
   overflow-x: auto;
+  scrollbar-width: none;
 }
 
 .terminal-tab {
   display: inline-flex;
   align-items: center;
-  border-radius: 6px;
-  background: #22262e;
-  border: 1px solid transparent;
-  font-size: 12px;
-  flex-shrink: 0;
+  flex: none;
+  border-radius: 8px;
+  color: var(--muted);
+}
+
+.terminal-tab:hover {
+  background: var(--hover);
 }
 
 .terminal-tab.is-active {
-  background: #2b3240;
-  border-color: #525d73;
+  background: var(--hover);
+  color: var(--text);
 }
 
 .terminal-panel .terminal-tab-select {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  padding: 4px 8px;
-  background: transparent;
+  min-height: 28px;
+  padding: 4px 2px 4px 10px;
   border: 0;
-  box-shadow: none;
-  color: #e4e4e7;
-  cursor: pointer;
-  font-size: 12px;
-}
-
-.terminal-panel .terminal-tab-select:hover {
+  border-radius: 8px;
   background: transparent;
-  color: #ffffff;
-}
-
-.terminal-tab-dot {
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-  display: inline-block;
-}
-
-.terminal-tab-dot.is-live {
-  background: #4ade80;
-}
-
-.terminal-tab-dot.is-exited {
-  background: #71717a;
+  box-shadow: none;
+  color: inherit;
+  font-size: 12.5px;
+  font-weight: 500;
 }
 
 .terminal-panel .terminal-tab-close {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  padding: 4px 6px 4px 2px;
-  background: transparent;
+  width: 22px;
+  min-height: 28px;
+  padding: 0;
   border: 0;
+  border-radius: 8px;
+  background: transparent;
   box-shadow: none;
-  color: #a1a1aa;
-  cursor: pointer;
+  color: var(--muted);
 }
 
 .terminal-panel .terminal-tab-close:hover {
-  background: transparent;
-  color: #f87171;
+  color: var(--red);
 }
 
-.terminal-meta {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  padding: 5px 12px;
-  font-size: 11px;
-  color: #a1a1aa;
-  border-bottom: 1px solid #22262e;
-  background: #16191e;
+.terminal-panel .terminal-new {
+  flex: none;
+  width: 28px;
+  height: 28px;
+  min-height: 28px;
+  color: var(--muted);
 }
 
-.terminal-cwd {
-  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+.terminal-place {
+  flex: 0 1 auto;
+  min-width: 64px;
+  margin-left: auto;
   overflow: hidden;
+  color: var(--muted);
+  font-size: 12px;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
-.terminal-state {
-  flex-shrink: 0;
-}
-
 .terminal-error {
   margin: 0;
-  padding: 8px 12px;
-  background: #3b1c1f;
-  color: #fecaca;
+  padding: 8px 14px;
+  background: var(--red-soft);
+  color: var(--red);
   font-size: 12px;
 }
 
@@ -164,21 +127,26 @@
   flex: 1;
   min-height: 0;
   overflow-y: auto;
-  padding: 10px 12px;
+  padding: 12px 14px;
   cursor: text;
+}
+
+.terminal-screen:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: -3px;
 }
 
 .terminal-output {
   margin: 0;
-  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-family: var(--font-mono);
   font-size: 12.5px;
-  line-height: 1.5;
+  line-height: 1.6;
   white-space: pre-wrap;
   word-break: break-word;
 }
 
 .terminal-placeholder {
-  color: #71717a;
+  color: var(--muted);
 }
 
 .terminal-empty {
@@ -188,55 +156,92 @@
   align-items: center;
   justify-content: center;
   gap: 10px;
-  color: #a1a1aa;
+  color: var(--muted);
   font-size: 13px;
+}
+
+.terminal-setup {
+  margin: auto;
+  max-width: 320px;
+  padding: 24px 24px 64px;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 10px;
+}
+
+.terminal-setup h3 {
+  margin: 0;
+  font-size: 16px;
+  font-weight: 600;
+}
+
+.terminal-setup p {
+  margin: 0;
+  color: var(--muted);
+  font-size: 13px;
+  line-height: 1.7;
+}
+
+.terminal-setup .terminal-setup-error {
+  color: var(--red);
+}
+
+.terminal-setup button {
+  margin-top: 8px;
 }
 
 .terminal-input-bar {
   display: flex;
   align-items: center;
   gap: 6px;
-  padding: 8px 10px;
-  border-top: 1px solid #272a30;
-  background: #1a1d23;
+  flex: none;
+  padding: 10px 12px;
+  border-top: 1px solid var(--border);
+}
+
+.terminal-input-bar .icon-button {
+  color: var(--muted);
 }
 
 .terminal-prompt {
-  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-  color: #4ade80;
+  font-family: var(--font-mono);
+  color: var(--ansi-green);
   font-weight: 600;
 }
 
 .terminal-input {
   flex: 1;
   min-width: 0;
-  border: 1px solid #323741;
-  border-radius: 6px;
-  padding: 6px 8px;
-  background: #111317;
-  color: #f4f4f5;
-  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 6px 9px;
+  background: var(--bg);
+  color: var(--text);
+  font-family: var(--font-mono);
   font-size: 12.5px;
 }
 
 .terminal-input:focus {
   outline: none;
-  border-color: #60a5fa;
+  border-color: var(--focus);
 }
 
-.terminal-ctrl-btn {
+.terminal-panel .terminal-ctrl-btn {
+  flex: none;
+  min-height: 28px;
   padding: 4px 8px;
-  border-radius: 6px;
-  border: 1px solid #323741;
-  background: #22262e;
-  color: #e4e4e7;
-  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: transparent;
+  color: var(--muted);
+  font-family: var(--font-mono);
   font-size: 11px;
-  cursor: pointer;
 }
 
-.terminal-ctrl-btn:hover:not(:disabled) {
-  border-color: #60a5fa;
+.terminal-panel .terminal-ctrl-btn:hover:not(:disabled) {
+  background: var(--hover);
+  color: var(--text);
 }
 
 .terminal-settings-card {

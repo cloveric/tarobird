@@ -1,7 +1,7 @@
 import type { DesignBotDraft } from "./workbench-design-comments.js";
 import { workbenchErrorText } from "./workbench-error.js";
 import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type CSSProperties, type PointerEvent, type ReactNode } from "react";
-import { ArrowLeft, ArrowRight, ChevronDown, Columns2, Download, FileInput, FileText, FolderOpen, Globe, LayoutGrid, Presentation, List, Maximize2, Minimize2, MoreHorizontal, PanelRight, Plus, Puzzle, RotateCw, Search, Square, SquarePen, Trash2, Users, X } from "lucide-react";
+import { ArrowLeft, ArrowRight, ChevronDown, Columns2, Download, FileInput, FileText, FolderOpen, Globe, LayoutGrid, Presentation, List, Maximize2, Minimize2, MoreHorizontal, PanelRight, Plus, Puzzle, RotateCw, Search, Square, SquarePen, Terminal, Trash2, Users, X } from "lucide-react";
 import { DEVICE_PLUGIN_SCOPE, getPluginRegistry, type PluginRegistry } from "./plugin-registry.js";
 import { PluginSandboxFrame } from "./PluginSandboxFrame.js";
 import { isPluginSandboxSupported } from "./plugin-sandbox-runtime.js";
@@ -300,7 +300,7 @@ export function Workbench({ id = "conversation-workbench", compact = false, side
     setQuery(""); setInvalidUrl(false);
     action(() => controller.openBrowser(url));
   };
-  const createTile = (kind: "side" | "slides" | "board" | "note", icon: ReactNode, name: string, run: () => void, disabled = false) =>
+  const createTile = (kind: "side" | "slides" | "board" | "note" | "terminal", icon: ReactNode, name: string, run: () => void, disabled = false) =>
     <button type="button" className="side-panel-create-tile" data-kind={kind} aria-label={name} disabled={disabled && !sidePanel?.pinTools} aria-disabled={disabled || undefined} onClick={disabled ? undefined : run} {...sidePanel?.pinTools?.(kind)}>
       <span className="side-panel-create-art"><SidePanelStartArt kind={kind}/></span><span className="side-panel-create-name">{icon}{name}</span>
     </button>;
@@ -338,6 +338,7 @@ export function Workbench({ id = "conversation-workbench", compact = false, side
         {createTile("slides", <Presentation size={12}/>, t("演示文稿"), () => action(() => createWorkbenchShortcut(controller, "slides")))}
         {createTile("board", <SquarePen size={12}/>, t("白板"), () => action(() => createWorkbenchShortcut(controller, "board")))}
         {createTile("note", <FileText size={12}/>, t("笔记"), () => action(() => createWorkbenchShortcut(controller, "note")))}
+        {sidePanel.openTerminal && createTile("terminal", <Terminal size={12}/>, t("终端"), sidePanel.openTerminal)}
       </div>
     </section>
     {(workbenchPlugins.length > 0 || sidePlugins.length > 0 || marketEntry) && <section aria-label={t("插件")}>
