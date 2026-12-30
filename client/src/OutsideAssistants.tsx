@@ -141,12 +141,12 @@ function SwitchRow({ address, busy, online, run, openNetwork }: { address: Assis
   const turn = (on: boolean) => { if (way === "tailscale" || way === "cloudflare") void run({ action: "address", way, on }, `address:${way}`); };
   const working = busy === `address:${way}`, starting = state === "starting", consent = problem === "permission_needed";
   const detail = way === "tailscale" ? t("用 Tailscale 自带的公网入口（Funnel），只开放这一个地址")
-    : way === "cloudflare" ? t("什么都没有也能用；重启后地址会变，要重新连接") : way === "local" ? t("给这台电脑上的 Claude Code、Codex、Cursor 用") : "";
+    : way === "cloudflare" ? t("不用账号；新地址要等几分钟才能用，重启后会变，要重新连接") : way === "local" ? t("给这台电脑上的 Claude Code、Codex、Cursor 用") : "";
   return <li className="oa-row" data-way={way} data-state={state}>
     <span className="oa-tile" aria-hidden="true"><Icon size={18}/></span>
     <span className="oa-row-text">
       <strong>{wayName(way)}{way !== "local" && <span className="oa-pill" data-tone={address.fixed ? "good" : "warn"}>{address.fixed ? t("固定地址") : t("临时地址")}</span>}</strong>
-      {url && way !== "local" ? <code>{url}</code> : <small data-problem={problem ? "" : undefined}>{problem ? problemText(way, problem) : starting ? t("正在开启…") : detail}</small>}
+      {url && way !== "local" ? <AddressText url={url}/> : <small data-problem={problem ? "" : undefined}>{problem ? problemText(way, problem) : starting ? way === "cloudflare" ? t("正在开启。新地址有时要等几分钟才生效") : t("正在开启…") : detail}</small>}
     </span>
     <span className="oa-row-actions">
       {state === "ready" && url && <><span className="oa-ready">{t("可用")}</span><CopyButton text={url} label={t("复制{0}地址", wayName(way))}/></>}

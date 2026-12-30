@@ -1,4 +1,6 @@
 import { expect, test } from "@playwright/test";
+import { EventEmitter } from "node:events";
+import { PassThrough } from "node:stream";
 import { assistantsHost, callTool, signIn, TAILSCALE } from "./fixtures/outside-assistants.js";
 import { closeSettings } from "./fixtures/settings.js";
 import { mobileNavItem, openMobileHome } from "./fixtures/mobile.js";
@@ -189,4 +191,24 @@ test.describe("on a phone", () => {
       expect(h.errors).toEqual([]);
     } finally { await h.close(); }
   });
+});
+
+test("a new Cloudflare address is offered only once it can be reached", async ({ page }) => {
+  let published = false;
+  const spawnProcess = (() => {
+    const child = Object.assign(new EventEmitter(), { stdout: new PassThrough(), stderr: new PassThrough(), exitCode: null as number | null, signalCode: null, killed: false, kill() { child.exitCode = 0; child.emit("exit", 0); return true; } });
+    setImmediate(() => child.stderr.write("INF |  https://new-name.trycloudflare.com  |\n"));
+    return child;
+  }) as never;
+  const h = await assistantsHost(page, { cloudflare: { detect: async () => ({ installed: true, path: "cloudflared" }), spawnProcess }, addressExists: async () => published, nameCheckMs: 50 });
+  try {
+    await h.open(); await page.getByRole("switch", { name: "外部助手", exact: true }).click();
+    const row = h.panel.locator('.oa-row[data-way="cloudflare"]');
+    await row.getByRole("button", { name: "开启 Cloudflare 地址", exact: true }).click();
+    await expect(row).toContainText("新地址有时要等几分钟才生效"); await expect(row).not.toContainText("trycloudflare.com");
+    if (process.env.SHOTS) { await page.mouse.move(2, 2); await h.panel.screenshot({ path: `${process.env.SHOTS}/waiting.png` }); await page.setViewportSize({ width: 390, height: 844 }); await row.scrollIntoViewIfNeeded(); await page.screenshot({ path: `${process.env.SHOTS}/waiting-phone.png` }); await page.setViewportSize({ width: 1280, height: 800 }); }
+    published = true;
+    await expect(row).toContainText("https://new-name.trycloudflare.com/mcp"); await expect(row).toContainText("可用");
+    expect(h.errors).toEqual([]);
+  } finally { await h.close(); }
 });
