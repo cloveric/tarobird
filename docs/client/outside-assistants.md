@@ -24,13 +24,13 @@
 | Tailscale | 装好并登录 Tailscale。第一次要在它的网页上允许公网入口（Funnel） | 不变 |
 | Cloudflare | 装好 cloudflared，不用账号 | 会变，助手要重新连接 |
 
-- Claude 的网页版和桌面版只能连 443 端口，Muse 还要求是域名，不能是 IP。中转不符合时，给它们另开一个 Tailscale 或 Cloudflare 地址，页面会提示。
+- Claude 的网页版和桌面版只能连 443 端口，Muse 还要求是域名，不能是 IP。中转用了自己的域名和 443 端口，就能直接给它们用。不符合时，另开一个 Tailscale 或 Cloudflare 地址，页面会提示。
 - Mac 上先用已经装好的 Tailscale 试。页面提示不带公网入口时，再换命令行版。
 - 有自己的域名时，也可以用 [Cloudflare 固定隧道](cloudflare-tunnel-diy.md)，地址同样不变。
 
 ## 连接 Muse
 
-1. 在 **连接助手** 里选 **Muse**。页面说现在的地址它连不上时，先开启 Tailscale：第一次点 **去允许**，在 Tailscale 的网页上同意，再回来点 **开启**。
+1. 在 **连接助手** 里选 **Muse**。已经有带域名、443 端口的地址时，直接看第 2 步。没有就先开启 Tailscale：第一次点 **去允许**，在 Tailscale 的网页上同意，再回来点 **开启**。
 2. 复制页面上的那段话，发给 Muse。
 3. 点 Muse 给出的连接按钮。它会打开一个网页，显示 6 位数字。
 4. 回到 TaroBird，数字一致就点 **允许**。

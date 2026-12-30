@@ -92,13 +92,25 @@ test("Muse first gets an address it can reach: not a bare IP address, even on po
     await sheet.getByText("Muse", { exact: true }).click();
     // The first step is the address; the message for Muse comes after it.
     const steps = sheet.locator(".oa-steps > li"), tailscale = steps.first().locator('.oa-row[data-way="tailscale"]');
-    await expect(steps.first()).toContainText("先开启一个 Muse 连得上的地址"); await expect(steps.first()).toContainText("端口要是 443。推荐 Tailscale"); await expect(steps).toHaveCount(5); await expect(offered).toHaveCount(0);
+    await expect(steps.first()).toContainText("先准备一个 Muse 连得上的地址"); await expect(steps.first()).toContainText("自己的域名也行"); await expect(steps).toHaveCount(5); await expect(offered).toHaveCount(0);
     // Tailscale asks for consent once: the page says where, and to come back.
     await tailscale.getByRole("button", { name: "开启 Tailscale 地址", exact: true }).click();
     await expect(tailscale).toContainText("再回来点「开启」"); await expect(tailscale.getByRole("link", { name: "去允许", exact: true })).toHaveAttribute("href", CONSENT);
     allowed = true;
     await tailscale.getByRole("button", { name: "开启 Tailscale 地址", exact: true }).click();
     await expect(offered).toContainText(`URL: ${TAILSCALE}/mcp`); await expect(steps).toHaveCount(4); await expect(steps.first()).toContainText("把这段话发给 Muse");
+    expect(h.errors).toEqual([]);
+  } finally { await h.close(); }
+});
+
+test("Muse uses a relay with its own domain name on port 443 as it is", async ({ page }) => {
+  const h = await assistantsHost(page, { fixedOrigins: async () => [{ way: "relay", url: "https://relay.example.com" }] });
+  try {
+    await h.open(); await page.getByRole("switch", { name: "外部助手", exact: true }).click();
+    await h.panel.getByRole("button", { name: "连接助手", exact: true }).click();
+    const sheet = page.getByRole("dialog", { name: "连接助手", exact: true });
+    await sheet.getByText("Muse", { exact: true }).click();
+    await expect(sheet.locator(".oa-copy code")).toContainText("URL: https://relay.example.com/mcp"); await expect(sheet.locator(".oa-steps > li")).toHaveCount(4);
     expect(h.errors).toEqual([]);
   } finally { await h.close(); }
 });

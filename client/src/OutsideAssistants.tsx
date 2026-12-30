@@ -231,7 +231,7 @@ function Guide({ kind, view, ...rest }: { kind: AssistantKind; view: OutsideAssi
   const box = (text = address?.url) => text ? <CopyBox text={text} note={note}/> : missing;
   const allow = <li><span>{t("回到这里，数字一致就点允许。手机上也能允许")}</span></li>;
   if (kind === "muse") return <><ol className="oa-steps">
-    {!address && <li><span>{t("先开启一个 Muse 连得上的地址")}<span className="oa-need">{open.some(entry => entry.way === "tailscale" && entry.state === "ready") ? t("Muse 只支持带域名的网址，端口要是 443") : t("Muse 只支持带域名的网址，端口要是 443。推荐 Tailscale，地址不会变")}</span>{rows}</span></li>}
+    {!address && <li><span>{t("先准备一个 Muse 连得上的地址")}<span className="oa-need">{open.some(entry => entry.way === "tailscale" && entry.state === "ready") ? t("Muse 只支持带域名的网址，端口要是 443") : t("Muse 只支持带域名的网址，端口要是 443。自己的域名也行，在「设备与网络」里填上；没有就开启下面一个，推荐 Tailscale")}</span>{rows}</span></li>}
     <li><span>{address ? <>{t("把这段话发给 Muse，它会自己建好连接")}{box(`Create a Custom Connector for a new remote MCP server, then connect to it:\nName: TaroBird\nTransport: remote streamable HTTP\nURL: ${address.url}\nAuth: OAuth`)}</> : t("地址开启后，这里会出现一段话，把它发给 Muse")}</span></li>
     <li><span>{t("点 Muse 给出的连接按钮，它会打开一个网页，显示 6 位数字")}</span></li>{allow}
     <li><span>{t("Muse 问能不能和这个网址共享信息时，也点允许")}</span></li></ol>
