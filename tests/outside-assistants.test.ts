@@ -108,7 +108,8 @@ describe("who an assistant is", () => {
     expect(of("https://auth.x.ai/cb")).toEqual(["grok", "Grok Bot", "auth.x.ai"]);
     expect(of("https://chatgpt.com/connector/oauth/abc")).toEqual(["chatgpt", "ChatGPT", "chatgpt.com"]);
     expect(of("https://claude.ai/api/mcp/auth_callback")).toEqual(["claude", "Claude", "claude.ai"]);
-    expect(of("https://www.meta.ai/oauth/callback")).toEqual(["muse", "Muse", "www.meta.ai"]);
+    // Muse publishes the first one (https://muse.ai/oauth/client.json) and still uses the second.
+    for (const host of ["muse.ai", "agent.meta.ai"]) expect(of(`https://${host}/api/hatch/oauth/callback`)).toEqual(["muse", "Muse", host]);
     expect(of("https://poke.com/cb")).toEqual(["poke", "Poke", "poke.com"]);
     expect(of("cursor://anysphere.cursor-mcp/oauth/callback", "Cursor")).toEqual(["cursor", "Cursor", "cursor"]);
     expect(of("http://localhost:3118/callback", "Claude Code (tarobird)")).toEqual(["claude-code", "Claude Code", "localhost"]);

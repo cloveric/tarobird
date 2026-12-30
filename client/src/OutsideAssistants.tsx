@@ -62,7 +62,7 @@ function problemText(way: AssistantWay, problem: NonNullable<AssistantAddress["p
     case "no_relay": return t("还没有设置中转。设置好后，这里会出现固定地址");
     case "not_installed": return way === "tailscale" ? t("这台电脑还没有安装 Tailscale") : t("这台电脑还没有安装 cloudflared");
     case "not_running": return t("Tailscale 没有运行，或还没有登录");
-    case "permission_needed": return t("要先在 Tailscale 的网页上允许公网入口（Funnel）");
+    case "permission_needed": return t("先点「去允许」，在网页上同意，再回来点「开启」");
     case "ports_in_use": return t("Tailscale 的公网端口都被占用了");
     case "unsupported": return t("现在的 Tailscale 不带公网入口。Mac 要用命令行版");
     case "port_unavailable": return t("没能打开本机端口，请重启 TaroBird 再试");
@@ -101,7 +101,7 @@ type Addresses = { busy?: string; online: boolean; run: Command; openNetwork?: (
 function AddressRow({ address, busy, online, run, openNetwork }: { address: AssistantAddress } & Addresses) {
   const { way, state, url, problem, helpUrl, switchable } = address, Icon = WAY_ICONS[way];
   const turn = (on: boolean) => { if (way === "tailscale" || way === "cloudflare") void run({ action: "address", way, on }, `address:${way}`); };
-  const working = busy === `address:${way}`, starting = state === "starting";
+  const working = busy === `address:${way}`, starting = state === "starting", consent = problem === "permission_needed";
   const detail = way === "tailscale" ? t("用 Tailscale 自带的公网入口（Funnel），只开放这一个地址")
     : way === "cloudflare" ? t("什么都没有也能用；重启后地址会变，要重新连接") : way === "local" ? t("给这台电脑上的 Claude Code、Codex、Cursor 用") : "";
   return <li className="oa-row" data-way={way} data-state={state}>
@@ -117,7 +117,7 @@ function AddressRow({ address, busy, online, run, openNetwork }: { address: Assi
       {switchable && (state === "ready"
         ? <button type="button" className="oa-button is-quiet" aria-label={t("停用 {0} 地址", wayName(way))} disabled={!online || !!busy} onClick={() => turn(false)}>{working ? <BusyMark size={14}/> : t("停用")}</button>
         : starting ? <button type="button" className="oa-button" aria-label={t("取消开启 {0} 地址", wayName(way))} disabled={!online || !!busy} onClick={() => turn(false)}><BusyMark size={14}/>{t("取消")}</button>
-          : state === "off" && <button type="button" className="oa-button primary" aria-label={t("开启 {0} 地址", wayName(way))} disabled={!online || !!busy} onClick={() => turn(true)}>{working ? <BusyMark size={14}/> : t("开启")}</button>)}
+          : state === "off" && <button type="button" className={consent ? "oa-button" : "oa-button primary"} aria-label={t("开启 {0} 地址", wayName(way))} disabled={!online || !!busy} onClick={() => turn(true)}>{working ? <BusyMark size={14}/> : t("开启")}</button>)}
     </span>
   </li>;
 }
@@ -226,15 +226,21 @@ function Guide({ kind, view, ...rest }: { kind: AssistantKind; view: OutsideAssi
   const open = view.addresses.filter(entry => entry.way === "tailscale" || entry.way === "cloudflare" && !entry.fixed);
   const narrowed = !address && view.addresses.some(entry => entry.way !== "local" && entry.state === "ready");
   const note = address && (address.fixed ? `${wayName(address.way)} · ${t("固定地址")}` : t("临时地址，重启后要重新连接"));
-  const missing = <><span className="oa-need">{narrowed ? kind === "muse" ? t("Muse 只能连域名加 443 端口的地址，现有的地址不行。再开启一个：") : t("Claude 只能连 443 端口的地址，现有的地址不行。再开启一个：") : t("{0} 在云端运行，先开启一个公网地址：", kind === "other" ? t("云端的助手") : name)}</span>
-    <ul className="oa-card">{open.map(entry => <AddressRow key={entry.way} address={entry} {...rest}/>)}</ul></>;
+  const rows = <ul className="oa-card">{open.map(entry => <AddressRow key={entry.way} address={entry} {...rest}/>)}</ul>;
+  const missing = <><span className="oa-need">{narrowed ? t("Claude 只能连 443 端口的地址，现有的地址不行。再开启一个：") : t("{0} 在云端运行，先开启一个公网地址：", kind === "other" ? t("云端的助手") : name)}</span>{rows}</>;
   const box = (text = address?.url) => text ? <CopyBox text={text} note={note}/> : missing;
+  const allow = <li><span>{t("回到这里，数字一致就点允许。手机上也能允许")}</span></li>;
+  if (kind === "muse") return <><ol className="oa-steps">
+    {!address && <li><span>{t("先开启一个 Muse 连得上的地址")}<span className="oa-need">{narrowed ? t("现在的地址它连不上：要有域名，并且用 443 端口。推荐 Tailscale，地址不会变") : t("推荐 Tailscale，地址不会变")}</span>{rows}</span></li>}
+    <li><span>{address ? <>{t("把这段话发给 Muse，它会自己建好连接")}{box(`Create a Custom Connector for a new remote MCP server, then connect to it:\nName: TaroBird\nTransport: remote streamable HTTP\nURL: ${address.url}\nAuth: OAuth`)}</> : t("地址开启后，这里会出现一段话，把它发给 Muse")}</span></li>
+    <li><span>{t("点 Muse 给出的连接按钮，它会打开一个网页，显示 6 位数字")}</span></li>{allow}
+    <li><span>{t("Muse 问能不能和这个网址共享信息时，也点允许")}</span></li></ol>
+    {address && <p className="oa-need">{t("连不上时：刚开启的地址可能要等 10 分钟。还不行，就在浏览器登录 muse.ai，换个名字，在新对话里重发")}</p>}</>;
   let first: ReactNode, second: ReactNode = t("它会打开一个网页，显示 6 位数字");
   switch (kind) {
     case "grok": first = <>{t("在 Grok Bot 的「Connect apps」里选「Add a custom connector」，粘贴这个地址")}{box()}</>; break;
     case "chatgpt": first = <>{t("在网页版 ChatGPT 的「Plugins」页点 ＋，选「Add custom MCP server」，粘贴这个地址")}{box()}</>; break;
     case "claude": first = <>{t("在 Claude 的「设置 → 连接器」里选「添加自定义连接器」，粘贴这个地址")}{box()}</>; break;
-    case "muse": first = <>{t("把这段话发给 Muse，它会自己建好连接")}{box(address && `Create a Custom Connector for a new remote MCP server, then connect to it:\nName: TaroBird\nTransport: remote streamable HTTP\nURL: ${address.url}\nAuth: OAuth`)}</>; break;
     case "poke": first = <>{t("在 Poke 的新建连接页粘贴这个地址")} <a href={POKE_PAGE} target="_blank" rel="noreferrer noopener">{t("打开这一页")}</a>{box()}</>; break;
     case "claude-code": first = <>{t("在终端运行这两条命令")}{local && <CopyBox text={`claude mcp add --scope user --transport http tarobird ${local}\nclaude mcp login tarobird`} note={t("旧版没有 login，就在 Claude Code 里输入 /mcp 登录")}/>}</>; break;
     case "codex": first = <>{t("在终端运行这条命令")}{local && <CopyBox text={`codex mcp add tarobird --url ${local}`}/>}</>; break;
@@ -243,7 +249,7 @@ function Guide({ kind, view, ...rest }: { kind: AssistantKind; view: OutsideAssi
     default: first = <>{t("在助手里添加远程 MCP（Streamable HTTP），粘贴这个地址")}{box()}
       {local && <span className="oa-need">{t("助手就在这台电脑上，用这个：")}</span>}{local && <CopyBox text={local}/>}</>;
   }
-  return <ol className="oa-steps"><li>{<span>{first}</span>}</li><li><span>{second}</span></li><li><span>{t("回到这里，数字一致就点允许。手机上也能允许")}</span></li></ol>;
+  return <ol className="oa-steps"><li>{<span>{first}</span>}</li><li><span>{second}</span></li>{allow}</ol>;
 }
 function ConnectDialog({ view, error, close, ...rest }: { view: OutsideAssistantsView; error: string; close: () => void } & Addresses) {
   const [kind, setKind] = useState<AssistantKind>("grok"), name = useId();

@@ -70,7 +70,7 @@ const HOSTED_AGENTS = new URL("https://www.cursor.com/agents/mcp/oauth/callback"
 const HOSTED_IDENTITY = { kind: "other", name: "Grok Bot / Cursor", returnsTo: HOSTED_AGENTS.host } as const;
 const HOSTS: [AssistantKind, readonly string[]][] = [
   ["grok", ["grok.com", "x.ai"]], ["chatgpt", ["chatgpt.com", "openai.com"]], ["claude", ["claude.ai", "claude.com", "anthropic.com"]],
-  ["muse", ["meta.ai", "meta.com", "facebook.com"]], ["poke", ["poke.com"]], ["cursor", ["cursor.com", "cursor.sh"]],
+  ["muse", ["muse.ai", "meta.ai", "meta.com", "facebook.com"]], ["poke", ["poke.com"]], ["cursor", ["cursor.com", "cursor.sh"]],
 ];
 /** Known by where the sign-in returns to, which an impostor cannot receive.
  * Only a program on a computer is known by the name it gives itself. */
