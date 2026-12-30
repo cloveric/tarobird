@@ -1,6 +1,6 @@
 import { StrictMode, useState } from "react";
 import { createRoot } from "react-dom/client";
-import type { TerminalConfigure, TerminalOutput, TerminalSessionInfo, TerminalStatus } from "../../../src/client-protocol/host-terminal.js";
+import { TERMINAL_ASSISTANTS_CAPABILITY, type TerminalConfigure, type TerminalOutput, type TerminalSessionInfo, type TerminalStatus } from "../../../src/client-protocol/host-terminal.js";
 import type { HubConnection } from "../../src/connection.js";
 import { HubHttpError } from "../../src/http-error.js";
 import { HostTerminalSettings, TerminalPanel } from "../../src/TerminalPanel.js";
@@ -13,6 +13,8 @@ interface FixtureState {
   status: "online" | "offline";
   hostTerminalAvailable: boolean;
   failStatusLoad: boolean;
+  failAssistants?: boolean;
+  fullAssistant?: boolean;
   statusData: TerminalStatus;
   lists: Record<string, TerminalSessionInfo[]>;
   holdListFor?: string;
@@ -72,7 +74,9 @@ const fixtureState: FixtureState = {
 };
 
 const listeners = new Set<() => void>();
+const hostCapabilities = new URLSearchParams(location.search).has("legacy") ? [] : [TERMINAL_ASSISTANTS_CAPABILITY];
 let snapshot = {
+  hostCapabilities,
   status: fixtureState.status,
   hostTerminalAvailable: fixtureState.hostTerminalAvailable,
   outsideAssistantsAvailable: true,
@@ -81,6 +85,7 @@ let snapshot = {
 
 const notify = () => {
   snapshot = {
+    hostCapabilities,
     status: fixtureState.status,
     hostTerminalAvailable: fixtureState.hostTerminalAvailable,
     outsideAssistantsAvailable: true,
@@ -105,8 +110,9 @@ const fakeConnection = {
     return () => listeners.delete(listener);
   },
   async outsideAssistants() {
+    if (fixtureState.failAssistants) throw new HubHttpError(503, "unavailable");
     return { v: 1, enabled: true, addresses: [], requests: [], assistants: [
-      { id: "a1", name: "Muse", kind: "muse", returnsTo: "", level: setup === "assistant" ? "full" : "work", bots: "all", createdAt: 1 },
+      { id: "a1", name: "Muse", kind: "muse", returnsTo: "", level: setup === "assistant" || fixtureState.fullAssistant ? "full" : "work", bots: "all", createdAt: 1 },
     ] };
   },
   async terminalStatus(): Promise<TerminalStatus> {
@@ -222,6 +228,7 @@ function AppFixture() {
 }
 
 const params = new URLSearchParams(location.search);
+if (params.has("failAssistants")) fixtureState.failAssistants = true;
 if (params.get("failStatus") === "1") fixtureState.failStatusLoad = true;
 const strict = params.get("strict") === "1";
 const node = document.getElementById("root")!;

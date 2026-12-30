@@ -107,14 +107,69 @@ test("TerminalPanel only sends Ctrl+C when the Host reports interrupt support", 
   ]);
 });
 
+test("a draft follows its shell when switching terminal tabs", async ({ page }) => {
+  await page.goto(url());
+  const panel = page.getByRole("complementary", { name: "主机终端", exact: true });
+  const input = panel.getByLabel("终端命令输入", { exact: true });
+  await input.fill("echo one");
+  await panel.getByRole("button", { name: "新建终端", exact: true }).click();
+  const first = panel.getByRole("tab", { name: "zsh #1", exact: true });
+  const second = panel.getByRole("tab", { name: "zsh #11", exact: true });
+  await expect(second).toHaveAttribute("aria-selected", "true");
+  await expect(input).toHaveValue("");
+  await input.fill("echo two");
+  await first.click();
+  await expect(input).toHaveValue("echo one");
+  await input.press("Enter");
+  await second.click();
+  await expect(input).toHaveValue("echo two");
+  await panel.getByRole("button", { name: "关闭并结束 zsh #11", exact: true }).click();
+  await expect(first).toHaveAttribute("aria-selected", "true");
+  await expect(input).toHaveValue("");
+  expect(await page.evaluate(() => (window as any).terminalFixture.state.inputCalls)).toEqual([{ id: "term_a1", data: "echo one\r" }]);
+});
+
+for (const retry of [true, false]) test(`terminal setup checks full access again after ${retry ? "a read error" : "a change while confirming"}`, async ({ page }) => {
+  await page.goto(url(retry ? "?setup=assistant&failAssistants=1" : "?setup=off"));
+  const panel = page.getByRole("complementary", { name: "主机终端", exact: true });
+  const enable = panel.getByRole("button", { name: "开启终端", exact: true });
+  const configured = () => page.evaluate(() => (window as any).terminalFixture.state.configured);
+  if (retry) {
+    await expect(panel.getByRole("alert")).toBeVisible();
+    await page.evaluate(() => { (window as any).terminalFixture.state.failAssistants = false; });
+  } else {
+    await expect(enable).toBeVisible();
+    await page.evaluate(() => { (window as any).terminalFixture.state.fullAssistant = true; });
+  }
+  await (retry ? panel.getByRole("button", { name: "重试", exact: true }) : enable).click();
+  await expect(panel.getByText("有完全权限的外部助手（Muse）也能在这里运行命令")).toBeVisible({ timeout: 2000 });
+  expect(await configured()).toEqual([]);
+  await enable.click();
+  await expect(panel.getByRole("tab", { name: "zsh #1" })).toBeVisible();
+  expect(await configured()).toMatchObject([{ expectedAssistantIds: ["a1"] }]);
+});
+
 test("opening the terminal for the first time starts it at once, for this computer only", async ({ page }) => {
   await page.goto(url("?setup=first"));
   const panel = page.getByRole("complementary", { name: "主机终端", exact: true });
   await expect(panel.getByRole("tab", { name: "zsh #1" })).toBeVisible();
   await expect(panel.getByRole("button", { name: "开启终端", exact: true })).toHaveCount(0);
   expect(await page.evaluate(() => (window as any).terminalFixture.state.configured)).toMatchObject([
-    { expectedRevision: 0, enabled: true, grants: [{ deviceId: "dev_mac" }] },
+    { expectedRevision: 0, expectedAssistantIds: [], enabled: true, grants: [{ deviceId: "dev_mac" }] },
   ]);
+});
+
+test("an older Host without a commit-time check needs consent and receives the original request format", async ({ page }) => {
+  await page.goto(url("?setup=first&legacy=1"));
+  const panel = page.getByRole("complementary", { name: "主机终端", exact: true });
+  const configured = () => page.evaluate(() => (window as any).terminalFixture.state.configured);
+  await expect(panel.getByText("所有获得完全权限的外部助手也能在这台电脑上运行命令")).toBeVisible();
+  expect(await configured()).toEqual([]);
+  await panel.getByRole("button", { name: "开启终端", exact: true }).click();
+  await expect(panel.getByRole("tab", { name: "zsh #1" })).toBeVisible();
+  const commands = await configured();
+  expect(commands).toHaveLength(1);
+  expect(commands[0]).not.toHaveProperty("expectedAssistantIds");
 });
 
 test("the first opening asks when an outside assistant would get the terminal too", async ({ page }) => {

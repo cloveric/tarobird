@@ -205,6 +205,7 @@ export interface HostTerminalOptions {
   auth: HubAuth;
   stateDir: string;
   defaultWorkspace?: string;
+  terminalAssistantIdsInTransaction?: () => Promise<string[]>;
   resolveBotStateDir?: (botId: string) => Promise<string | undefined>;
   spawnProcess?: (options: { cwd: string; cols: number; rows: number }) => Promise<TerminalProcessHandle>;
   idleTimeoutMs?: number;
@@ -588,6 +589,14 @@ export class HubHostTerminal {
 
       await this.options.auth.consumeTerminalGrant(session, digest, proof);
       if (command.expectedRevision !== current.revision) throw new HubError("terminal_policy_changed", 409);
+
+      if (command.expectedAssistantIds) {
+        const actual = await this.options.terminalAssistantIdsInTransaction?.() ?? [];
+        const expected = new Set(command.expectedAssistantIds);
+        if (actual.length !== expected.size || actual.some(id => !expected.has(id))) {
+          throw new HubError("terminal_policy_changed", 409);
+        }
+      }
 
       const grants: TerminalPolicy["grants"] = [];
       for (const grant of command.grants) {

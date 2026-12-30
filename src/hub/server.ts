@@ -523,6 +523,7 @@ export class HubServer {
       auth,
       stateDir: options.stateDir,
       defaultWorkspace: options.hostTerminalDefaultWorkspace,
+      terminalAssistantIdsInTransaction: () => this.outsideAssistants.terminalAssistantIdsInTransaction(),
       resolveBotStateDir: async (botId) => {
         if (this.botManager && await this.botManager.owns(botId)) {
           return path.join(options.stateDir, "bots", botId);

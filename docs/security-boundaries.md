@@ -1244,7 +1244,11 @@ Host Terminal (`host.terminal.v1`) is disabled by default (`terminal-policy:v1`)
 The Host's own App enables it for its own computer when the user first opens the
 terminal. It asks first if the policy was ever changed (for example switched off)
 or if an outside assistant has full access, because the same switch lets that
-assistant use terminals.
+assistant use terminals. With `host.terminal.assistants.v1`, the side panel signs
+the reviewed assistant IDs (including an empty list) and the Host checks them
+in the same transaction as the grant. If an older Host supports assistants but
+cannot check the list, the panel asks before enabling the terminal even when
+no assistant currently has full access.
 Enabling it or changing per-device grants requires an enrolled local owner
 desktop controller and a one-use signed `terminal-grant` device-action proof
 with revision compare-and-swap and `requestId` idempotency; remote owner devices

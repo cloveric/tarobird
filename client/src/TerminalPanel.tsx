@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useId, useMemo, useRef, useState, useSyncExternalStore, type KeyboardEvent, type ReactNode } from "react";
 import { Plus, Trash2, X } from "lucide-react";
-import type { TerminalPolicy, TerminalSessionInfo, TerminalStatus } from "../../src/client-protocol/host-terminal.js";
+import { TERMINAL_ASSISTANTS_CAPABILITY, type TerminalPolicy, type TerminalSessionInfo, type TerminalStatus } from "../../src/client-protocol/host-terminal.js";
 import type { HubConnection } from "./connection.js";
 import { HubHttpError } from "./http-error.js";
 import { t, useLocale } from "./i18n.js";
@@ -121,7 +121,7 @@ export function TerminalPanel({
   const [busy, setBusy] = useState(false);
   const [closingIds, setClosingIds] = useState<Record<string, boolean>>({});
   const [error, setError] = useState("");
-  const [commandInput, setCommandInput] = useState("");
+  const [drafts, setDrafts] = useState<Record<string, string>>({});
 
   const seqRef = useRef<Record<string, number>>({});
   const lastSizeRef = useRef<Record<string, string>>({});
@@ -144,11 +144,23 @@ export function TerminalPanel({
     ++loadGenRef.current;
     setTabsState({ connection, conversationId, tabs: [], activeId: undefined });
     setError("");
-    setCommandInput("");
+    setDrafts({});
     setBusy(false);
     closingIdsRef.current.clear();
     setClosingIds({});
   }, [connection, conversationId]);
+
+  // A tab can disappear through a close, a 404, or a refreshed list.
+  useEffect(() => {
+    const live = new Set(tabsState.tabs.map(tab => tab.id));
+    setDrafts(current => {
+      const stale = Object.keys(current).filter(id => !live.has(id));
+      if (!stale.length) return current;
+      const next = { ...current };
+      for (const id of stale) delete next[id];
+      return next;
+    });
+  }, [tabsState.tabs]);
 
   const refreshTabs = useCallback(async (autoCreate: boolean) => {
     if (!conversationId || connection.state.status !== "online") return;
@@ -431,8 +443,8 @@ export function TerminalPanel({
 
   const submitCommand = async () => {
     if (!activeTab || !activeTab.running || !online) return;
-    const text = commandInput;
-    setCommandInput("");
+    const text = drafts[activeTab.id] ?? "";
+    setDrafts(current => ({ ...current, [activeTab.id]: "" }));
     await sendRaw(text + "\r");
   };
 
@@ -552,8 +564,12 @@ export function TerminalPanel({
             aria-label={t("终端命令输入")}
             placeholder={activeTab.running ? t("输入命令，按回车执行") : t("此终端已退出")}
             disabled={!activeTab.running || !online}
-            value={commandInput}
-            onChange={(e) => setCommandInput(e.target.value)}
+            key={activeTab.id}
+            value={drafts[activeTab.id] ?? ""}
+            onChange={(e) => {
+              const text = e.currentTarget.value;
+              setDrafts(current => ({ ...current, [activeTab.id]: text }));
+            }}
             onKeyDown={onInputKeyDown}
           />
           {supportsInterrupt && (
@@ -583,38 +599,48 @@ export function TerminalPanel({
   );
 }
 
-/** Shown on the Host's own desktop App before the terminal is switched on. It grants this computer only. */
 /** The first time someone opens the terminal it is switched on for this computer without another question. It asks
  * when the setting was changed before (revision above 0: somebody chose "off" or left this computer out), and when
  * an outside assistant has full access, because the same switch lets that assistant run commands here. */
 function TerminalSetup({ connection, visible, online, onAllowed }: { connection: HubConnection; visible: boolean; online: boolean; onAllowed?: () => void }) {
   const [busy, setBusy] = useState(false);
   const [ask, setAsk] = useState(false);
-  const [assistants, setAssistants] = useState<string[]>([]);
+  const [notice, setNotice] = useState<{ revision: number; legacyAssistants: boolean; assistants: { id: string; name: string }[] }>();
   const [error, setError] = useState("");
   const opened = useRef(false);
   const enable = async (asked: boolean) => {
     setBusy(true);
     setError("");
     try {
-      const { policy, devices } = await connection.terminalStatus();
-      if (!asked) {
-        const outside = connection.state.outsideAssistantsAvailable ? await connection.outsideAssistants() : undefined;
-        const names = outside?.enabled ? outside.assistants.filter((entry) => entry.level === "full").map((entry) => entry.name) : [];
-        setAssistants(names);
-        if (policy?.revision || names.length) {
-          setAsk(true);
-          return;
-        }
+      const { policy, devices, canManage, allowed } = await connection.terminalStatus();
+      if (!policy || !canManage) throw new Error("terminal_controller_missing");
+      if (allowed) { onAllowed?.(); return; }
+      // Confirmation applies only to the policy and assistants the user saw.
+      // A retry after a failed read must never count as consent to a new grant.
+      const outside = connection.state.outsideAssistantsAvailable ? await connection.outsideAssistants() : undefined;
+      const assistants = outside?.enabled ? outside.assistants.filter(entry => entry.level === "full").map(({ id, name }) => ({ id, name })) : [];
+      // Older Hosts cannot check the list when saving. Ask about all full-access assistants
+      // even if there are none yet, and keep the old signed command format.
+      const checksAssistants = connection.state.hostCapabilities?.includes(TERMINAL_ASSISTANTS_CAPABILITY);
+      const legacyAssistants = !!outside && !checksAssistants;
+      const confirmed = asked && notice?.revision === policy.revision && notice.legacyAssistants === legacyAssistants &&
+        notice.assistants.length === assistants.length && assistants.every(({ id, name }, i) =>
+          id === notice.assistants[i]?.id && name === notice.assistants[i]?.name);
+      if (!confirmed && (policy.revision || assistants.length || legacyAssistants || notice)) {
+        setNotice({ revision: policy.revision, legacyAssistants, assistants });
+        setAsk(true);
+        return;
       }
       const own = devices?.find((device) => device.id === connection.identity.deviceId);
-      if (!policy || !own) throw new Error("terminal_controller_missing");
+      if (!own) throw new Error("terminal_controller_missing");
       // Grants kept from before the terminal was switched off would come back with it; only this computer was asked for.
       const others = policy.enabled ? policy.grants.filter((grant) => grant.deviceId !== own.id) : [];
       await connection.terminalConfigure({
         expectedRevision: policy.revision,
         enabled: true,
         grants: [...others, { deviceId: own.id, publicKey: own.publicKey }],
+        ...(checksAssistants
+          ? { expectedAssistantIds: assistants.map(entry => entry.id) } : {}),
         requestId: crypto.randomUUID(),
       });
       onAllowed?.();
@@ -634,11 +660,12 @@ function TerminalSetup({ connection, visible, online, onAllowed }: { connection:
   return (
     <div className="terminal-setup">
       <h3>{t("在这台电脑上使用终端")}</h3>
-      <p>{assistants.length
-        ? t("命令直接在这台电脑上运行，权限和系统自带的终端一样。开启后，有完全权限的外部助手（{0}）也能在这里运行命令。可随时在「设置 → 安全」里关掉。", assistants.join(t("、")))
-        : t("命令直接在这台电脑上运行，权限和系统自带的终端一样。只对这台电脑开启，可随时在「设置 → 安全」里关掉。")}</p>
+      {notice && <p>{notice.assistants.length
+        ? t("命令直接在这台电脑上运行，权限和系统自带的终端一样。开启后，有完全权限的外部助手（{0}）也能在这里运行命令。可随时在「设置 → 安全」里关掉。", notice.assistants.map(entry => entry.name).join(t("、")))
+        : notice.legacyAssistants ? t("开启后，所有获得完全权限的外部助手也能在这台电脑上运行命令。可随时在「设置 → 安全」里关掉。")
+        : t("命令直接在这台电脑上运行，权限和系统自带的终端一样。只对这台电脑开启，可随时在「设置 → 安全」里关掉。")}</p>}
       {error && <p className="terminal-setup-error" role="alert">{error}</p>}
-      <button type="button" className="primary" disabled={busy || !online} onClick={() => void enable(true)}>{t("开启终端")}</button>
+      <button type="button" className="primary" disabled={busy || !online} onClick={() => void enable(true)}>{notice ? t("开启终端") : t("重试")}</button>
     </div>
   );
 }

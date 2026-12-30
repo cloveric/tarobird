@@ -4,6 +4,7 @@ const idSchema = z.string().min(1).max(128).regex(/^[A-Za-z0-9_-]+$/);
 const publicKeySchema = z.string().min(32).max(256);
 
 export const HOST_TERMINAL_CAPABILITY = "host.terminal.v1" as const;
+export const TERMINAL_ASSISTANTS_CAPABILITY = "host.terminal.assistants.v1" as const;
 export const HOST_TERMINAL_STATUS_PATH = "/api/terminals/status" as const;
 export const HOST_TERMINAL_CONFIGURE_PATH = "/api/terminals/configure" as const;
 export const HOST_TERMINALS_PATH = "/api/terminals" as const;
@@ -27,6 +28,8 @@ export const terminalConfigureSchema = z.object({
   enabled: z.boolean(),
   grants: z.array(terminalGrantSchema).max(64),
   requestId: idSchema,
+  /** First open from the side panel. Absent on older clients and in explicit settings. */
+  expectedAssistantIds: z.array(idSchema).max(200).optional(),
 }).strict()
   .refine((value) => new Set(value.grants.map((g) => g.deviceId)).size === value.grants.length, "duplicate_terminal_device");
 export type TerminalConfigure = z.infer<typeof terminalConfigureSchema>;
@@ -37,7 +40,8 @@ export function terminalConfigureText(command: TerminalConfigure): string {
   const grants = [...parsed.grants]
     .sort((a, b) => (a.deviceId < b.deviceId ? -1 : a.deviceId > b.deviceId ? 1 : a.publicKey < b.publicKey ? -1 : a.publicKey > b.publicKey ? 1 : 0))
     .map((g) => [g.deviceId, g.publicKey]);
-  return JSON.stringify(["tarobot/terminal-policy/v1", parsed.expectedRevision, parsed.enabled, grants, parsed.requestId]);
+  return JSON.stringify(["tarobot/terminal-policy/v1", parsed.expectedRevision, parsed.enabled, grants, parsed.requestId,
+    ...(parsed.expectedAssistantIds ? [[...parsed.expectedAssistantIds].sort()] : [])]);
 }
 
 export const terminalSessionInfoSchema = z.object({

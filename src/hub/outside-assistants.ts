@@ -369,6 +369,12 @@ export class HubOutsideAssistants {
     result.push({ way: "local", fixed: true, switchable: false, ...(this.url ? { state: "ready" as const, url: mcp(this.url) } : { state: "unavailable" as const, problem: "port_unavailable" as const }) });
     return result;
   }
+  /** Called inside the terminal policy transaction, without a network or listener lookup. */
+  async terminalAssistantIdsInTransaction(): Promise<string[]> {
+    if (!(await this.readConfig(this.options.store.db)).enabled) return [];
+    return (await this.all(ROW, rowSchema)).filter(row => row.permissions.includes("terminals.use")).map(row => row.id);
+  }
+
   async view(validate?: () => Promise<unknown>): Promise<OutsideAssistantsView> {
     if (this.config.enabled && !this.server?.listening) await this.listen();
     this.expire();

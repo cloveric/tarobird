@@ -7,6 +7,7 @@ import path from "node:path";
 import { PassThrough } from "node:stream";
 import { setTimeout as delay } from "node:timers/promises";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { terminalConfigureText } from "../src/client-protocol/host-terminal.js";
 import { conversationSchema, type Conversation } from "../src/client-protocol/index.js";
 import {
   ASSISTANT_LEVELS, OUTSIDE_ASSISTANTS_PATH, assistantClientId, assistantDisplayName, assistantOrigin, outsideAssistantsCommandSchema, outsideAssistantsProofText, outsideAssistantsViewSchema, ownDomainOrigin, parseAssistantRequests, parseOutsideAssistantsView,
@@ -576,6 +577,25 @@ describe("working with Bots", () => {
     expect(await waiting).toContain("ended this connection");
     expect(Date.now() - started).toBeLessThan(10_000); stop.abort();
   });
+  it("rechecks which assistants would gain terminal access when committing first open", async () => {
+    const h = await host(), desktop = { ...testDevice("desktop"), platform: "macos" as const };
+    await enrollTrusted(h.hub.auth, desktop);
+    await h.hub.auth.markLocalDesktopController(deviceFields(desktop));
+    const { session, token } = await loginFor(h.hub.auth, desktop);
+    const prepare = async (expectedAssistantIds: string[]) => {
+      const command = { expectedRevision: 0, enabled: true, expectedAssistantIds, requestId: randomBytes(16).toString("hex"),
+        grants: [{ deviceId: desktop.deviceId, publicKey: desktop.publicKey }] };
+      const { proof } = await signedDeviceAction(h.hub.url, token, desktop.privateKey, { operation: "terminal-grant", target: hashSecret(terminalConfigureText(command)) });
+      return { command, proof };
+    };
+    const before = await prepare([]);
+    const full = await connect(h, "full");
+    await expect(h.hub.hostTerminal.configure(session, before.command, before.proof)).rejects.toMatchObject({ code: "terminal_policy_changed" });
+    expect((await h.hub.hostTerminal.status(session)).enabled).toBe(false);
+    const after = await prepare([full.id]);
+    await expect(h.hub.hostTerminal.configure(session, after.command, after.proof)).resolves.toMatchObject({ enabled: true, revision: 1 });
+  });
+
   it("opens a terminal only while the owner has terminals switched on", async () => {
     let h = await host(); await plainBot(h, "alpha");
     const conversation = await h.hub.store.createConversation("owner", ["alpha"], "Shell", "c_shell"), token = (await connect(h, "full")).token, input = { conversation_id: conversation.id };
