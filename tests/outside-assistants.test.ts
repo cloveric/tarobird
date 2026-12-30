@@ -14,8 +14,9 @@ import type { CoreBridgeLike } from "../src/core/types.js";
 import { createCoreServiceRuntime } from "../src/core/runtime.js";
 import { attachGateway } from "../src/gateway/service.js";
 import { hashSecret } from "../src/hub/auth.js";
-import { assistantIdentity, assistantRedirect, domainLeadsHere, type OutsideAssistantsOptions } from "../src/hub/outside-assistants.js";
+import { assistantIdentity, assistantRedirect, type OutsideAssistantsOptions } from "../src/hub/outside-assistants.js";
 import { HubServer } from "../src/hub/server.js";
+import { domainLeadsHere } from "../src/hub/own-domain.js";
 import { signedDeviceAction } from "./helpers/device-actions.js";
 import { deviceFields, enrollTrusted, loginFor, testDevice, type TestDevice } from "./helpers/pairing-invite.js";
 

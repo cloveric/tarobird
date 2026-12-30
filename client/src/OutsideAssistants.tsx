@@ -146,7 +146,7 @@ function SwitchRow({ address, busy, online, run, openNetwork }: { address: Assis
     <span className="oa-tile" aria-hidden="true"><Icon size={18}/></span>
     <span className="oa-row-text">
       <strong>{wayName(way)}{way !== "local" && <span className="oa-pill" data-tone={address.fixed ? "good" : "warn"}>{address.fixed ? t("固定地址") : t("临时地址")}</span>}</strong>
-      {url && way !== "local" ? <AddressText url={url}/> : <small data-problem={problem ? "" : undefined}>{problem ? problemText(way, problem) : starting ? t("正在开启…") : detail}</small>}
+      {url && way !== "local" ? <code>{url}</code> : <small data-problem={problem ? "" : undefined}>{problem ? problemText(way, problem) : starting ? t("正在开启…") : detail}</small>}
     </span>
     <span className="oa-row-actions">
       {state === "ready" && url && <><span className="oa-ready">{t("可用")}</span><CopyButton text={url} label={t("复制{0}地址", wayName(way))}/></>}

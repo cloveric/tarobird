@@ -8,12 +8,12 @@ import {
   type AssistantAddress, type AssistantAddressProblem, type AssistantBots, type AssistantKind, type AssistantLevel, type AssistantPermission, type AssistantRequest, type OutsideAssistantsView,
 } from "../client-protocol/outside-assistants.js";
 import type { AuthSession } from "./auth.js";
-import { lookUpName, nameMissing } from "./name-lookup.js";
 import { HubCloudflareTunnel, type HubCloudflareOptions } from "./cloudflare-tunnel.js";
 import type { HubDatabase } from "./database.js";
 import { answerMcp, type McpTool, type McpToolResult } from "./outside-assistant-mcp.js";
 import { assistantCodePage, assistantFailurePage, pageLanguage, type AssistantPage } from "./outside-assistant-page.js";
 import { HubError, type Device, type HubStore } from "./store.js";
+import { domainLeadsHere } from "./own-domain.js";
 import { TailscaleFunnel } from "./tailscale-funnel.js";
 
 const CONFIG_KEY = "outside-assistants:v1", OWN_KEY = "outside-assistants-own:v1", TUNNEL_KEY = "outside-assistants-tunnel:v1";
@@ -119,21 +119,12 @@ export interface OutsideAssistantsOptions {
   changed: () => void;
   removed: (id: string) => void;
   onWarning?: (code: string) => void;
+  /** For tests: whether the owner's domain ends at this Host. */
+  leadsHere?: typeof domainLeadsHere;
   /** For tests. */
   port?: number;
   funnel?: Pick<TailscaleFunnel, "status" | "start" | "stop">;
   cloudflare?: Pick<HubCloudflareOptions, "detect" | "spawnProcess" | "startTimeoutMs">;
-  leadsHere?: typeof domainLeadsHere;
-}
-/** Whether a domain of the owner really ends at this Host, as seen from here. */
-export async function domainLeadsHere(origin: string, signal: AbortSignal, resolve = lookUpName): Promise<boolean> {
-  // A name that is not there yet is not asked for through the system: see lookUpName.
-  try { await resolve(new URL(origin).hostname, signal); } catch (error) { if (nameMissing(error)) return false; }
-  try {
-    const response = await fetch(`${origin}/.well-known/oauth-protected-resource/mcp`, { redirect: "manual", signal: AbortSignal.any([signal, AbortSignal.timeout(10_000)]) });
-    if (response.status !== 200) { await response.body?.cancel(); return false; }
-    return (await response.json() as { resource?: unknown } | null)?.resource === `${origin}/mcp`;
-  } catch { return false; }
 }
 const DEFAULT: Config = { v: 1, enabled: false, tailscale: false, cloudflare: false };
 const ROUTES = new Set(["/mcp", "/mcp/oauth/register", "/mcp/oauth/authorize", "/mcp/oauth/status", "/mcp/oauth/token",
@@ -255,10 +246,10 @@ export class HubOutsideAssistants {
   }
   async close(): Promise<void> {
     if (this.closed) return;
-    this.closed = true; this.ending.abort();
+    this.closed = true;
     clearTimeout(this.usePush);
     await this.listening;
-    await this.tunnel.close();
+    this.ending.abort(); await this.tunnel.close();
     const server = this.server;
     if (server) await new Promise<void>(resolve => { server.close(() => resolve()); server.closeAllConnections(); });
     await Promise.allSettled([...this.calls]);
