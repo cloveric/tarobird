@@ -92,7 +92,7 @@ test("Muse first gets an address it can reach: not a bare IP address, even on po
     await sheet.getByText("Muse", { exact: true }).click();
     // The first step is the address; the message for Muse comes after it.
     const steps = sheet.locator(".oa-steps > li"), tailscale = steps.first().locator('.oa-row[data-way="tailscale"]');
-    await expect(steps.first()).toContainText("先准备一个 Muse 连得上的地址"); await expect(steps.first()).toContainText("有自己的域名就填上"); await expect(steps).toHaveCount(5); await expect(offered).toHaveCount(0);
+    await expect(steps.first()).toContainText("先准备一个 Muse 连得上的地址"); await expect(steps.first()).toContainText("有域名就填上"); await expect(steps).toHaveCount(5); await expect(offered).toHaveCount(0);
     // Tailscale asks for consent once: the page says where, and to come back.
     await tailscale.getByRole("button", { name: "开启 Tailscale 地址", exact: true }).click();
     await expect(tailscale).toContainText("再回来点「开启」"); await expect(tailscale.getByRole("link", { name: "去允许", exact: true })).toHaveAttribute("href", CONSENT);
@@ -108,9 +108,9 @@ test("the owner enters their own domain name, sees whether it leads here and giv
   try {
     await h.open(); await page.getByRole("switch", { name: "外部助手", exact: true }).click();
     await h.panel.getByRole("button", { name: "连接助手", exact: true }).click();
-    const sheet = page.getByRole("dialog", { name: "连接助手", exact: true }), row = sheet.locator('[data-way="own"]'), field = row.getByRole("textbox", { name: "自己的域名", exact: true }), local = await h.local();
+    const sheet = page.getByRole("dialog", { name: "连接助手", exact: true }), row = sheet.locator('[data-way="own"]'), field = row.getByRole("textbox", { name: "我的域名", exact: true }), local = await h.local();
     await sheet.getByText("Muse", { exact: true }).click(); await expect(row).toContainText("比如 mcp.example.com");
-    const enter = row.getByRole("button", { name: "填写自己的域名", exact: true }), save = row.getByRole("button", { name: "保存", exact: true });
+    const enter = row.getByRole("button", { name: "填写我的域名", exact: true }), save = row.getByRole("button", { name: "保存", exact: true });
     await enter.click(); await expect(field).toBeFocused(); await expect(row).toContainText(`转到 ${local}`); await expect(save).toBeDisabled();
     // Escape leaves the field, not the whole dialog.
     await field.press("Escape"); await expect(field).toHaveCount(0); await expect(sheet).toBeVisible(); await expect(enter).toBeFocused();
@@ -121,10 +121,10 @@ test("the owner enters their own domain name, sees whether it leads here and giv
     await expect(sheet.locator(".oa-copy code")).toHaveCount(0);
     // The page notices by itself when the domain works.
     leadsHere = true;
-    await expect(sheet.locator(".oa-copy code")).toContainText("URL: https://mcp.example.com/mcp", { timeout: 45_000 }); await expect(sheet.locator(".oa-copy")).toContainText("自己的域名");
+    await expect(sheet.locator(".oa-copy code")).toContainText("URL: https://mcp.example.com/mcp", { timeout: 45_000 }); await expect(sheet.locator(".oa-copy")).toContainText("我的域名");
     await sheet.getByRole("button", { name: "关闭", exact: true }).click();
     const listed = h.panel.locator('[data-way="own"]'); await expect(listed).toContainText("可用");
-    await listed.getByRole("button", { name: "修改自己的域名", exact: true }).click(); await expect(listed.getByRole("textbox")).toHaveValue("mcp.example.com");
+    await listed.getByRole("button", { name: "修改我的域名", exact: true }).click(); await expect(listed.getByRole("textbox")).toHaveValue("mcp.example.com");
     await listed.getByRole("button", { name: "移除", exact: true }).click(); await expect(listed).toContainText("比如 mcp.example.com");
     expect(h.errors).toEqual([]);
   } finally { await h.close(); }

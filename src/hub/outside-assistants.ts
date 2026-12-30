@@ -23,7 +23,7 @@ const REQUEST_MS = 10 * 60_000, CODE_MS = 10 * 60_000, WINDOW_MS = 5 * 60_000;
 const REQUEST_LIMIT = 8, ASSISTANT_LIMIT = 200, CLIENT_LIMIT = 200;
 /** Files travel inside a call as base64. */
 const MCP_BODY_BYTES = 12 * 1024 * 1024;
-const OWN_HELP = "https://github.com/cloveric/tarobird/blob/main/docs/client/outside-assistants.md#用自己的域名";
+const OWN_HELP = "https://github.com/cloveric/tarobird/blob/main/docs/client/outside-assistants.md#用我的域名";
 const FUNNEL_HELP = "https://tailscale.com/docs/features/tailscale-funnel", CLOUDFLARED_HELP = "https://developers.cloudflare.com/cloudflare-one/networks/connectors/cloudflare-tunnel/downloads/";
 
 const configSchema = z.object({ v: z.literal(1), enabled: z.boolean(), port: z.number().int().min(1).max(65_535).optional(), tailscale: z.boolean(), cloudflare: z.boolean() }).strict();

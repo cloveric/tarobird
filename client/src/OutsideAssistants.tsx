@@ -13,7 +13,7 @@ import { HubHttpError } from "./http-error.js";
 import { getLocale, localeIntlTag, t, useLocale } from "./i18n.js";
 import "./outside-assistants.css";
 
-const wayName = (way: AssistantWay) => way === "relay" ? t("中转") : way === "own" ? t("自己的域名") : way === "tailscale" ? "Tailscale" : way === "cloudflare" ? "Cloudflare" : t("本机");
+const wayName = (way: AssistantWay) => way === "relay" ? t("中转") : way === "own" ? t("我的域名") : way === "tailscale" ? "Tailscale" : way === "cloudflare" ? "Cloudflare" : t("本机");
 const WAY_ICONS = { relay: Server, own: Globe, tailscale: Grip, cloudflare: Cloud, local: Monitor } as const;
 const levelName = (level: AssistantLevel) => level === "read" ? t("只读") : level === "work" ? t("派活") : t("全部");
 const levelDetail = (level: AssistantLevel, allBots: boolean) => level === "read" ? t("看 Bot、对话、进度、文件改动和额度")
@@ -112,17 +112,17 @@ function OwnDomainRow({ address: { url, state, problem, helpUrl }, busy, online,
   return <li className="oa-row oa-own" data-way="own" data-state={state}>
     <span className="oa-tile" aria-hidden="true"><Globe size={18}/></span>
     <span className="oa-row-text">
-      <strong>{t("自己的域名")}<span className="oa-pill" data-tone="good">{t("固定地址")}</span></strong>
+      <strong>{t("我的域名")}<span className="oa-pill" data-tone="good">{t("固定地址")}</span></strong>
       {editing ? guide : <>
         {url && <AddressText url={url}/>}
         {problem ? <><small data-problem="">{problemText("own", problem)}</small>{guide}</> : state === "starting" ? <small>{t("正在检查…")}</small> : !url && <small>{t("有域名就填上，比如 mcp.example.com")}</small>}</>}
     </span>
     {!editing && <span className="oa-row-actions">
-      {state === "ready" && url && <><span className="oa-ready">{t("可用")}</span><CopyButton text={url} label={t("复制{0}地址", t("自己的域名"))}/></>}
-      <button ref={open} type="button" className={url ? "oa-button is-quiet" : "oa-button primary"} aria-label={url ? t("修改自己的域名") : t("填写自己的域名")} disabled={!online || !!busy} onClick={() => setDraft(url?.replace(/^https:\/\/|\/mcp$/g, "") ?? "")}>{url ? t("修改") : t("填写")}</button>
+      {state === "ready" && url && <><span className="oa-ready">{t("可用")}</span><CopyButton text={url} label={t("复制{0}地址", t("我的域名"))}/></>}
+      <button ref={open} type="button" className={url ? "oa-button is-quiet" : "oa-button primary"} aria-label={url ? t("修改我的域名") : t("填写我的域名")} disabled={!online || !!busy} onClick={() => setDraft(url?.replace(/^https:\/\/|\/mcp$/g, "") ?? "")}>{url ? t("修改") : t("填写")}</button>
     </span>}
     {editing && <form className="oa-own-form" onSubmit={event => { event.preventDefault(); const origin = ownDomainOrigin(draft); if (origin) void save(origin); else setInvalid(true); }}>
-      <input autoFocus type="text" inputMode="url" autoComplete="off" autoCapitalize="none" autoCorrect="off" spellCheck={false} maxLength={300} placeholder="mcp.example.com" aria-label={t("自己的域名")} aria-invalid={invalid} aria-describedby={note}
+      <input autoFocus type="text" inputMode="url" autoComplete="off" autoCapitalize="none" autoCorrect="off" spellCheck={false} maxLength={300} placeholder="mcp.example.com" aria-label={t("我的域名")} aria-invalid={invalid} aria-describedby={note}
         value={draft} disabled={working} onChange={event => { setDraft(event.target.value); setInvalid(false); }}
         onKeyDown={event => { if (event.key === "Escape" && !event.nativeEvent.isComposing) { event.preventDefault(); event.stopPropagation(); close(); } }}/>
       <span className="oa-own-buttons">
@@ -269,7 +269,7 @@ function Guide({ kind, view, ...rest }: { kind: AssistantKind; view: OutsideAssi
   const box = (text = address?.url) => text ? <CopyBox text={text} note={note}/> : missing;
   const allow = <li><span>{t("回到这里，数字一致就点允许。手机上也能允许")}</span></li>;
   if (kind === "muse") return <><ol className="oa-steps">
-    {!address && <li><span>{t("先准备一个 Muse 连得上的地址")}<span className="oa-need">{open.some(entry => entry.way === "tailscale" && entry.state === "ready") || !open.some(entry => entry.way === "own") ? t("Muse 只支持带域名的网址，端口要是 443") : t("Muse 只支持带域名的网址，端口要是 443。有自己的域名就填上；没有就开启一个，推荐 Tailscale")}</span>{rows}</span></li>}
+    {!address && <li><span>{t("先准备一个 Muse 连得上的地址")}<span className="oa-need">{open.some(entry => entry.way === "tailscale" && entry.state === "ready") || !open.some(entry => entry.way === "own") ? t("Muse 只支持带域名的网址，端口要是 443") : t("Muse 只支持带域名的网址，端口要是 443。有域名就填上；没有就开启一个，推荐 Tailscale")}</span>{rows}</span></li>}
     <li><span>{address ? <>{t("把这段话发给 Muse，它会自己建好连接")}{box(`Create a Custom Connector for a new remote MCP server, then connect to it:\nName: TaroBird\nTransport: remote streamable HTTP\nURL: ${address.url}\nAuth: OAuth`)}</> : t("地址可用后，这里会出现一段话，把它发给 Muse")}</span></li>
     <li><span>{t("点 Muse 给出的连接按钮，它会打开一个网页，显示 6 位数字")}</span></li>{allow}
     <li><span>{t("Muse 问能不能和这个网址共享信息时，也点允许")}</span></li></ol>
