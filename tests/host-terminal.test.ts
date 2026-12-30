@@ -13,7 +13,7 @@ import {
   terminalConfigureText,
   terminalPolicySchema,
 } from "../src/client-protocol/host-terminal.js";
-import { parseAnsiOutput } from "../client/src/terminal-ansi.js";
+import { appendTerminalOutput, clearTerminalOutput, parseAnsiOutput, terminalWidthMark } from "../client/src/terminal-ansi.js";
 import { HubAuth } from "../src/hub/auth.js";
 import {
   DEFAULT_TERMINAL_IDLE_TIMEOUT_MS,
@@ -169,6 +169,29 @@ describe("Host terminal ANSI parser, security, lifecycle, PTY, and workspace (#1
     // Carriage return progress overwrite & erase-to-EOL & charset/keypad escapes
     expect(parseAnsiOutput("10%\r20%\r30%").map((s) => s.text).join("")).toBe("30%");
     expect(parseAnsiOutput("\x1b(B\x1b=\x1b>sh-3.2$ \r\x1b[Ksh-3.2$ ok").map((s) => s.text).join("")).toBe("sh-3.2$ ok");
+  });
+
+  it("shows a whole command line that is longer than the terminal is wide", () => {
+    const text = (raw: string) => parseAnsiOutput(raw).map((s) => s.text).join("");
+    const width = terminalWidthMark(41);
+    const command = "echo aaaaaaaaaabbbbbbbbbbccccccccccddddddddddeeeeeeeeee";
+    // What zsh and bash print when the line reaches the last column.
+    const zsh = "e\recho aaaaaaaaaabbbbbbbbbbccccccccccdddddd \r\x1b[Kd\rddddeeeeeeeeee\x1b[?2004l\r\r\nok\r\n";
+    expect(text(`${width}${zsh}`)).toBe(`${command}\nok\n`);
+    expect(text(`${width}% echo aaaaaaaaaabbbbbbbbbbccccccccccdddd \rddddddeeeeeeeeee\r\nok\r\n`)).toBe(`% ${command}\nok\n`);
+    // A shell that colours while typing goes back up to the end of the first row and paints it again.
+    const painted = parseAnsiOutput(`${width}\x1b[32mecho\x1b[39m ${"\x1b[33mx\x1b[39m\x08\x1b[33mx".repeat(35)}\x1b[33mx\x1b[39m \r\x1b[K\x1b[A\x1b[40C\x1b[33mx\x1b[33mx\x1b[39m\r\x1b[33mx\x1b[33mx\x1b[39m\r\nok`);
+    expect(painted.map((s) => [s.text, s.color])).toEqual([["echo", "var(--ansi-green)"], [" ", undefined], ["x".repeat(38), "var(--ansi-yellow)"], ["\nok", undefined]]);
+    // Chinese takes two columns.
+    expect(text(`${width}echo ${"中文".repeat(9)} \r\x1b[K中文\r\n`)).toBe(`echo ${"中文".repeat(10)}\n`);
+
+    // Older lines keep the width they were drawn for, also after "clear" and once the start of the output is dropped.
+    expect(text(`${width}${zsh}${terminalWidthMark(80)}10%\r20%`)).toBe(`${command}\nok\n20%`);
+    expect(text(`${width}old\x1b[H\x1b[2J${zsh}`)).toBe(`${command}\nok\n`);
+    expect(text(appendTerminalOutput(`${width}${"old\r\n".repeat(50)}`, zsh, zsh.length))).toBe(`${command}\nok\n`);
+    expect(text(clearTerminalOutput(`${terminalWidthMark(80)}old${width}`) + zsh)).toBe(`${command}\nok\n`);
+    // A progress line is still replaced in place.
+    expect(text(`${width}${"#".repeat(41)}\r${"=".repeat(41)}\r\ndone`)).toBe(`${"=".repeat(41)}\ndone`);
   });
 
   it("enforces local desktop controller, dedicated terminal-grant domain, unique grants, requestId idempotency, and fail-closed invalid grants", async () => {

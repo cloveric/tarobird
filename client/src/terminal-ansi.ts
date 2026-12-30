@@ -121,6 +121,25 @@ function applySgr(rawParams: string, style: TextStyle): void {
   }
 }
 
+/** Not a real escape code: the App notes the terminal's width in the output each time it changes, because a shell
+ * draws a long command line for the width it had at that moment. */
+export const terminalWidthMark = (cols: number) => `\x1b[!${cols}t`;
+const WIDTH_MARK = /\x1b\[!(\d+)t/g;
+
+/** Add output to a buffer, dropping the oldest part but never the width that applies to what is left. */
+export function appendTerminalOutput(buffer: string, output: string, limit = 120_000): string {
+  const joined = buffer + output;
+  if (joined.length <= limit) return joined;
+  return clearTerminalOutput(joined.slice(0, -limit)) + joined.slice(-limit);
+}
+
+/** Empty a buffer; the shell goes on at the same width. */
+export const clearTerminalOutput = (buffer: string) => buffer.match(WIDTH_MARK)?.at(-1) ?? "";
+
+const ZERO_WIDTH = /^[\p{Mn}\p{Me}\p{Cf}]$/u;
+const DOUBLE_WIDTH = /^(?:[\u1100-\u115f\u2e80-\u303e\u3041-\ua4cf\uac00-\ud7a3\uf900-\ufaff\ufe30-\ufe6f\uff00-\uff60\uffe0-\uffe6\u{20000}-\u{3fffd}]|\p{Emoji_Presentation})$/u;
+const columnsOf = (ch: string) => ch < "\u0300" ? 1 : ZERO_WIDTH.test(ch) ? 0 : DOUBLE_WIDTH.test(ch) ? 2 : 1;
+
 /**
  * Parse ANSI SGR (16-color, 256-color, 24-bit truecolor) sequences, handle
  * clear-screen, line-erase, iterative backspaces, and carriage-return overwrites,
@@ -134,6 +153,7 @@ export function parseAnsiOutput(raw: string): AnsiSegment[] {
   const sliced = clearIdx >= 0
     ? raw.slice(clearIdx + (clearIdx === clearReset ? 2 : 4)).replace(/^(?:\x1b\[(?:1;1|;)?H)+/, "")
     : raw;
+  let cols = clearIdx >= 0 ? Number([...raw.slice(0, clearIdx).matchAll(WIDTH_MARK)].at(-1)?.[1] ?? 0) : 0;
 
   // Strip OSC (\x1b]...\x07 or \x1b]...\x1b\\), DCS/SOS/PM/APC (\x1b[PX^_]...\x1b\\),
   // charset designations (\x1b(B, \x1b)0, etc.), and standalone 2-byte ESC controls (\x1b=, \x1b>, etc.).
@@ -149,16 +169,31 @@ export function parseAnsiOutput(raw: string): AnsiSegment[] {
   let currentLine = lines[0]!;
   let cursor = 0;
 
+  // One line may cover several rows of the terminal: column c of row r is cell r * cols + c. A double-width
+  // character is followed by an empty cell. After the last column the cursor waits there until the next character.
+  let waiting = false;
+  const blank = (ch = " "): StyledCell => ({ ch, bold: false, dim: false });
+  const position = () => waiting ? cursor - 1 : cursor;
+  const rowStart = () => cols ? Math.floor(position() / cols) * cols : 0;
+  const moveTo = (next: number) => { cursor = next; waiting = false; };
+
   const writeText = (text: string) => {
     for (const ch of text) {
       if (ch === "\n") {
+        const nextRow = rowStart() + cols;
+        if (cols && nextRow < currentLine.length) {
+          moveTo(nextRow);
+          continue;
+        }
         currentLine = [];
         lines.push(currentLine);
-        cursor = 0;
+        moveTo(0);
       } else if (ch === "\r") {
-        cursor = 0;
+        moveTo(rowStart());
       } else if (ch === "\x08") {
-        if (cursor > 0) {
+        if (waiting) {
+          moveTo(cursor - 2);
+        } else if (cursor > rowStart()) {
           if (cursor === currentLine.length) {
             currentLine.pop();
           }
@@ -167,22 +202,30 @@ export function parseAnsiOutput(raw: string): AnsiSegment[] {
       } else if (ch === "\x07") {
         // Ignore terminal bell
       } else {
-        const cell: StyledCell = {
+        const width = columnsOf(ch);
+        const previous = currentLine[cursor - 1]?.ch ? currentLine[cursor - 1] : currentLine[cursor - 2];
+        if (width === 0) {
+          if (previous) previous.ch += ch;
+          continue;
+        }
+        while (currentLine.length < cursor) currentLine.push(blank());
+        if (cols && width === 2 && cursor % cols === cols - 1) currentLine[cursor++] = blank("");
+        currentLine[cursor] = {
           ch,
           ...(style.color ? { color: style.color } : {}),
           ...(style.background ? { background: style.background } : {}),
           bold: style.bold,
           dim: style.dim,
         };
-        if (cursor < currentLine.length) {
-          currentLine[cursor] = cell;
-        } else {
-          while (currentLine.length < cursor) {
-            currentLine.push({ ch: " ", bold: false, dim: false });
+        if (width === 2) currentLine[cursor + 1] = { ...currentLine[cursor]!, ch: "" };
+        cursor += width;
+        if (ch === "\t" && cols) {
+          while (cursor % 8 && cursor % cols !== cols - 1) {
+            currentLine[cursor] ??= blank("");
+            cursor += 1;
           }
-          currentLine.push(cell);
         }
-        cursor += 1;
+        waiting = cols > 0 && cursor % cols === 0;
       }
     }
   };
@@ -198,29 +241,40 @@ export function parseAnsiOutput(raw: string): AnsiSegment[] {
     lastIndex = csiRegex.lastIndex;
     const params = match[1] ?? "";
     const finalByte = match[2]!;
-    if (finalByte === "m" && !/[?<=>!]/.test(params)) {
+    if (finalByte === "t" && params.startsWith("!")) {
+      cols = Number(params.slice(1)) || 0;
+      waiting = false;
+    } else if (finalByte === "m" && !/[?<=>!]/.test(params)) {
       applySgr(params, style);
     } else if (finalByte === "K" && !/[?<=>!]/.test(params)) {
       const mode = params === "" ? 0 : Number(params);
+      const start = rowStart();
+      const end = cols ? start + cols : currentLine.length;
+      const erase = (from: number, to: number) => {
+        if (to >= currentLine.length) currentLine.length = Math.min(currentLine.length, from);
+        else for (let i = from; i < to; i++) currentLine[i] = blank();
+      };
       if (mode === 0) {
-        currentLine.length = cursor;
+        erase(position(), end);
       } else if (mode === 1) {
-        for (let i = 0; i < Math.min(cursor, currentLine.length); i++) {
-          currentLine[i] = { ch: " ", bold: false, dim: false };
-        }
+        for (let i = start; i < Math.min(cursor, currentLine.length); i++) currentLine[i] = blank();
       } else if (mode === 2) {
-        currentLine.length = 0;
-        cursor = 0;
+        erase(start, end);
+        moveTo(start);
       }
-    } else if (finalByte === "G" && !/[?<=>!]/.test(params)) {
-      const col = Math.max(1, Number(params || "1"));
-      if (Number.isFinite(col)) cursor = col - 1;
-    } else if (finalByte === "D" && !/[?<=>!]/.test(params)) {
-      const delta = Math.max(1, Number(params || "1"));
-      if (Number.isFinite(delta)) cursor = Math.max(0, cursor - delta);
-    } else if (finalByte === "C" && !/[?<=>!]/.test(params)) {
-      const delta = Math.max(1, Number(params || "1"));
-      if (Number.isFinite(delta)) cursor += delta;
+    } else if (/^[GDCAB]$/.test(finalByte) && !/[?<=>!]/.test(params)) {
+      const count = Math.max(1, Number(params || "1"));
+      if (!Number.isFinite(count)) continue;
+      const start = rowStart();
+      const lastColumn = cols ? start + cols - 1 : Infinity;
+      if (finalByte === "G") moveTo(Math.min(lastColumn, start + count - 1));
+      else if (finalByte === "D") moveTo(Math.max(start, position() - count));
+      else if (finalByte === "C") moveTo(Math.min(lastColumn, position() + count));
+      else {
+        // Up and down only inside one long line; rows of other lines stay as they were printed.
+        const target = position() + (finalByte === "A" ? -count : count) * cols;
+        if (cols && target >= 0 && target - target % cols < currentLine.length) moveTo(target);
+      }
     }
   }
   if (lastIndex < cleaned.length) {
@@ -229,6 +283,7 @@ export function parseAnsiOutput(raw: string): AnsiSegment[] {
 
   const segments: AnsiSegment[] = [];
   const pushCell = (cell: StyledCell) => {
+    if (!cell.ch) return;
     const prev = segments[segments.length - 1];
     if (
       prev

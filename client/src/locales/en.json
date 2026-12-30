@@ -6949,7 +6949,6 @@
   "已连接到主机工作区，输入命令并按回车执行…": "Connected to the Host workspace. Type a command and press Enter…",
   "终端命令输入": "Terminal command input",
   "输入命令，按回车执行": "Type a command and press Enter",
-  "输入命令，按回车执行（Ctrl+C 中断）": "Type a command and press Enter (Ctrl+C to interrupt)",
   "此终端已退出": "This terminal has exited",
   "清空输出": "Clear output",
   "暂时无法读取主机终端权限设置。": "Unable to load Host terminal permission settings right now.",

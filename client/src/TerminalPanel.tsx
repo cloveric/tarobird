@@ -6,7 +6,7 @@ import { HubHttpError } from "./http-error.js";
 import { t, useLocale } from "./i18n.js";
 import { platformName } from "./SettingsParts.js";
 import { SidePanelResize } from "./SidePanelResize.js";
-import { parseAnsiOutput, type AnsiSegment } from "./terminal-ansi.js";
+import { appendTerminalOutput, clearTerminalOutput, parseAnsiOutput, terminalWidthMark, type AnsiSegment } from "./terminal-ansi.js";
 import "./terminal.css";
 
 export { parseAnsiOutput, type AnsiSegment };
@@ -212,7 +212,9 @@ export function TerminalPanel({
       const token = `${next.cols}x${next.rows}`;
       if (lastSizeRef.current[key] === token) return;
       lastSizeRef.current[key] = token;
-      void connection.terminalResize(activeTabId, next.cols, next.rows).catch((cause) => {
+      void connection.terminalResize(activeTabId, next.cols, next.rows).then(() => {
+        setBuffers((old) => ({ ...old, [key]: appendTerminalOutput(old[key] ?? "", terminalWidthMark(next.cols)) }));
+      }).catch((cause) => {
         if (lastSizeRef.current[key] === token) delete lastSizeRef.current[key];
         if (isAuthError(cause)) onUnauthorized?.();
       });
@@ -238,6 +240,7 @@ export function TerminalPanel({
     const controller = new AbortController();
     let cancelled = false;
     const termId = activeTab.id;
+    const openedWidth = terminalWidthMark(activeTab.cols);
     const key = bufferKey(termId);
     const targetConnection = connection;
     const targetConversationId = conversationId;
@@ -251,7 +254,7 @@ export function TerminalPanel({
           if (out.chunks.length > 0) {
             seqRef.current[key] = out.seq;
             const appended = out.chunks.map((c) => c.data).join("");
-            setBuffers((old) => ({ ...old, [key]: ((old[key] ?? "") + appended).slice(-120_000) }));
+            setBuffers((old) => ({ ...old, [key]: appendTerminalOutput(old[key] ?? openedWidth, appended) }));
           }
           setTabsState((prev) => {
             if (prev.connection !== targetConnection || prev.conversationId !== targetConversationId) return prev;
@@ -294,6 +297,11 @@ export function TerminalPanel({
       controller.abort();
     };
   }, [shown, activeTab?.id, activeTab?.running, online, connection, conversationId, hostScope, onUnauthorized]);
+
+  const clearOutput = (termId: string) => {
+    const key = bufferKey(termId);
+    setBuffers((old) => ({ ...old, [key]: clearTerminalOutput(old[key] ?? "") }));
+  };
 
   const activeBuffer = activeTab ? (buffers[bufferKey(activeTab.id)] ?? "") : "";
 
@@ -443,7 +451,7 @@ export function TerminalPanel({
       void sendRaw("\x04");
     } else if (event.ctrlKey && event.key.toLowerCase() === "l") {
       event.preventDefault();
-      if (activeTab) setBuffers((old) => ({ ...old, [bufferKey(activeTab.id)]: "" }));
+      if (activeTab) clearOutput(activeTab.id);
     }
   };
 
@@ -542,7 +550,7 @@ export function TerminalPanel({
             type="text"
             className="terminal-input"
             aria-label={t("终端命令输入")}
-            placeholder={activeTab.running ? t(supportsInterrupt ? "输入命令，按回车执行（Ctrl+C 中断）" : "输入命令，按回车执行") : t("此终端已退出")}
+            placeholder={activeTab.running ? t("输入命令，按回车执行") : t("此终端已退出")}
             disabled={!activeTab.running || !online}
             value={commandInput}
             onChange={(e) => setCommandInput(e.target.value)}
@@ -564,7 +572,7 @@ export function TerminalPanel({
             className="icon-button"
             aria-label={t("清空输出")}
             title={t("清空输出")}
-            onClick={() => setBuffers((old) => ({ ...old, [bufferKey(activeTab.id)]: "" }))}
+            onClick={() => clearOutput(activeTab.id)}
           >
             <Trash2 size={14} />
           </button>
