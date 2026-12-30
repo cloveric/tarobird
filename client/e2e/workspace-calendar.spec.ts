@@ -143,7 +143,7 @@ test("goes on while the Host is killed and brings everything together afterwards
     // The Host comes back with a calendar that was damaged while it was down.
     f.hub = await HubServer.start({ stateDir, port, clientDir: path.resolve("dist") });
     await f.hub.store.db.run("UPDATE meta SET value='{\"version\":1,\"events\":[{\"id\"' WHERE key='calendar:owner'");
-    await expect(rail(page).getByText("日程保存在你的主机上，所有设备同步。")).toBeVisible({ timeout: 40_000 });
+    await expect(rail(page).getByText("已保存在这台设备，连上主机后同步。")).toHaveCount(0, { timeout: 40_000 });
     await expect.poll(async () => (await live(f.hub).catch(() => [])).map(event => event.title).sort(), { timeout: 40_000 }).toEqual(["断网时", "断网时改名"].sort());
     await expect(entries(page)).toHaveCount(2);
   } finally { await closeHub(f); }
@@ -415,5 +415,33 @@ test("a double click on a day of the next month adds there, not under the turned
     await cell(page, "2027-04-02").dblclick();
     await expect(field(page, "开始日期")).toHaveValue("2027-04-02");
     await expect(rail(page).locator(".calendar-bar h3").first()).toHaveText("2027年4月");
+  } finally { await closeHub(f); }
+});
+
+test("keeps the calendars and the new entry in one small capsule, however little or much the day holds", async ({ browser }) => {
+  let google!: FakeGoogle;
+  const f = await makeHub("zh", { google: dir => google = new FakeGoogle(dir) });
+  await google.configure(); google.signIn(); google.timed("喝水", at(0, 8), at(0, 9));
+  try {
+    const { page } = await device(browser, f);
+    const dock = rail(page).locator(".calendar-dock"), box = async () => (await dock.boundingBox())!;
+    // On an empty day it lies below the large button there, also in a low window.
+    await page.setViewportSize({ width: 1440, height: 760 }); await cell(page, day(1)).first().click();
+    const large = (await rail(page).locator(".calendar-empty button").boundingBox())!; expect((await box()).y).toBeGreaterThanOrEqual(large.y + large.height);
+    await expect(rail(page).locator(".calendar-add")).toHaveCount(0); await page.setViewportSize({ width: 1440, height: 900 }); await button(page, "今天").click();
+    await expect(entries(page)).toHaveText(["喝水"]);
+    const few = await box(), calendar = (await rail(page).locator(".workspace-calendar").boundingBox())!;
+    expect(few.height).toBeLessThanOrEqual(52); expect(few.width).toBeLessThanOrEqual(100);
+    // A connected calendar is only its mark; the name stays for a pointer and a screen reader.
+    await expect(button(page, "我的日历")).toHaveAttribute("title", "我的日历"); await expect(rail(page).getByText("我的日历", { exact: true })).toHaveCount(0);
+    expect(calendar.y + calendar.height - few.y - few.height).toBeLessThanOrEqual(20);
+    for (let hour = 9; hour < 21; hour++) google.timed(`事项 ${hour}`, at(0, hour), at(0, hour, 30));
+    await page.getByRole("button", { name: "刷新工作区" }).click(); await expect(entries(page)).toHaveCount(13);
+    // It stays where it was while the day scrolls below it, and covers nothing at the end.
+    expect(Math.abs((await box()).y - few.y)).toBeLessThanOrEqual(1);
+    await entries(page).last().scrollIntoViewIfNeeded(); await rail(page).locator(".calendar-dock").hover();
+    await page.mouse.wheel(0, 5_000);
+    await expect.poll(async () => { const last = (await rail(page).locator(".calendar-entries > li").last().boundingBox())!; return (await box()).y - last.y - last.height; }).toBeGreaterThanOrEqual(0);
+    await button(page, "我的日历").click(); await expect(rail(page).getByRole("switch", { name: "显示 Google" })).toBeChecked();
   } finally { await closeHub(f); }
 });
