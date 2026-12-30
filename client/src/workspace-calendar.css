@@ -24,63 +24,85 @@
 .calendar-weeks { position: relative; }
 .calendar-cell { min-width: 0; }
 .paper .calendar-day { position: relative; display: grid; place-items: center; width: 100%; height: 33px; min-height: 0; padding: 0; border: 0; border-radius: 10px; background: transparent; color: var(--paper-ink); }
-.calendar-number { position: relative; display: grid; place-items: center; width: 34px; max-width: calc(100% - 2px); height: 28px; border-radius: 10px; font-size: 14px; font-weight: 700; line-height: 1; font-variant-numeric: tabular-nums; }
-.calendar-number.is-marked { background: var(--slip); }
-.paper .calendar-day:hover .calendar-number:not(.is-marked) { background: color-mix(in srgb, var(--paper-ink) 9%, transparent); }
+.calendar-number { position: relative; display: grid; place-items: center; width: 34px; max-width: calc(100% - 2px); height: 31px; padding-bottom: 7px; border-radius: 10px; font-size: 14px; font-weight: 650; line-height: 1; font-variant-numeric: tabular-nums; }
+/* One dot for each colour of that day, three at most. */
+.calendar-dots { position: absolute; right: 0; bottom: 5px; left: 0; display: flex; justify-content: center; gap: 2.5px; pointer-events: none; }
+.calendar-dots > i { width: 5px; height: 5px; border-radius: 50%; background: var(--hue); }
+.paper .calendar-day:hover .calendar-number { background: color-mix(in srgb, var(--paper-ink) 9%, transparent); }
 .paper .calendar-day.is-outside { color: var(--paper-faint); }
-.calendar-day.is-outside .calendar-number.is-marked { color: var(--paper-ink); opacity: .55; }
+.is-outside > .calendar-dots { opacity: .45; }
 .paper .calendar-day[aria-current=date] .calendar-number { box-shadow: inset 0 0 0 2px var(--own); }
 /* The chosen day is a slip of its own that is moved from day to day. */
 .calendar-ring { position: absolute; top: 0; left: 0; z-index: 1; display: grid; place-items: center; width: calc(100% / 7); height: 33px; transform: translate(calc(var(--column) * 100%), calc(var(--row) * 33px)); transition: transform 260ms var(--ease-out, ease-out); pointer-events: none; }
 .calendar-ring::after { content: ""; width: 35px; max-width: 100%; height: 29px; border-radius: 10px; background: var(--own); box-shadow: 0 4px 8px -3px #7c2d0499; transform: rotate(-4deg); }
 .calendar-cell[aria-selected=true] .calendar-day { z-index: 2; color: #fff; }
-.paper .calendar-cell[aria-selected=true] .calendar-number { background: none; box-shadow: none; opacity: 1; }
+.paper .calendar-cell[aria-selected=true] .calendar-number { padding-bottom: 0; background: none; box-shadow: none; }
+.calendar-cell[aria-selected=true] .calendar-dots { display: none; }
 .paper .calendar-day:focus-visible { outline: none; }
 .calendar-day:focus-visible .calendar-number { outline: 2.5px solid var(--paper-ink); outline-offset: 2px; }
 
 /* ---------- Agenda ---------- */
 .calendar-list { flex: none; }
-.paper .calendar-entry { display: grid; grid-template-columns: 47px minmax(0, 1fr) auto; align-items: start; column-gap: 10px; width: 100%; min-height: calc(82px + var(--tall) * 12px); padding: 12px 18px 34px; border: 0; border-radius: 26px 26px 0 0; background: transparent; color: inherit; text-align: left; font-weight: 400; }
-/* The sheet or the number shows through; the App's grey for a button under the pointer would hide it. */
-.paper button:is(.calendar-entry, .calendar-day):hover:not(:disabled) { background: transparent; }
-.calendar-entries > li:has(> .calendar-entry) { transition: transform 200ms var(--ease-out, ease-out); }
-.calendar-entries > li:has(> .calendar-entry:hover) { transform: translateY(-4px); }
-.paper .calendar-entry:focus-visible { outline: 2.5px solid currentColor; outline-offset: -8px; }
-.calendar-entry-time { font-size: 15px; font-weight: 750; line-height: 21px; font-variant-numeric: tabular-nums; white-space: nowrap; }
-.calendar-entry-text { display: flex; flex-direction: column; min-width: 0; }
-.calendar-entry-text strong { display: -webkit-box; overflow: hidden; font-size: 16px; font-weight: 720; line-height: 21px; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow-wrap: anywhere; }
-.calendar-entry-text small { display: -webkit-box; overflow: hidden; margin-top: 1px; font-size: 12.5px; line-height: 17px; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow-wrap: anywhere; }
-.calendar-entry-text small > span + span::before { content: " · "; white-space: pre; }
-.calendar-main .is-own.is-odd { --sheet: var(--own-odd); }
-.calendar-main .is-google.is-odd { --sheet: var(--google-odd); }
-.calendar-main .is-outlook.is-odd { --sheet: var(--outlook-odd); }
-.calendar-main .is-link.is-odd { --sheet: var(--link-odd); }
-.calendar-main .is-day.is-odd { --sheet: var(--day-odd); }
-/* What is over has faded. */
-.calendar-main .is-over { --ink: var(--paper-ink); }
-.calendar-main .is-own.is-over { --sheet: var(--own-over); }
-.calendar-main .is-google.is-over { --sheet: var(--google-over); }
-.calendar-main .is-outlook.is-over { --sheet: var(--outlook-over); }
-.calendar-main .is-link.is-over { --sheet: var(--link-over); }
-.calendar-main .is-day.is-over { --sheet: var(--day-over); }
-.is-over.is-odd { filter: brightness(.965); }
-.is-over .calendar-entry-text strong { font-weight: 650; }
-/* Sheets are laid down one after the other; what was just saved falls onto its place. */
-.calendar-list .paper-sheet { scroll-margin-block: 12px 40px; animation: calendar-lay 300ms var(--ease-out, ease-out) backwards; }
-.calendar-entries > :nth-child(2) { animation-delay: 40ms; } .calendar-entries > :nth-child(3) { animation-delay: 80ms; } .calendar-entries > :nth-child(4) { animation-delay: 120ms; } .calendar-entries > :nth-child(n + 5) { animation-delay: 160ms; }
-@keyframes calendar-lay { from { transform: translateY(26px); opacity: 0; } }
-.calendar-list .paper-sheet.is-fresh { animation: calendar-drop 620ms cubic-bezier(.2, 1.3, .4, 1) backwards; }
+/* Both lie on the sheet of the month, without a sheet of their own; only after a notice they need one. */
+.calendar-agenda, .calendar-days { position: relative; margin-top: -20px !important; padding-bottom: 40px !important; }
+.paper-sheet:is(.is-alert, .is-hint) ~ .calendar-list > :is(.calendar-agenda, .calendar-days) { padding-top: 14px; border-radius: 26px 26px 0 0; background: var(--paper); box-shadow: var(--sheet-shadow); }
+.calendar-rows { display: flex; flex-direction: column; gap: 4px; }
+.calendar-row, .calendar-empty { min-width: 0; animation: calendar-lay 260ms var(--ease-out, ease-out) backwards; }
+.calendar-row.is-fresh { z-index: 2; animation: calendar-drop 620ms cubic-bezier(.2, 1.3, .4, 1) backwards; }
+@keyframes calendar-lay { from { transform: translateY(8px); opacity: 0; } }
 @keyframes calendar-drop { from { transform: translateY(-34px) rotate(-3deg); opacity: 0; } }
 
-.calendar-now { position: relative; z-index: 1; height: 0; }
-.calendar-now > span { position: absolute; top: -33px; right: 20px; padding: 0 9px; border-radius: 7px; background: #fff; color: #b3260c; box-shadow: 0 2px 6px -1px #0a1c3a66; font-size: 11.5px; font-weight: 750; line-height: 20px; font-variant-numeric: tabular-nums; transform: rotate(2deg); }
-/* Nothing lies above the first sheet, so its overlap moves this row up with it, onto the last week. */
-.calendar-now:first-child > span { top: -9px; }
-/* Room for the label, so that it lies on the edge and not on the title. */
-.calendar-now + .paper-sheet .calendar-entry { padding-top: 16px; }
+/* A line of its own: the time in the margin, the words on their tint. */
+.paper .calendar-entry { position: relative; isolation: isolate; display: grid; grid-template-columns: 41px minmax(0, 1fr) auto; align-items: center; gap: 0 26px; width: 100%; min-height: 42px; padding: 5px 21px 6px 9px; border: 0; border-radius: 10px; background: transparent; color: var(--tone); text-align: left; font-weight: 400; scroll-margin-block: 12px 76px; }
+.calendar-entry::before { content: ""; position: absolute; z-index: -1; inset: 0 12px 0 58px; border-radius: 10px; background: var(--tint); transition: filter 160ms ease; }
+.calendar-entry::after { content: ""; position: absolute; top: 5px; bottom: 5px; left: 63px; width: 4px; border-radius: 2px; background: var(--hue); }
+/* The tint shows through; the App's grey for a button under the pointer would hide it. */
+.paper button:is(.calendar-entry, .calendar-day):hover:not(:disabled) { background: transparent; }
+.calendar-entry:hover::before { filter: brightness(var(--under)); }
+.paper .calendar-entry:focus-visible { outline: none; }
+.calendar-entry:focus-visible::before { outline: 2.5px solid var(--paper-ink); outline-offset: 1px; }
+.calendar-entry-time { color: var(--paper-muted); font-size: 11.5px; font-weight: 600; line-height: 18px; text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.calendar-entry-text { display: flex; flex-direction: column; min-width: 0; }
+.calendar-entry-text strong { overflow: hidden; font-size: 14px; font-weight: 680; line-height: 18px; white-space: nowrap; text-overflow: ellipsis; }
+.calendar-entry-text small { overflow: hidden; font-size: 12px; line-height: 15px; white-space: nowrap; text-overflow: ellipsis; }
+.calendar-entry-text small > span + span::before { content: " · "; white-space: pre; }
+.calendar-entry > .paper-logo { width: 16px; height: 16px; margin: 1px; border-radius: 5px; background: var(--chip); }
+.calendar-row.is-over .calendar-entry { color: var(--paper-muted); }
+.is-over > .calendar-entry::after { opacity: .45; }
 
-.calendar-days h4 { display: flex; align-items: baseline; gap: 8px; padding: 10px 18px 32px; font-size: 12.5px; font-weight: 500; color: var(--paper-muted); }
-.calendar-days h4 strong { font-size: 16px; font-weight: 750; color: var(--paper-ink); }
+/* The hours of a day that have something in them. An entry takes the hours it lasts. */
+.calendar-hours { --hour: 40px; position: relative; height: calc(var(--hours) * var(--hour)); margin-top: 9px; }
+.calendar-rows + .calendar-hours { margin-top: 18px; }
+.calendar-hours > i { position: absolute; top: calc(var(--at) * var(--hour)); right: 12px; left: 55px; border-top: 1px solid var(--paper-line); font-style: normal; }
+.calendar-hours > i > b { position: absolute; top: -9px; right: calc(100% + 5px); color: var(--paper-muted); font-size: 11.5px; font-weight: 500; line-height: 18px; font-variant-numeric: tabular-nums; }
+.calendar-row.is-block { position: absolute; top: calc(var(--at) * var(--hour) + 1px); left: calc(58px + (100% - 70px) / var(--columns) * var(--column)); width: calc((100% - 70px) / var(--columns) - 1px); height: calc(var(--long) * var(--hour) - 1px); }
+.paper .is-block > .calendar-entry { grid-template: 18px minmax(0, 1fr) / minmax(0, max-content) auto minmax(0, 1fr) auto; align-items: start; gap: 0 6px; height: 100%; min-height: 0; padding: 2px 7px 2px 15px; border-radius: 8px; }
+/* Two that touch or stand side by side stay two. */
+.is-block > .calendar-entry::before { inset: 0; border-radius: 8px; box-shadow: 0 0 0 1px var(--paper); }
+.is-block > .calendar-entry::after { top: 4px; bottom: 4px; left: 5px; }
+/* The title with the time behind it, as far as there is room; then until when, and where. */
+.is-block .calendar-entry-text { display: contents; }
+.is-block .calendar-entry-text strong { grid-area: 1 / 1; font-size: 13.5px; }
+.is-block .calendar-entry-text small { grid-area: 2 / 1 / auto / -1; align-self: stretch; }
+.is-block .calendar-entry-time { grid-area: 1 / 2; color: inherit; font-size: 12px; font-weight: 450; text-align: left; }
+.is-block .paper-logo { grid-area: 1 / 4; }
+.paper .is-short > .calendar-entry { grid-template-rows: minmax(0, 1fr); align-items: center; padding-block: 0; }
+.paper .is-tall > .calendar-entry { grid-template-rows: auto minmax(0, 1fr); }
+.is-tall .calendar-entry-text strong { display: -webkit-box; white-space: normal; overflow-wrap: anywhere; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
+.is-tall .calendar-entry-text small { white-space: normal; }
+/* What has no room is still read out. */
+.is-short .calendar-entry-text small, .is-narrow .calendar-entry-time, .calendar-said { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+.is-narrow .paper-logo { display: none; }
+.paper .is-narrow > .calendar-entry { grid-template-columns: minmax(0, 1fr); gap: 0; padding: 2px 3px 2px 12px; }
+.is-narrow > .calendar-entry::after { left: 4px; width: 3.5px; }
+.is-narrow .calendar-entry-text > * { text-overflow: clip; }
+.calendar-now { position: absolute; z-index: 3; top: calc(var(--at) * var(--hour) - 1px); right: 12px; left: 55px; border-top: 2px solid var(--present); pointer-events: none; }
+.calendar-now::before { content: ""; position: absolute; top: -5px; left: -4px; width: 8px; height: 8px; border-radius: 50%; background: var(--present); }
+.calendar-now > span:first-child { position: absolute; top: -10px; right: calc(100% + 6px); color: var(--present); font-size: 11.5px; font-weight: 750; line-height: 18px; font-variant-numeric: tabular-nums; }
+
+.calendar-days > li + li { margin-top: 12px; }
+.calendar-days h4 { display: flex; align-items: baseline; gap: 8px; padding: 0 18px 6px; font-size: 12.5px; font-weight: 500; color: var(--paper-muted); }
+.calendar-days h4 strong { font-size: 15px; font-weight: 750; color: var(--paper-ink); }
 
 .calendar-empty { display: flex; flex-direction: column; align-items: center; padding: 14px 22px 44px; text-align: center; }
 .calendar-empty > img { width: 210px; }
@@ -187,7 +209,8 @@
 @media (forced-colors: active) {
   .calendar-cell[aria-selected=true] .calendar-number { outline: 2px solid Highlight; }
   .calendar-day[aria-current=date] .calendar-number { forced-color-adjust: none; background: Highlight; color: HighlightText; }
-  .calendar-number.is-marked { border: 1px solid CanvasText; }
+  .calendar-dots > i, .calendar-entry::after { forced-color-adjust: none; background: CanvasText; }
+  .calendar-entry::before { border: 1px solid CanvasText; }
   .paper .calendar-choice > button[aria-pressed=true], .paper .calendar-target > button[aria-pressed=true] { outline: 2px solid Highlight; }
 }
 
