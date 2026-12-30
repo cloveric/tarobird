@@ -37,11 +37,24 @@ export const ASSISTANT_LEVELS: Record<AssistantLevel, readonly AssistantPermissi
 export const assistantBotsSchema = z.union([z.literal("all"), z.array(idSchema).min(1).max(256).refine(ids => new Set(ids).size === ids.length, "duplicate_bot")]);
 export type AssistantBots = z.infer<typeof assistantBotsSchema>;
 
-/** How an assistant reaches this Host. `local` serves programs on the same computer. */
-export const assistantWaySchema = z.enum(["relay", "tailscale", "cloudflare", "local"]);
+/** The address behind what an owner typed as their domain: HTTPS with a real name
+ * on port 443, the only kind every assistant accepts. The path is ours. */
+export function ownDomainOrigin(raw: string): string | undefined {
+  const text = raw.trim();
+  if (!text || text.length > 300 || /\s/.test(text)) return undefined;
+  let url: URL;
+  try { url = new URL(/^[a-z][a-z0-9+.-]*:\/\//i.test(text) ? text : `https://${text}`); } catch { return undefined; }
+  if (url.protocol !== "https:" || url.port || url.username || url.password || url.search || url.hash || !/^\/(?:mcp\/?)?$/.test(url.pathname)) return undefined;
+  const labels = url.hostname.split(".");
+  if (url.hostname.length > 253 || labels.length < 2 || !labels.every(label => /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(label)) || !/[a-z]/.test(labels.at(-1)!)) return undefined;
+  return url.origin;
+}
+/** How an assistant reaches this Host. `own` is a domain name of the owner that
+ * leads here; `local` serves programs on the same computer. */
+export const assistantWaySchema = z.enum(["relay", "own", "tailscale", "cloudflare", "local"]);
 export type AssistantWay = z.infer<typeof assistantWaySchema>;
 export const assistantAddressProblemSchema = z.enum([
-  "no_relay", "not_installed", "not_running", "permission_needed", "ports_in_use", "unsupported", "failed", "port_unavailable",
+  "no_relay", "not_installed", "not_running", "permission_needed", "ports_in_use", "unsupported", "failed", "port_unavailable", "unreachable",
 ]);
 export type AssistantAddressProblem = z.infer<typeof assistantAddressProblemSchema>;
 export const assistantAddressSchema = z.object({
@@ -94,6 +107,7 @@ function readable<T extends z.ZodObject>(schema: T, entries: unknown[]): z.infer
 export const outsideAssistantsCommandSchema = z.discriminatedUnion("action", [
   z.object({ action: z.literal("enable"), enabled: z.boolean() }).strict(),
   z.object({ action: z.literal("address"), way: z.enum(["tailscale", "cloudflare"]), on: z.boolean() }).strict(),
+  z.object({ action: z.literal("own-domain"), url: z.string().max(300).refine(url => ownDomainOrigin(url) === url, "own_domain_invalid").nullable() }).strict(),
   z.object({ action: z.literal("approve"), requestId: idSchema, code: z.string().regex(/^\d{6}$/), level: assistantLevelSchema, bots: assistantBotsSchema }).strict(),
   z.object({ action: z.literal("reject"), requestId: idSchema }).strict(),
   z.object({ action: z.literal("update"), id: idSchema, level: assistantLevelSchema, bots: assistantBotsSchema }).strict(),
@@ -105,7 +119,7 @@ export function outsideAssistantsProofText(command: OutsideAssistantsCommand): s
   const c = outsideAssistantsCommandSchema.parse(command);
   const bots = "bots" in c ? c.bots === "all" ? "all" : [...c.bots].sort() : null;
   return JSON.stringify(["tarobot/outside-assistants/v1", c.action,
-    c.action === "enable" ? c.enabled : c.action === "address" ? [c.way, c.on] : c.action === "approve" || c.action === "reject" ? c.requestId : c.id,
+    c.action === "enable" ? c.enabled : c.action === "address" ? [c.way, c.on] : c.action === "own-domain" ? c.url : c.action === "approve" || c.action === "reject" ? c.requestId : c.id,
     "code" in c ? c.code : null, "level" in c ? c.level : null, bots]);
 }
 

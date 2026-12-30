@@ -7,7 +7,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { conversationSchema, type Conversation } from "../src/client-protocol/index.js";
 import {
-  ASSISTANT_LEVELS, OUTSIDE_ASSISTANTS_PATH, assistantClientId, assistantDisplayName, assistantOrigin, outsideAssistantsCommandSchema, outsideAssistantsProofText, outsideAssistantsViewSchema, parseAssistantRequests, parseOutsideAssistantsView,
+  ASSISTANT_LEVELS, OUTSIDE_ASSISTANTS_PATH, assistantClientId, assistantDisplayName, assistantOrigin, outsideAssistantsCommandSchema, outsideAssistantsProofText, outsideAssistantsViewSchema, ownDomainOrigin, parseAssistantRequests, parseOutsideAssistantsView,
   type AssistantBots, type AssistantLevel, type OutsideAssistantsCommand, type OutsideAssistantsView,
 } from "../src/client-protocol/outside-assistants.js";
 import type { CoreBridgeLike } from "../src/core/types.js";
@@ -16,6 +16,7 @@ import { attachGateway } from "../src/gateway/service.js";
 import { hashSecret } from "../src/hub/auth.js";
 import { assistantIdentity, assistantRedirect, type OutsideAssistantsOptions } from "../src/hub/outside-assistants.js";
 import { HubServer } from "../src/hub/server.js";
+import { domainLeadsHere } from "../src/hub/own-domain.js";
 import { signedDeviceAction } from "./helpers/device-actions.js";
 import { deviceFields, enrollTrusted, loginFor, testDevice, type TestDevice } from "./helpers/pairing-invite.js";
 
@@ -108,7 +109,8 @@ describe("who an assistant is", () => {
     expect(of("https://auth.x.ai/cb")).toEqual(["grok", "Grok Bot", "auth.x.ai"]);
     expect(of("https://chatgpt.com/connector/oauth/abc")).toEqual(["chatgpt", "ChatGPT", "chatgpt.com"]);
     expect(of("https://claude.ai/api/mcp/auth_callback")).toEqual(["claude", "Claude", "claude.ai"]);
-    expect(of("https://www.meta.ai/oauth/callback")).toEqual(["muse", "Muse", "www.meta.ai"]);
+    // Muse publishes the first one (https://muse.ai/oauth/client.json) and still uses the second.
+    for (const host of ["muse.ai", "agent.meta.ai"]) expect(of(`https://${host}/api/hatch/oauth/callback`)).toEqual(["muse", "Muse", host]);
     expect(of("https://poke.com/cb")).toEqual(["poke", "Poke", "poke.com"]);
     expect(of("cursor://anysphere.cursor-mcp/oauth/callback", "Cursor")).toEqual(["cursor", "Cursor", "cursor"]);
     expect(of("http://localhost:3118/callback", "Claude Code (tarobird)")).toEqual(["claude-code", "Claude Code", "localhost"]);
@@ -174,7 +176,7 @@ describe("the address", () => {
     for (const route of ["/mcp", "/.well-known/oauth-authorization-server"]) expect((await fetch(h.hub.url + route, { method: route === "/mcp" ? "POST" : "GET" })).status).not.toBe(200);
     expect((await h.owner.run({ action: "address", way: "cloudflare", on: true })).body).toEqual({ error: "outside_assistants_off" });
     const on = await h.owner.run({ action: "enable", enabled: true });
-    expect(on.body.addresses.map((entry: any) => [entry.way, entry.state, entry.problem])).toEqual([["relay", "unavailable", "no_relay"], ["tailscale", "unavailable", "not_installed"], ["cloudflare", "unavailable", "not_installed"], ["local", "ready", undefined]]);
+    expect(on.body.addresses.map((entry: any) => [entry.way, entry.state, entry.problem])).toEqual([["relay", "unavailable", "no_relay"], ["own", "off", undefined], ["tailscale", "unavailable", "not_installed"], ["cloudflare", "unavailable", "not_installed"], ["local", "ready", undefined]]);
     h.address = on.body.addresses.at(-1).url.replace(/\/mcp$/, "");
     const grok = await connect(h);
     expect((await h.owner.run({ action: "enable", enabled: false })).body).toMatchObject({ enabled: false, assistants: [{ name: "Grok Bot" }] });
@@ -587,6 +589,56 @@ describe("both generations of the protocol", () => {
 });
 
 describe("public addresses", () => {
+  it("takes a domain the way people type it, and only one that every assistant can use", () => {
+    for (const typed of ["mcp.example.com", " https://mcp.example.com ", "https://MCP.example.com/", "https://mcp.example.com:443/mcp", "mcp.example.com/mcp/"]) expect(ownDomainOrigin(typed)).toBe("https://mcp.example.com");
+    expect(ownDomainOrigin("https://例子.com")).toBe("https://xn--fsqu00a.com");
+    for (const typed of ["", "203.0.113.9", "https://203.0.113.9", "[::1]", "localhost", "http://mcp.example.com", "mcp.example.com:8443", "https://mcp.example.com/other", "https://a@mcp.example.com", "mcp.example.com?x=1", "mcp example.com", "mcp..example.com", "example.com.", "-a.example.com", "javascript:alert(1)"]) expect(ownDomainOrigin(typed), typed).toBeUndefined();
+    for (const url of ["mcp.example.com", "https://mcp.example.com/mcp", "https://203.0.113.9", "https://mcp.example.com:8443"]) expect(outsideAssistantsCommandSchema.safeParse({ action: "own-domain", url }).success, url).toBe(false);
+  });
+  it("answers under the owner's own domain once it is entered, on both ways in, and keeps it", async () => {
+    let leadsHere = false; const asked: string[] = [], own = async (h: Host) => (await h.owner.view()).addresses.find(entry => entry.way === "own");
+    const h = await host({ assistants: { leadsHere: async origin => { asked.push(origin); return leadsHere; } } }), url = "https://mcp.example.com", route = "/.well-known/oauth-protected-resource/mcp";
+    const names = async (address: string) => { const answer = await withHost(address, route, "mcp.example.com"); return answer.status === 200 ? (JSON.parse(answer.body) as { resource: string }).resource : undefined; };
+    expect(await own(h)).toMatchObject({ way: "own", state: "off", fixed: true, switchable: false }); expect(asked).toEqual([]);
+    expect(await names(h.address)).toBeUndefined(); expect(await names(h.hub.url)).toBeUndefined();
+    expect((await h.owner.run({ action: "own-domain", url })).status).toBe(200);
+    // Named at once: whoever forwards the domain here must find it before the check can pass.
+    expect(await names(h.address)).toBe(`${url}/mcp`); expect(await names(h.hub.url)).toBe(`${url}/mcp`);
+    await until(async () => (await own(h))?.state === "unavailable", "looked at");
+    expect(await own(h)).toMatchObject({ url: `${url}/mcp`, problem: "unreachable" }); expect(asked).toEqual([url]);
+    const again = await h.restart(); leadsHere = true;
+    await until(async () => (await own(again))?.state === "ready", "ready after a restart");
+    expect(await own(again)).toMatchObject({ way: "own", state: "ready", url: `${url}/mcp`, fixed: true, switchable: false }); expect((await own(again))?.problem).toBeUndefined();
+    expect((await again.owner.run({ action: "own-domain", url: null })).status).toBe(200);
+    expect((await own(again))?.state).toBe("off"); expect(await names(again.address)).toBeUndefined();
+    await again.owner.run({ action: "enable", enabled: false });
+    expect(await again.owner.run({ action: "own-domain", url })).toMatchObject({ status: 409 });
+  });
+  it("lists every way in, however many relays there are", async () => {
+    const h = await host({ assistants: { fixedOrigins: async () => [...Array.from({ length: 9 }, (_, index) => ({ way: "relay" as const, url: `https://relay-${index}.example.com` })), { way: "cloudflare" as const, url: "https://fixed.example.com" }] } });
+    expect((await h.owner.view()).addresses.map(entry => entry.way)).toEqual(["relay", "relay", "relay", "cloudflare", "own", "tailscale", "cloudflare", "local"]);
+    // One that is not listed still answers.
+    expect((await withHost(h.address, "/.well-known/oauth-protected-resource/mcp", "relay-8.example.com")).status).toBe(200);
+  });
+  it("shows the domain entered last, whatever an earlier look finds", async () => {
+    let finish!: (found: boolean) => void; const own = async (h: Host) => (await h.owner.view()).addresses.find(entry => entry.way === "own");
+    const h = await host({ assistants: { leadsHere: origin => origin.includes("first") ? new Promise(resolve => { finish = resolve; }) : Promise.resolve(false) } });
+    await h.owner.run({ action: "own-domain", url: "https://first.example.com" }); expect((await own(h))?.state).toBe("starting");
+    await h.owner.run({ action: "own-domain", url: "https://second.example.com" }); finish(true);
+    await until(async () => (await own(h))?.state !== "starting", "second looked at");
+    expect(await own(h)).toMatchObject({ state: "unavailable", url: "https://second.example.com/mcp" });
+  });
+  it("knows whether a domain ends at this Host", async () => {
+    const answers = vi.spyOn(globalThis, "fetch"), url = "https://mcp.example.com", names = vi.fn(async () => ["203.0.113.7"]), look = () => domainLeadsHere(url, new AbortController().signal, names);
+    names.mockRejectedValueOnce(Object.assign(new Error(), { code: "ENOTFOUND" })); expect(await look()).toBe(false); expect(answers).not.toHaveBeenCalled();
+    answers.mockResolvedValueOnce(Response.json({ resource: `${url}/mcp` })); expect(await look()).toBe(true);
+    answers.mockResolvedValueOnce(Response.json({ resource: "https://203.0.113.9:8443/mcp" })); expect(await look()).toBe(false);
+    answers.mockResolvedValueOnce(new Response("<html>", { status: 200 })); expect(await look()).toBe(false);
+    answers.mockResolvedValueOnce(new Response("", { status: 502 })); expect(await look()).toBe(false);
+    answers.mockRejectedValueOnce(new TypeError("fetch failed")); expect(await look()).toBe(false);
+    // Name servers that cannot be asked directly: the system decides.
+    names.mockRejectedValueOnce(Object.assign(new Error(), { code: "ECANCELLED" })); answers.mockResolvedValueOnce(Response.json({ resource: `${url}/mcp` })); expect(await look()).toBe(true);
+  });
   it("follows Tailscale Funnel from switching on to off, and answers under its name", async () => {
     let target: string | undefined; const url = "https://macmini.example.ts.example";
     const funnel = { status: vi.fn(async (own: string) => target === own ? { state: "ready" as const, url } : { state: "off" as const }), start: vi.fn(async (own: string) => { target = own; return { state: "ready" as const, url }; }), stop: vi.fn(async () => { target = undefined; }) };

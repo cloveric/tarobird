@@ -4,7 +4,7 @@ import { z } from "zod";
 import type { DeviceActionProof } from "../client-protocol/device-actions.js";
 import {
   ASSISTANT_LEVELS, ASSISTANT_NAMES, assistantBotsSchema, assistantDisplayName, assistantKindSchema, assistantLevelSchema, assistantPermissionSchema,
-  outsideAssistantsCommandSchema, outsideAssistantsProofText, outsideAssistantsViewSchema,
+  outsideAssistantsCommandSchema, outsideAssistantsProofText, outsideAssistantsViewSchema, ownDomainOrigin,
   type AssistantAddress, type AssistantAddressProblem, type AssistantBots, type AssistantKind, type AssistantLevel, type AssistantPermission, type AssistantRequest, type OutsideAssistantsView,
 } from "../client-protocol/outside-assistants.js";
 import type { AuthSession } from "./auth.js";
@@ -13,19 +13,23 @@ import type { HubDatabase } from "./database.js";
 import { answerMcp, type McpTool, type McpToolResult } from "./outside-assistant-mcp.js";
 import { assistantCodePage, assistantFailurePage, pageLanguage, type AssistantPage } from "./outside-assistant-page.js";
 import { HubError, type Device, type HubStore } from "./store.js";
+import { domainLeadsHere } from "./own-domain.js";
 import { TailscaleFunnel } from "./tailscale-funnel.js";
 
-const CONFIG_KEY = "outside-assistants:v1", TUNNEL_KEY = "outside-assistants-tunnel:v1";
+const CONFIG_KEY = "outside-assistants:v1", OWN_KEY = "outside-assistants-own:v1", TUNNEL_KEY = "outside-assistants-tunnel:v1";
 const ROW = "outside-assistant:", USE = "outside-assistant-use:", CLIENT = "outside-assistant-client:";
 const PREFERRED_PORTS = Array.from({ length: 10 }, (_, index) => 6797 + index);
 const REQUEST_MS = 10 * 60_000, CODE_MS = 10 * 60_000, WINDOW_MS = 5 * 60_000;
 const REQUEST_LIMIT = 8, ASSISTANT_LIMIT = 200, CLIENT_LIMIT = 200;
 /** Files travel inside a call as base64. */
 const MCP_BODY_BYTES = 12 * 1024 * 1024;
+const OWN_HELP = "https://github.com/cloveric/tarobird/blob/main/docs/client/outside-assistants.md#用我的域名";
 const FUNNEL_HELP = "https://tailscale.com/docs/features/tailscale-funnel", CLOUDFLARED_HELP = "https://developers.cloudflare.com/cloudflare-one/networks/connectors/cloudflare-tunnel/downloads/";
 
 const configSchema = z.object({ v: z.literal(1), enabled: z.boolean(), port: z.number().int().min(1).max(65_535).optional(), tailscale: z.boolean(), cloudflare: z.boolean() }).strict();
 type Config = z.infer<typeof configSchema>;
+/** Beside the configuration: an earlier version would refuse an unknown field there. */
+const ownSchema = z.object({ v: z.literal(1), url: z.string().refine(url => ownDomainOrigin(url) === url) }).strict();
 const rowSchema = z.object({
   v: z.literal(1), id: z.string(), userId: z.string(), name: z.string().min(1).max(64), kind: assistantKindSchema, returnsTo: z.string().max(256),
   level: assistantLevelSchema, permissions: z.array(assistantPermissionSchema).max(64), bots: assistantBotsSchema,
@@ -70,7 +74,7 @@ const HOSTED_AGENTS = new URL("https://www.cursor.com/agents/mcp/oauth/callback"
 const HOSTED_IDENTITY = { kind: "other", name: "Grok Bot / Cursor", returnsTo: HOSTED_AGENTS.host } as const;
 const HOSTS: [AssistantKind, readonly string[]][] = [
   ["grok", ["grok.com", "x.ai"]], ["chatgpt", ["chatgpt.com", "openai.com"]], ["claude", ["claude.ai", "claude.com", "anthropic.com"]],
-  ["muse", ["meta.ai", "meta.com", "facebook.com"]], ["poke", ["poke.com"]], ["cursor", ["cursor.com", "cursor.sh"]],
+  ["muse", ["muse.ai", "meta.ai", "meta.com", "facebook.com"]], ["poke", ["poke.com"]], ["cursor", ["cursor.com", "cursor.sh"]],
 ];
 /** Known by where the sign-in returns to, which an impostor cannot receive.
  * Only a program on a computer is known by the name it gives itself. */
@@ -115,6 +119,8 @@ export interface OutsideAssistantsOptions {
   changed: () => void;
   removed: (id: string) => void;
   onWarning?: (code: string) => void;
+  /** For tests: whether the owner's domain ends at this Host. */
+  leadsHere?: typeof domainLeadsHere;
   /** For tests. */
   port?: number;
   funnel?: Pick<TailscaleFunnel, "status" | "start" | "stop">;
@@ -141,6 +147,11 @@ export class HubOutsideAssistants {
   private readonly funnel: Pick<TailscaleFunnel, "status" | "start" | "stop">;
   private funnelState?: { until: number; value: Awaited<ReturnType<TailscaleFunnel["status"]>> };
   private origins?: { until: number; value: Promise<{ way: "relay" | "cloudflare"; url: string }[]> };
+  /** The owner's own domain, and what the last look at it found. */
+  private own?: string;
+  private ownFound?: { url: string; leadsHere: boolean; at: number };
+  private ownLooking = false;
+  private readonly ending = new AbortController();
   private usePush?: ReturnType<typeof setTimeout>;
   private usedSince = false;
   private readonly registrations = new Allowance(20, WINDOW_MS);
@@ -188,7 +199,8 @@ export class HubOutsideAssistants {
 
   // ---- lifecycle ----------------------------------------------------------
   async start(): Promise<void> {
-    this.config = await this.options.store.db.serial(() => this.readConfig(this.options.store.db));
+    const { db } = this.options.store;
+    [this.config, this.own] = await db.serial(async () => [await this.readConfig(db), ownSchema.safeParse(await this.meta(db, OWN_KEY)).data?.url] as const);
     if (this.config.enabled) await this.open();
   }
   private async open(): Promise<void> {
@@ -237,7 +249,7 @@ export class HubOutsideAssistants {
     this.closed = true;
     clearTimeout(this.usePush);
     await this.listening;
-    await this.tunnel.close();
+    this.ending.abort(); await this.tunnel.close();
     const server = this.server;
     if (server) await new Promise<void>(resolve => { server.close(() => resolve()); server.closeAllConnections(); });
     await Promise.allSettled([...this.calls]);
@@ -275,15 +287,42 @@ export class HubOutsideAssistants {
     if (!this.origins || this.origins.until <= Date.now()) this.origins = { until: Date.now() + 10_000, value: this.options.fixedOrigins().catch(() => []) };
     return this.origins.value;
   }
+  /** Looks again while the page is open: soon when the domain does not lead here yet. */
+  private lookAtOwn(): void {
+    const url = this.own, found = this.ownFound;
+    if (!url || this.closed || this.ownLooking || found?.url === url && Date.now() - found.at < (found.leadsHere ? 60_000 : 10_000)) return;
+    this.ownLooking = true;
+    const work = (this.options.leadsHere ?? domainLeadsHere)(url, this.ending.signal).catch(() => false).then(leadsHere => {
+      this.ownLooking = false;
+      if (this.closed) return;
+      // Another domain was entered meanwhile: that one is still open.
+      if (this.own !== url) { this.lookAtOwn(); return; }
+      const news = this.ownFound?.url !== url || this.ownFound.leadsHere !== leadsHere;
+      this.ownFound = { url, leadsHere, at: Date.now() };
+      if (news) this.options.changed();
+    });
+    this.calls.add(work); void work.finally(() => this.calls.delete(work));
+  }
+  private ownAddress(): AssistantAddress {
+    this.lookAtOwn();
+    const entry = { way: "own" as const, fixed: true, switchable: false, helpUrl: OWN_HELP };
+    if (!this.own) return { ...entry, state: "off" };
+    const url = `${this.own}/mcp`, found = this.ownFound?.url === this.own ? this.ownFound : undefined;
+    if (!found) return { ...entry, url, state: "starting" };
+    return found.leadsHere ? { ...entry, url, state: "ready" } : { ...entry, url, state: "unavailable", problem: "unreachable" };
+  }
   private async funnelStatus(): Promise<Awaited<ReturnType<TailscaleFunnel["status"]>>> {
     if (!this.url) return { state: "off" };
     if (!this.funnelState || this.funnelState.until <= Date.now()) this.funnelState = { until: Date.now() + 15_000, value: await this.funnel.status(this.url).catch(() => ({ state: "unavailable" as const, problem: "failed" as const })) };
     return this.funnelState.value;
   }
   private async addresses(): Promise<AssistantAddress[]> {
-    const mcp = (origin: string) => `${origin}/mcp`, fixed = await this.fixed();
+    const mcp = (origin: string) => `${origin}/mcp`, routes = await this.fixed(), others = routes.filter(route => route.way !== "relay").slice(0, 1);
+    // The view holds eight addresses. Many relays must not push out the other ways.
+    const fixed = [...routes.filter(route => route.way === "relay").slice(0, 4 - others.length), ...others];
     const result: AssistantAddress[] = fixed.map(route => ({ way: route.way, state: "ready", url: mcp(route.url), fixed: true, switchable: false }));
     if (!fixed.some(route => route.way === "relay")) result.unshift({ way: "relay", state: "unavailable", fixed: true, switchable: false, problem: "no_relay" });
+    result.push(this.ownAddress());
     const missing = (way: "tailscale" | "cloudflare", problem: AssistantAddressProblem, helpUrl?: string) => {
       const link = helpUrl ?? (problem === "not_installed" ? way === "tailscale" ? "https://tailscale.com/download" : CLOUDFLARED_HELP : way === "tailscale" && (problem === "unsupported" || problem === "permission_needed") ? FUNNEL_HELP : undefined);
       return { problem, ...(link ? { helpUrl: link } : {}) };
@@ -301,7 +340,7 @@ export class HubOutsideAssistants {
           : !tunnel.installed ? { state: "unavailable" as const, ...missing("cloudflare", "not_installed") }
             : { state: "off" as const, ...(tunnelProblem ? missing("cloudflare", tunnelProblem.problem) : {}) }) });
     result.push({ way: "local", fixed: true, switchable: false, ...(this.url ? { state: "ready" as const, url: mcp(this.url) } : { state: "unavailable" as const, problem: "port_unavailable" as const }) });
-    return result.slice(0, 8);
+    return result;
   }
   async view(validate?: () => Promise<unknown>): Promise<OutsideAssistantsView> {
     if (this.config.enabled && !this.server?.listening) await this.listen();
@@ -356,6 +395,14 @@ export class HubOutsideAssistants {
         this.config = next;
         if (command.on) this.turnOn(command.way); else await this.turnOff(command.way);
       }
+    } else if (command.action === "own-domain") {
+      await store.db.transaction(async () => {
+        await authorize();
+        if (command.url && !(await this.readConfig(store.db)).enabled) throw new HubError("outside_assistants_off", 409);
+        if (command.url) await this.writeMeta(OWN_KEY, { v: 1, url: command.url }); else await store.db.run("DELETE FROM meta WHERE key=?", [OWN_KEY]);
+        await this.audit(session.deviceId, "assistants.address", { way: "own", on: command.url !== null });
+      });
+      this.own = command.url ?? undefined; this.ownFound = undefined;
     } else if (command.action === "approve") {
       const request = await store.db.transaction(async () => {
         await authorize();
@@ -477,6 +524,7 @@ export class HubOutsideAssistants {
       const tunnel = (await this.tunnel.view()).activeUrl;
       if (match(tunnel)) return tunnel;
     }
+    if (match(this.own)) return this.own;
     const fixed = (await this.fixed()).find(route => match(route.url));
     if (fixed) return fixed.url;
     if (own && this.config.tailscale) { const funnel = await this.funnelStatus(); if (funnel.state === "ready" && match(funnel.url)) return funnel.url; }
