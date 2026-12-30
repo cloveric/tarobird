@@ -1,4 +1,5 @@
 import { createHash, randomBytes, randomInt, timingSafeEqual } from "node:crypto";
+import { Resolver } from "node:dns/promises";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { setTimeout as delay } from "node:timers/promises";
 import { z } from "zod";
@@ -124,15 +125,25 @@ export interface OutsideAssistantsOptions {
   nameCheckMs?: number;
 }
 const DEFAULT: Config = { v: 1, enabled: false, tailscale: false, cloudflare: false };
+/** Asks the name servers themselves. The lookup of the operating system keeps a
+ * first "does not exist" long after the name is there, for the browser too. */
+async function lookUp(name: string, signal: AbortSignal): Promise<string[]> {
+  const resolver = new Resolver({ timeout: 3_000, tries: 2 }), cancel = () => resolver.cancel();
+  signal.addEventListener("abort", cancel, { once: true });
+  try { return await resolver.resolve4(name); } finally { signal.removeEventListener("abort", cancel); }
+}
 /** Cloudflare can take minutes to publish the name of a new temporary address.
  * Until then nobody reaches it: the name does not exist, or Cloudflare itself
  * answers 530. Any other failure can be this computer's own network. */
-export async function temporaryAddressExists(origin: string, signal: AbortSignal): Promise<boolean> {
+export async function temporaryAddressExists(origin: string, signal: AbortSignal, resolve = lookUp): Promise<boolean> {
+  let named = false;
+  try { named = (await resolve(new URL(origin).hostname, signal)).length > 0; }
+  catch (error) { if (["ENOTFOUND", "ENODATA"].includes((error as NodeJS.ErrnoException).code ?? "")) return false; }
   try {
     const response = await fetch(`${origin}/.well-known/oauth-protected-resource`, { redirect: "manual", signal: AbortSignal.any([signal, AbortSignal.timeout(10_000)]) });
     await response.body?.cancel();
     return response.status !== 530;
-  } catch (error) { return (error as { cause?: { code?: unknown } }).cause?.code !== "ENOTFOUND"; }
+  } catch (error) { return named || (error as { cause?: { code?: unknown } }).cause?.code !== "ENOTFOUND"; }
 }
 const NAME_CHECK_MS = 5_000, NAME_WAIT_MS = 30 * 60_000;
 const ROUTES = new Set(["/mcp", "/mcp/oauth/register", "/mcp/oauth/authorize", "/mcp/oauth/status", "/mcp/oauth/token",

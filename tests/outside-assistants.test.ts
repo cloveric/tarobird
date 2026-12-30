@@ -208,12 +208,21 @@ describe("the address", () => {
     expect(await address()).toEqual({ state: "ready", url: "https://new-name-2.trycloudflare.com/mcp" });
   });
   it("knows a temporary address that nobody can reach yet", async () => {
-    const answers = vi.spyOn(globalThis, "fetch"), exists = () => temporaryAddressExists("https://new-name.trycloudflare.com", new AbortController().signal), failed = (code: string) => Object.assign(new TypeError("fetch failed"), { cause: { code } });
-    answers.mockRejectedValueOnce(failed("ENOTFOUND")); expect(await exists()).toBe(false);
+    const answers = vi.spyOn(globalThis, "fetch"), names = vi.fn<(name: string) => Promise<string[]>>(), failed = (code: string) => Object.assign(new TypeError("fetch failed"), { cause: { code } });
+    const exists = () => temporaryAddressExists("https://new-name.trycloudflare.com", new AbortController().signal, names);
+    // The system would remember "does not exist" for a long time: it is not asked before the name is there.
+    names.mockRejectedValueOnce(Object.assign(new Error(), { code: "ENOTFOUND" })); expect(await exists()).toBe(false);
+    expect(names).toHaveBeenCalledWith("new-name.trycloudflare.com", expect.anything()); expect(answers).not.toHaveBeenCalled();
+    names.mockResolvedValue(["203.0.113.7"]);
     answers.mockResolvedValueOnce(new Response("error code: 1033", { status: 530 })); expect(await exists()).toBe(false);
     answers.mockResolvedValueOnce(new Response("{}")); expect(await exists()).toBe(true);
     // This computer's own network must not hold back an address others can use.
     answers.mockRejectedValueOnce(failed("ECONNRESET")); expect(await exists()).toBe(true);
+    answers.mockRejectedValueOnce(failed("ENOTFOUND")); expect(await exists()).toBe(true);
+    // Name servers that cannot be asked directly: the system decides.
+    names.mockRejectedValue(Object.assign(new Error(), { code: "ETIMEOUT" }));
+    answers.mockRejectedValueOnce(failed("ENOTFOUND")); expect(await exists()).toBe(false);
+    answers.mockResolvedValueOnce(new Response("{}")); expect(await exists()).toBe(true);
   });
   it("needs a fresh signature of an owner device for every change", async () => {
     const h = await host({ on: false }), command: OutsideAssistantsCommand = { action: "enable", enabled: true };
