@@ -2,7 +2,7 @@
  * Small flat previews on the side panel's start page (owner, 2026-12-12: colour allowed, no depth).
  * Drawn in currentColor; each tile sets the colour from its content kind.
  */
-export function SidePanelStartArt({ kind }: { kind: "side" | "slides" | "board" | "note" }) {
+export function SidePanelStartArt({ kind }: { kind: "side" | "slides" | "board" | "note" | "terminal" }) {
   if (kind === "side") return <svg viewBox="0 0 72 44" aria-hidden="true">
     <rect x="10" y="9" width="34" height="13" rx="6.5" fill="currentColor" opacity=".28"/>
     <rect x="16" y="13" width="18" height="2.4" rx="1.2" fill="currentColor" opacity=".75"/>
@@ -26,6 +26,14 @@ export function SidePanelStartArt({ kind }: { kind: "side" | "slides" | "board" 
     <path d="M29 15c9 0 7 14 13.5 14" fill="none" stroke="currentColor" strokeWidth="1.1"/>
     <path d="M40.2 26.8 42.6 29l-2.4 2.2" fill="none" stroke="currentColor" strokeWidth="1.1" strokeLinecap="round" strokeLinejoin="round"/>
     <circle cx="18" cy="33" r="4.5" fill="var(--bg, #fff)" stroke="currentColor" strokeOpacity=".6" strokeWidth=".8"/>
+  </svg>;
+  if (kind === "terminal") return <svg viewBox="0 0 72 44" aria-hidden="true">
+    <rect x="9" y="8" width="54" height="40" rx="3" fill="var(--bg, #fff)" stroke="currentColor" strokeOpacity=".45"/>
+    <g fill="currentColor"><circle cx="14.5" cy="13" r="1.3" opacity=".7"/><circle cx="19" cy="13" r="1.3" opacity=".45"/><circle cx="23.5" cy="13" r="1.3" opacity=".25"/></g>
+    <path d="m15.5 21 4 3.5-4 3.5" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round"/>
+    <rect x="23.5" y="23.4" width="17" height="2.2" rx="1.1" fill="currentColor" opacity=".55"/>
+    <rect x="15" y="32" width="26" height="2" rx="1" fill="currentColor" opacity=".3"/>
+    <rect x="15" y="36.5" width="19" height="2" rx="1" fill="currentColor" opacity=".3"/>
   </svg>;
   return <svg viewBox="0 0 72 44" aria-hidden="true">
     <rect x="17" y="7" width="38" height="42" rx="3" fill="var(--bg, #fff)" stroke="currentColor" strokeOpacity=".45"/>

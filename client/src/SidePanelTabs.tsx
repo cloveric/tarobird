@@ -6,7 +6,7 @@ import { t } from "./i18n.js";
 import type { ToolPinBindings } from "./DesktopToolShortcuts.js";
 import "./workbench.css";
 
-/** A tab that is not a Workbench page: the side conversation or a plugin's side panel. */
+/** A tab that is not a Workbench page: the side conversation, the terminal or a plugin's side panel. */
 export type SidePanelExtraTab = { key: string; icon: ReactNode; title: string; closeLabel: string; selected: boolean; select(): void; close(): void };
 
 /** What the side panel's tab row shows besides the Workbench's own pages (desktop only). */
@@ -25,6 +25,8 @@ export type SidePanelPluginItem = { key: string; icon?: string; fallbackIcon?: s
 export type SidePanelStart = {
   pinTools?: ToolPinBindings;
   openSide?: { open(): void; disabled: boolean };
+  /** Absent where this device can neither use nor switch on the Host's terminal. */
+  openTerminal?(): void;
   sidePlugins: SidePanelPluginItem[];
   /** Open the Files tab and focus its search field. */
   searchFiles?(): void;
@@ -112,7 +114,7 @@ export function useAdjacentHeaderHeight(row: { current: HTMLElement | null }, vi
 }
 
 /**
- * The side panel's tab row above the Files panel, the side conversation and a plugin's panel.
+ * The side panel's tab row above the Files panel, the side conversation, the terminal and a plugin's panel.
  * The Workbench draws the same row itself, with its own page menus.
  */
 export function SidePanelTabRow({ chrome, controller, visible, openWorkbenchTab, newTab }: {

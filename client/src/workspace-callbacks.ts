@@ -42,6 +42,11 @@ type OpenWorkbench = (home?: boolean) => Promise<WorkbenchController>;
 type ReadingScroll = ReturnType<typeof createReadingScroll>;
 type Rows = Virtualizer<HTMLDivElement, HTMLElement>;
 
+/** What the Host last said about this device and its terminal. Only the Host's own desktop App may switch it on. */
+export type TerminalAccess = { connection: HubConnection; allowed: boolean; canManage?: boolean };
+export const createTerminalAccessUpdate = (connection: HubConnection, setAccess: Setter<TerminalAccess>, allowed: boolean) =>
+  () => setAccess(allowed ? { connection, allowed, canManage: true } : { connection, allowed });
+
 export const createRowAnchor = (steers: ReadonlyMap<string, string>, groups: ReadonlyMap<string, string>) =>
   (id: string) => steers.get(id) ?? groups.get(id) ?? id;
 

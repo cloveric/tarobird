@@ -129,7 +129,7 @@ html:root[data-desktop-engine="electron"][data-modal-open][data-modal-open~="lig
     & .host-workspace>.app-shell>.conversation-side-panel:not(:has(~:is(.conversation-workspace-rail,.conversation-details):not([hidden])))>.workbench-tabrow {
       padding-right: calc(var(--caption-right) + 16px);
     }
-    & .host-workspace>.app-shell>.conversation-side-panel:not(:has(~:is(.conversation-workspace-rail,.conversation-details):not([hidden])))>:is(.terminal-header,.plugin-side-panel-header) {
+    & .host-workspace>.app-shell>.conversation-side-panel:not(:has(~:is(.conversation-workspace-rail,.conversation-details):not([hidden])))>.plugin-side-panel-header {
       padding-right: calc(var(--caption-right) + 6px);
     }
     /* Docked tabs share a narrow pane with both sets of window controls.
@@ -154,9 +154,6 @@ html:root[data-desktop-engine="electron"][data-modal-open][data-modal-open~="lig
         & .workbench-split-toggle>span { display: none }
       }
     }
-    & .terminal-header>.terminal-heading { min-width: 0 }
-    & .terminal-header .terminal-host-badge { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis }
-    & .terminal-header-actions { flex: none }
     & .remote-screen-panel:not(.screen-fullscreen)>.screen-chrome { padding-top: var(--caption-height) }
   }
 }

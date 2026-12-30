@@ -147,7 +147,11 @@ describe("Host terminal ANSI parser, security, lifecycle, PTY, and workspace (#1
   it("parses 16-color, 256-color, truecolor SGR, clear screen, backspaces, CR overwrites, and charset escapes cleanly", () => {
     const basic = parseAnsiOutput("before\x1b[2J\x1b[32mhello\x1b[0m \x1b[1mworld\x1b[0m\r\n");
     expect(basic.map((s) => s.text).join("")).toBe("hello world\n");
-    expect(basic[0]?.color).toBe("#4ade80");
+    expect(basic[0]?.color).toBe("var(--ansi-green)");
+    // Named backgrounds and the bright and 256-colour forms of the same names follow the theme too.
+    expect(parseAnsiOutput("\x1b[97;41ma\x1b[38;5;9;48;5;4mb\x1b[0m").map(({ color, background }) => [color, background])).toEqual([
+      ["var(--ansi-bright-white)", "var(--ansi-on-red)"], ["var(--ansi-bright-red)", "var(--ansi-on-blue)"],
+    ]);
     expect(basic[2]?.bold).toBe(true);
 
     // 24-bit truecolor must NOT leak parameter 31 as red or 1 as bold

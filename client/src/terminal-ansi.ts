@@ -21,33 +21,20 @@ interface StyledCell {
   dim: boolean;
 }
 
-const ANSI_FG_COLORS: Record<number, string> = {
-  30: "#52525b", 31: "#f87171", 32: "#4ade80", 33: "#facc15",
-  34: "#60a5fa", 35: "#c084fc", 36: "#22d3ee", 37: "#e4e4e7",
-  90: "#71717a", 91: "#fca5a5", 92: "#86efac", 93: "#fde047",
-  94: "#93c5fd", 95: "#d8b4fe", 96: "#67e8f9", 97: "#ffffff",
-};
-
-const ANSI_BG_COLORS: Record<number, string> = {
-  40: "#27272a", 41: "#7f1d1d", 42: "#14532d", 43: "#713f12",
-  44: "#1e3a8a", 45: "#581c87", 46: "#164e63", 47: "#d4d4d8",
-  100: "#3f3f46", 101: "#991b1b", 102: "#166534", 103: "#854d0e",
-  104: "#1d4ed8", 105: "#6b21a8", 106: "#155e75", 107: "#f4f4f5",
-};
-
-const ANSI_256_BASE = [
-  "#52525b", "#f87171", "#4ade80", "#facc15", "#60a5fa", "#c084fc", "#22d3ee", "#e4e4e7",
-  "#71717a", "#fca5a5", "#86efac", "#fde047", "#93c5fd", "#d8b4fe", "#67e8f9", "#ffffff",
-];
+/** The sixteen named colours follow the App's theme (terminal.css). In a light theme "white" is dark text and
+ * every named background is pale, so any pair a program picks stays readable. */
+const NAMES = ["black", "red", "green", "yellow", "blue", "magenta", "cyan", "white"];
+const foreground = (index: number) => `var(--ansi-${index < 8 ? "" : "bright-"}${NAMES[index % 8]})`;
+const background = (index: number) => `var(--ansi-on-${index < 8 ? "" : "bright-"}${NAMES[index % 8]})`;
 
 function clampByte(n: number): number {
   if (!Number.isFinite(n)) return 0;
   return Math.max(0, Math.min(255, Math.round(n)));
 }
 
-function colorFrom256(index: number): string | undefined {
+function colorFrom256(index: number, named = foreground): string | undefined {
   if (!Number.isInteger(index) || index < 0 || index > 255) return undefined;
-  if (index < 16) return ANSI_256_BASE[index];
+  if (index < 16) return named(index);
   if (index < 232) {
     const offset = index - 16;
     const r = Math.floor(offset / 36);
@@ -72,7 +59,7 @@ function applySgr(rawParams: string, style: TextStyle): void {
       if (head === 38 || head === 48) {
         let resolved: string | undefined;
         if (mode === 5 && parts.length >= 3) {
-          resolved = colorFrom256(Number(parts[2]));
+          resolved = colorFrom256(Number(parts[2]), head === 38 ? foreground : background);
         } else if (mode === 2) {
           const offset = parts.length >= 6 ? 3 : 2;
           if (parts.length >= offset + 3) {
@@ -108,7 +95,7 @@ function applySgr(rawParams: string, style: TextStyle): void {
     } else if (code === 38 || code === 48) {
       const mode = Number(tokens[i + 1]);
       if (mode === 5 && i + 2 < tokens.length) {
-        const resolved = colorFrom256(Number(tokens[i + 2]));
+        const resolved = colorFrom256(Number(tokens[i + 2]), code === 38 ? foreground : background);
         if (resolved) {
           if (code === 38) style.color = resolved;
           else style.background = resolved;
@@ -126,10 +113,10 @@ function applySgr(rawParams: string, style: TextStyle): void {
         // Incomplete extended sequence at end of SGR; stop parsing remaining args as standalone codes.
         break;
       }
-    } else if (ANSI_FG_COLORS[code]) {
-      style.color = ANSI_FG_COLORS[code];
-    } else if (ANSI_BG_COLORS[code]) {
-      style.background = ANSI_BG_COLORS[code];
+    } else if (code >= 30 && code <= 37 || code >= 90 && code <= 97) {
+      style.color = foreground(code >= 90 ? code - 82 : code - 30);
+    } else if (code >= 40 && code <= 47 || code >= 100 && code <= 107) {
+      style.background = background(code >= 100 ? code - 92 : code - 40);
     }
   }
 }

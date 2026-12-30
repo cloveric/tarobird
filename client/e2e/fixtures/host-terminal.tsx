@@ -87,6 +87,11 @@ const notify = () => {
   for (const l of listeners) l();
 };
 
+/** The terminal is off, and another computer still has a grant from before it was switched off. */
+const setup = new URLSearchParams(location.search).get("setup") === "1";
+if (setup) fixtureState.statusData = { ...fixtureState.statusData, enabled: false, allowed: false,
+  policy: { revision: 4, enabled: false, grants: [{ deviceId: "dev_win", publicKey: PUB_B }] } };
+
 let seqCounter = 0;
 
 const fakeConnection = {
@@ -176,6 +181,7 @@ const fakeConnection = {
 function AppFixture() {
   const [conv, setConv] = useState("conv_a");
   const [visible, setVisible] = useState(true);
+  const [allowed, setAllowed] = useState(!setup);
   const [refreshKey, setRefreshKey] = useState("v1");
   return (
     <div className="app-shell has-side-panel" style={{ display: "flex", width: "100vw", height: "100vh" }}>
@@ -199,7 +205,8 @@ function AppFixture() {
         conversationId={conv}
         hostName="macmini"
         visible={visible}
-        close={() => setVisible(false)}
+        allowed={allowed}
+        onAllowed={() => setAllowed(true)}
         onUnauthorized={() => { fixtureState.unauthorizedCount += 1; }}
       />
     </div>
