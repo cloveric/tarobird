@@ -1,5 +1,5 @@
 import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent, type Ref } from "react";
-import { ArrowLeft, ArrowUpRight, ChevronLeft, ChevronRight, MapPin, Plus, Repeat, Trash2 } from "lucide-react";
+import { ArrowLeft, ArrowUpRight, CalendarDays, ChevronLeft, ChevronRight, MapPin, Plus, Repeat, Trash2 } from "lucide-react";
 import { CALENDAR_EVENTS_LIMIT, CALENDAR_NOTES_LIMIT, CALENDAR_TITLE_LIMIT } from "../../src/client-protocol/calendar.js";
 import type { HubConnection } from "./connection.js";
 import nap from "./assets/calendar/nap.webp";
@@ -291,16 +291,17 @@ function Failure({ code, manage, again }: { code: string; manage: () => void; ag
   return <p className="paper-sheet is-alert" role="alert">{signIn && !GOOGLE_CALENDAR_LOGIN ? t("Google 登录已失效，暂时无法重新连接日历。") : googleErrorText(code)} <button type="button" onClick={signIn ? manage : again}>{signIn ? t("查看连接") : t("重试")}</button></p>;
 }
 
-/** Which calendars are shown together, and the way to connect more. */
-function Sources({ hosts, google, feeds, manage, button, connected, offered }: { connected: boolean; offered: boolean; hosts: readonly CalendarHost[]; google?: CalendarHost; feeds: readonly FollowedCalendar[]; manage: () => void; button: Ref<HTMLButtonElement> }) {
+/** The two things to do from anywhere in the agenda: see which calendars are shown together, and write something down.
+ * Until a calendar is connected the first one says so in words. */
+function Dock({ google, feeds, manage, button, connected, offered, reachable, add }: { connected: boolean; offered: boolean; reachable: boolean; google?: CalendarHost; feeds: readonly FollowedCalendar[]; manage: () => void; button: Ref<HTMLButtonElement>; /** Not where the empty day already offers it. */ add?: () => void }) {
   useLocale();
-  const reachable = hosts.some(host => host.connection.calendarAvailable);
   const showGoogle = google || (offered && !connected);
   const showLink = feeds.some(feed => feed.kind === "link") || (!offered && !connected);
-  const marks = [...showGoogle ? [<GoogleMark key="google" size={16}/>] : [], ...feeds.some(feed => feed.kind === "outlook") ? [<OutlookMark key="outlook" size={17}/>] : [], ...showLink ? [<FeedMark key="link" kind="link"/>] : []];
-  return <footer className="calendar-sources paper-sheet is-paper">
-    <button ref={button} type="button" onClick={manage} disabled={!connected && !offered && !reachable}><span className="calendar-source-marks" aria-hidden="true">{marks}</span><span>{connected ? t("我的日历") : offered ? t("添加日历账户") : t("订阅日历链接")}</span></button>
-    <p title={formatList(hosts.map(host => host.name))}>{!reachable ? t("已保存在这台设备，连上主机后同步。") : connected ? t("TaroBird 日程存在主机上，其他日程留在原处。") : t("日程保存在你的主机上，所有设备同步。")}</p>
+  const marks = [...showGoogle ? [<GoogleMark key="google" size={17}/>] : [], ...feeds.some(feed => feed.kind === "outlook") ? [<OutlookMark key="outlook" size={18}/>] : [], ...showLink ? [<FeedMark key="link" kind="link" size={16}/>] : []];
+  const label = connected ? t("我的日历") : offered ? t("添加日历账户") : t("订阅日历链接");
+  return <footer className="calendar-dock">
+    <button ref={button} type="button" className="calendar-sources" aria-label={label} title={connected ? label : undefined} onClick={manage} disabled={!connected && !offered && !reachable}><span className="calendar-source-marks" aria-hidden="true">{marks.length ? marks : <CalendarDays size={18}/>}</span>{!connected && <span>{label}</span>}</button>
+    {add && <button type="button" className="calendar-add" aria-label={t("新建日程")} title={t("新建日程")} onClick={add}><Plus size={21} strokeWidth={2.6}/></button>}
   </footer>;
 }
 
@@ -423,7 +424,7 @@ function ScopedCalendar({ hosts, current, refresh }: CalendarProps) {
     const from = id === undefined ? null : node.querySelector<HTMLButtonElement>(`[data-entry="${CSS.escape(id)}"]`);
     if (!node.contains(document.activeElement)) (from ?? node.querySelector<HTMLButtonElement>(".calendar-add, .calendar-empty button"))?.focus({ preventScroll: true });
   }, [draft]);
-  const names = formatList(hosts.map(host => host.name));
+  const names = formatList(hosts.map(host => host.name)), reachable = hosts.some(host => host.connection.calendarAvailable);
 
   const manage = () => { accounts.clear(); setPage({ view: "calendars" }); };
   if (view) return <div className="workspace-calendar paper" ref={root}>
@@ -469,8 +470,9 @@ function ScopedCalendar({ hosts, current, refresh }: CalendarProps) {
         <div className="calendar-list" key={list === "day" ? day : list} aria-busy={shown.loading || (list === "next" ? nextFeeds : monthFeeds).loading}>
           {list === "day" ? <Day day={day} today={today} now={now} entries={monthEntries} open={openEntry} fresh={fresh} add={() => add()}/> : <Upcoming today={today} now={now} entries={nextEntries} open={openEntry} fresh={fresh}/>}
         </div>
-        <Sources connected={connected} offered={offered} hosts={hosts} google={google} feeds={feeds} manage={() => setPage({ view: connected ? "calendars" : offered ? "connect" : "link" })} button={sources}/>
-        {(list === "next" || monthEntries.some(entry => covers(entry.time, day))) && <button type="button" className="calendar-add" aria-label={t("新建日程")} title={t("新建日程")} onClick={() => add()}><Plus size={22} strokeWidth={2.6}/></button>}
+        {!reachable && <p className="calendar-note" role="status">{t("已保存在这台设备，连上主机后同步。")}</p>}
+        <Dock connected={connected} offered={offered} reachable={reachable} google={google} feeds={feeds} manage={() => setPage({ view: connected ? "calendars" : offered ? "connect" : "link" })} button={sources}
+          add={list === "next" || monthEntries.some(entry => covers(entry.time, day)) ? () => add() : undefined}/>
       </>}
     </section>
   </div>;
