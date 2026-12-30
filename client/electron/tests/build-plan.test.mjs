@@ -20,6 +20,13 @@ test('shipping migration supports macOS and Linux arm64/x64, Windows x64 and rej
     assert.throws(() => electronBuildPlan({ ...base, platform, arch }, {}), /Supported desktop/);
   }
 });
+test('a Mac or Windows release stops before the build without the Google Calendar client, Linux does not', () => {
+  const windows = env => electronBuildPlan({ ...base, platform: 'win32', production: true, sourceCommit: 'a'.repeat(40) }, env);
+  assert.throws(() => windows({}), /TAROBIRD_GOOGLE_CLIENT_FILE/);
+  assert.equal(windows({ TAROBIRD_GOOGLE_CLIENT_FILE: '/private/client.json' }).production, true);
+  assert.equal(windows({ VITE_TAROBIRD_GOOGLE_CALENDAR_LOGIN: '0' }).production, true);
+  assert.equal(electronBuildPlan({ ...base, platform: 'linux', production: true }, {}).production, true);
+});
 test('Linux x64 build plan produces generic tar.gz + AppImage with no signing keys and optional update-check disable switch', () => {
   const plan = electronBuildPlan({ ...base, platform: 'linux', arch: 'x64', production: true }, { TAROBOT_GITHUB_REPOSITORY: 'example-org/tarobird' });
   assert.equal(plan.target, 'x86_64-unknown-linux-gnu');

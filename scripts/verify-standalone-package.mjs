@@ -1,6 +1,6 @@
 import { fileURLToPath } from 'node:url';
 import { verifyStandaloneWorkers } from './verify-standalone-workers.mjs';
-import { verifyCalendarClients } from './google-client.mjs';
+import { requireReleaseGoogleClient, verifyCalendarClients } from './google-client.mjs';
 // Run from the source checkout against an independently installed production directory.
 import { createRequire } from 'node:module';
 import { mkdtemp, mkdir, readFile, writeFile, access, rm } from 'node:fs/promises';
@@ -14,7 +14,8 @@ import { integrationAssets } from './integration-assets.mjs';
 import { verifyHostLauncher } from './verify-host-launcher.mjs';
 import { verifyWebGuideLinks } from './verify-web-guide-links.mjs';
 const root = path.resolve(process.argv[2] || 'dist/standalone-package');
-await verifyCalendarClients(root);
+const clients = await verifyCalendarClients(root);
+if (process.argv.includes('--official')) requireReleaseGoogleClient(clients.google);
 await verifyHostLauncher(root);
 const local = process.argv.includes('--local');
 if (local && process.argv.includes('--official')) throw new Error('An official package must be universal');

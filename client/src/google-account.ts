@@ -3,6 +3,7 @@ import { googleAccountConnectSchema, googleAccountStatusSchema, GOOGLE_ACCOUNT_C
 import { isLoopbackOrUnspecified } from "../../src/client-protocol/loopback-address.js";
 import { timeoutSignal } from "./abort-signals.js";
 import type { HubConnection } from "./connection.js";
+import { GOOGLE_CALENDAR_LOGIN } from "./google-calendar-feature.js";
 import { t } from "./i18n.js";
 import { isWebBrowser } from "./web-browser.js";
 
@@ -120,6 +121,16 @@ export function googleAccount(connection: HubConnection, purpose: GooglePurpose 
 export function useGoogleAccount(connection: HubConnection, purpose: GooglePurpose = "calendar"): GoogleAccountView & { account: GoogleAccount; available: boolean } {
   const account = googleAccount(connection, purpose);
   return { ...useSyncExternalStore(account.subscribe, account.snapshot), account, available: account.available };
+}
+
+/** Google itself ended the sign-in. The Host still holds it, so only a reading of the calendar tells. */
+export const googleSignInEnded = (code?: string): boolean => code === "google_sign_in_expired" || code === "google_sign_in_required";
+/** Whether a new Google Calendar sign-in is shown for this Host. A Host that has no sign-in client (an older one, Docker or a
+ * build from source) or cannot keep a sign-in (Windows) has nothing to offer; one that is offline or cannot read its setup says so. */
+export function googleCalendarOffered(connection: Pick<HubConnection, "state">, { status, available }: { status?: GoogleAccountStatus; available: boolean }): boolean {
+  if (!GOOGLE_CALENDAR_LOGIN) return false;
+  if (!available) return connection.state.status !== "online";
+  return !status || status.error !== "google_platform_unsupported" && (status.configured || !!status.error);
 }
 
 export function googleErrorText(code: string): string {

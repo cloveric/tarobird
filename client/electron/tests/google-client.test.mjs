@@ -6,7 +6,7 @@ import { randomUUID } from 'node:crypto';
 import { mkdir, mkdtemp, rm, writeFile, readFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { addGoogleClient, addMicrosoftClient, packCalendarClients, verifyCalendarClients, verifyGoogleClient } from '../../../scripts/google-client.mjs';
+import { addGoogleClient, addMicrosoftClient, packCalendarClients, requireReleaseGoogleClient, verifyCalendarClients, verifyGoogleClient } from '../../../scripts/google-client.mjs';
 
 test('Google desktop client checks accept optional clients but reject invalid or missing required clients', async t => {
   const root = await mkdtemp(path.join(tmpdir(), 'desktop-client-'));
@@ -50,9 +50,14 @@ test('public, provider-specific and strict calendar requirements survive separat
   assert.deepEqual(await verifyCalendarClients(root), { google: undefined, microsoft: undefined });
   await packCalendarClients(path.join(root, 'public'), root);
   const verify = fileURLToPath(new URL('../../../scripts/verify-standalone-package.mjs', import.meta.url));
-  const official = spawnSync(process.execPath, [verify, root, '--official'], { encoding: 'utf8' });
-  assert.notEqual(official.status, 0);
-  assert.match(official.stderr, /host_package_windows_launcher_missing/);
+  // A released package has the Google client unless it is left out on purpose.
+  for (const [flag, error] of [['', /TAROBIRD_GOOGLE_CLIENT_FILE/], ['0', /host_package_windows_launcher_missing/]]) {
+    const official = spawnSync(process.execPath, [verify, root, '--official'], { encoding: 'utf8', env: { ...process.env, VITE_TAROBIRD_GOOGLE_CALENDAR_LOGIN: flag } });
+    assert.notEqual(official.status, 0);
+    assert.match(official.stderr, error);
+  }
+  assert.throws(() => requireReleaseGoogleClient(undefined, {}), /TAROBIRD_GOOGLE_CLIENT_FILE/);
+  requireReleaseGoogleClient({ client_id: 'example' }, {}); requireReleaseGoogleClient(undefined, { VITE_TAROBIRD_GOOGLE_CALENDAR_LOGIN: '0' });
   for (const [flag, error] of [
     ['VITE_TAROBIRD_GOOGLE_CALENDAR_LOGIN', /TAROBIRD_GOOGLE_CLIENT_FILE/],
     ['VITE_TAROBIRD_MICROSOFT_CALENDAR_LOGIN', /TAROBIRD_MICROSOFT_CLIENT_ID/],
