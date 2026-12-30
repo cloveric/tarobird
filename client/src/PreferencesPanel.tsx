@@ -39,7 +39,7 @@ import "./network-page.css";
 import { CreationDialog } from "./CreationDialog.js";
 import { useSettingsPageViewport } from "./SettingsPageHeader.js";
 import { PersonalAvatarEditor } from "./Avatar.js";
-import { DesktopUpdates } from "./DesktopUpdates.js";
+import { ComputerUpdates, DesktopUpdates } from "./DesktopUpdates.js";
 import { AndroidUpdates } from "./AndroidUpdates.js";
 import { MobileLockSettings } from "./MobileLock.js";
 import { NotificationSettings, DesktopPreferences } from "./NotificationSettings.js";
@@ -713,7 +713,7 @@ export function PreferencesPanel({ connection, preferences, update, close, forge
               </div>}
             </div>)}
           </fieldset>
-          <DesktopPreferences/><DesktopUpdates visible={section === "general" && (!phone || !overview)}/><AndroidUpdates/>
+          <DesktopPreferences/><DesktopUpdates visible={section === "general" && (!phone || !overview)}/><ComputerUpdates/><AndroidUpdates/>
         </section>
         <section hidden={section !== "notifications"} aria-label={t("通知")}><NotificationSettings connection={connection} dirtyChange={setNotificationDirty} busyChange={setNotificationBusy}/></section>
         <section hidden={section !== "devices"} aria-label={singleSection ? t("手机和其他设备") : t("安全")}>

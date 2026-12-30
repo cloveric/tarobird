@@ -1,0 +1,36 @@
+/* 设置 → 通用 → 应用更新: every computer in one card. */
+.update-computers-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: 44px; margin-top: 24px; }
+.update-computers-head > div { min-width: 0; }
+.settings-content .update-computers-head h3 { margin: 0; }
+.settings-content .update-computers-head p { margin: 2px 0 0; font-size: 12.5px; line-height: 20px; }
+.settings-content :is(.update-computers-head,.update-computer-end) > button:not(.update-computer-link) { flex: none; min-height: 34px; padding: 5px 14px; border: 1px solid var(--border); border-radius: 10px; background: var(--raised); color: var(--text); font-size: 13px; font-weight: 600; }
+.settings-content :is(.update-computers-head,.update-computer-end) > button:not(.update-computer-link):hover:not(:disabled) { background: var(--hover); }
+.settings-content :is(.update-computers-head,.update-computer-end) > button.primary:not(.update-computer-link) { border-color: transparent; background: var(--primary-bg); color: var(--on-primary); }
+.settings-content :is(.update-computers-head,.update-computer-end) > button.primary:not(.update-computer-link):hover:not(:disabled) { background: var(--primary-hover); }
+.settings-content .update-computer-link { display: inline-flex; align-items: center; gap: 2px; min-height: 0; margin: 0; padding: 0; border: 0; background: none; box-shadow: none; color: inherit; font: inherit; text-decoration: underline; text-decoration-color: color-mix(in srgb, currentcolor 35%, transparent); text-underline-offset: 3px; cursor: pointer; }
+.settings-content .update-computer-link:hover { background: none; color: var(--text); }
+.update-computer-link[aria-expanded=true] > svg { transform: rotate(90deg); }
+.settings-content .update-computers { display: flex; flex-direction: column; margin: 10px 0 0; padding: 0; overflow: hidden; border: 1px solid var(--border); border-radius: 14px; background: var(--raised); list-style: none; }
+.update-computers > li { display: flex; align-items: center; gap: 14px; min-height: 60px; padding: 10px 16px; }
+.update-computers > li + li { border-top: 1px solid var(--border); }
+.update-computer-icon { display: inline-flex; align-items: center; justify-content: center; flex: none; width: 34px; height: 34px; border-radius: 10px; background: color-mix(in srgb, #b08a5a 13%, var(--raised)); color: var(--text); }
+.update-computer-text { display: flex; flex: 1; flex-direction: column; gap: 2px; min-width: 0; }
+.update-computer-text > strong { display: flex; align-items: center; gap: 8px; min-width: 0; font-size: 14px; font-weight: 600; line-height: 1.4; }
+.update-computer-text > strong > span:first-child { min-width: 0; overflow-wrap: anywhere; }
+.update-computer-here { flex: none; padding: 0 8px; border-radius: 999px; background: color-mix(in srgb, #b08a5a 18%, var(--raised)); color: var(--text); font-size: 11.5px; font-weight: 500; line-height: 19px; }
+.update-computer-text > small { color: var(--muted); font-size: 12.5px; line-height: 1.5; overflow-wrap: anywhere; }
+.update-computer-text > small[data-tone=wait] { color: var(--orange); }
+.update-computer-text > small[data-tone=error] { color: var(--red); }
+.update-computer-bar { display: block; height: 4px; margin-top: 4px; overflow: hidden; border-radius: 999px; background: color-mix(in srgb, #e08a3c 16%, var(--raised)); }
+.update-computer-bar > i { display: block; height: 100%; border-radius: inherit; background: #e08a3c; transition: width 160ms ease; }
+.update-computer-bar > i.is-indeterminate { width: 38%; animation: desktop-update-indeterminate 1.4s ease-in-out infinite; }
+.update-computer-end { display: flex; align-items: center; justify-content: flex-end; flex: none; color: var(--muted); font-size: 13px; }
+.update-computer-state { display: inline-flex; align-items: center; gap: 4px; white-space: nowrap; }
+.update-computer-state.is-done { color: var(--green); }
+.update-computers-note { margin: 10px 0 0; font-size: 12.5px; line-height: 1.6; }
+@media (max-width: 760px) {
+  .settings-content :is(.update-computers-head,.update-computer-end) > button:not(.update-computer-link) { min-height: 44px; padding-inline: 16px; }
+  .settings-content .update-computer-end > .update-computer-link { min-height: 44px; }
+  .update-computers > li { gap: 12px; padding: 10px 14px; }
+}
+@media (prefers-reduced-motion: reduce) { .update-computer-bar > i { transition: none; animation: none; } }
