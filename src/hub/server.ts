@@ -128,6 +128,8 @@ import { ISOLATED_ANSWER_CANCEL_METHOD, ISOLATED_ANSWER_CAPABILITY, ISOLATED_ANS
 import { ISOLATED_ANSWER_TIMEOUT_MS } from "../codex/claude-isolated-answer.js";
 import { TITLE_SUMMARY_CAPABILITY, TITLE_SUMMARY_UNSUPPORTED_CAPABILITY } from "../client-protocol/conversation-title.js";
 import { HubWeixin, type HubWeixinOptions, type WeixinBot } from "./weixin/service.js";
+import { OWN_RELAY_PATH, ownRelayCommandSchema, ownRelayProofText } from "../client-protocol/own-relay.js";
+import { HubOwnRelay, type HubOwnRelayOptions, type OwnRelayListener } from "./own-relay.js";
 import { markDeviceNameAlias } from "./network-device-name.js";
 import { networkCommandSchema } from "../client-protocol/private-network.js";
 import { exchangeNetworkPeer, MAX_NETWORK_BYTES } from "./network-peer.js";
@@ -192,7 +194,7 @@ import { readFile, stat } from "node:fs/promises";
 import { createServer, type IncomingMessage, type ServerResponse, type Server } from "node:http";
 import { createServer as createTlsServer, type ServerOptions as TlsOptions } from "node:https";
 import type { Socket } from "node:net";
-import { TLSSocket } from "node:tls";
+import { TLSSocket, type SecureContextOptions } from "node:tls";
 import path from "node:path";
 import { pipeline } from "node:stream/promises";
 import { WebSocket, WebSocketServer } from "ws";
@@ -269,7 +271,7 @@ function tailnetAddress(listener: HubTlsListener): string | undefined {
   return listener.managed && isLoopback(listener.host) && (typeof cert === "string" || Buffer.isBuffer(cert)) ? tailscaleAddressOf(cert) : undefined;
 }
 export interface HubTlsListener { exposure?: ListenerExposure; host: string; port: number; tls: TlsOptions; managed?: boolean }
-export interface HubServerOptions { /** Kind of installation and App start in isolated tests. */ appUpdate?: Partial<AppUpdateOptions>; /** Port and address helpers of outside assistants in isolated tests. */ outsideAssistants?: Partial<Omit<OutsideAssistantsOptions, "store" | "tools" | "version" | "capabilities" | "authorize" | "changed" | "removed" | "onWarning">>; /** Replaces the file manager in isolated tests. */ openFolder?: (folder: string) => Promise<boolean>; /** Replaces the WeChat service and its timing in isolated tests. */ weixin?: Pick<HubWeixinOptions, "client" | "pause">; pluginArtifactsDir?: string; officialPluginCatalog?: OfficialPluginCatalogOptions; voiceSettings?: HubVoiceSettings; asrSetup?: QwenAsrSetup; /** Internal lease duration override for isolated tests. */ drainLeaseMs?: number; /** Max silence before a foreground client socket stops suppressing pushes. */ foregroundTimeoutMs?: number; pushSender?: PushSender; /** Loopback integration tests only. */ pushTestOrigin?: string; relayCertMonitor?: Omit<RelayCertMonitorOptions, "db" | "stateDir" | "hubPublicKey" | "getHostName" | "getSharedRoutes" | "onAlertsChanged" | "onAlertTriggered" | "onAudit" | "onWarning">; relaySources?: RelaySources; screenUdpRelay?: ConstructorParameters<typeof HubRemoteScreen>[4]; exposure?: ListenerExposure; maxFileBytes?: number; managedBots?: BotManagerOptions; hostResourcesSampler?: () => Promise<OsProcessSample[]>; hostResourcesBotPids?: () => Map<string, number>; hostResourcesTurnPids?: (botId: string) => ReadonlyMap<string, readonly number[]> | undefined; hostResourcesKillPid?: (pid: number) => Promise<void>; hostResourcesStopBotTurn?: (botId: string, conversationId: string, userId: string) => Promise<boolean>; hostResourcesDesktopAppPid?: number | (() => number | undefined); hostResourcesSampleCacheTtlMs?: number; hostResourcesNow?: () => number; hostTerminalSpawner?: (options: { cwd: string; cols: number; rows: number }) => Promise<TerminalProcessHandle>; hostTerminalDefaultWorkspace?: string; /** Isolated tests never start the real `gh`. */ githubCli?: Pick<GithubCli, "repositories" | "work">; hostTerminalIdleTimeoutMs?: number; stateDir: string; host?: string; port?: number; tls?: TlsOptions; instancePort?: number; edgePort?: number; tlsListeners?: HubTlsListener[]; push?: PushConfig; origins?: string[]; clientDir?: string; googleDocs?: () => Promise<GoogleDocs>; googleCalendar?: (hostKey: string) => Promise<GoogleCalendar>; /** Isolated tests never read a real calendar link. */ calendarLink?: CalendarLinkReader; onWarning?: (code: string) => void; networkExchange?: typeof exchangeNetworkPeer; selfCheckRoute?: HostRoutesOptions["selfCheckRoute"] }
+export interface HubServerOptions { /** Network of the owner's own relay in isolated tests. */ ownRelay?: Partial<HubOwnRelayOptions>; /** Kind of installation and App start in isolated tests. */ appUpdate?: Partial<AppUpdateOptions>; /** Port and address helpers of outside assistants in isolated tests. */ outsideAssistants?: Partial<Omit<OutsideAssistantsOptions, "store" | "tools" | "version" | "capabilities" | "authorize" | "changed" | "removed" | "onWarning">>; /** Replaces the file manager in isolated tests. */ openFolder?: (folder: string) => Promise<boolean>; /** Replaces the WeChat service and its timing in isolated tests. */ weixin?: Pick<HubWeixinOptions, "client" | "pause">; pluginArtifactsDir?: string; officialPluginCatalog?: OfficialPluginCatalogOptions; voiceSettings?: HubVoiceSettings; asrSetup?: QwenAsrSetup; /** Internal lease duration override for isolated tests. */ drainLeaseMs?: number; /** Max silence before a foreground client socket stops suppressing pushes. */ foregroundTimeoutMs?: number; pushSender?: PushSender; /** Loopback integration tests only. */ pushTestOrigin?: string; relayCertMonitor?: Omit<RelayCertMonitorOptions, "db" | "stateDir" | "hubPublicKey" | "getHostName" | "getSharedRoutes" | "onAlertsChanged" | "onAlertTriggered" | "onAudit" | "onWarning">; relaySources?: RelaySources; screenUdpRelay?: ConstructorParameters<typeof HubRemoteScreen>[4]; exposure?: ListenerExposure; maxFileBytes?: number; managedBots?: BotManagerOptions; hostResourcesSampler?: () => Promise<OsProcessSample[]>; hostResourcesBotPids?: () => Map<string, number>; hostResourcesTurnPids?: (botId: string) => ReadonlyMap<string, readonly number[]> | undefined; hostResourcesKillPid?: (pid: number) => Promise<void>; hostResourcesStopBotTurn?: (botId: string, conversationId: string, userId: string) => Promise<boolean>; hostResourcesDesktopAppPid?: number | (() => number | undefined); hostResourcesSampleCacheTtlMs?: number; hostResourcesNow?: () => number; hostTerminalSpawner?: (options: { cwd: string; cols: number; rows: number }) => Promise<TerminalProcessHandle>; hostTerminalDefaultWorkspace?: string; /** Isolated tests never start the real `gh`. */ githubCli?: Pick<GithubCli, "repositories" | "work">; hostTerminalIdleTimeoutMs?: number; stateDir: string; host?: string; port?: number; tls?: TlsOptions; instancePort?: number; edgePort?: number; tlsListeners?: HubTlsListener[]; push?: PushConfig; origins?: string[]; clientDir?: string; googleDocs?: () => Promise<GoogleDocs>; googleCalendar?: (hostKey: string) => Promise<GoogleCalendar>; /** Isolated tests never read a real calendar link. */ calendarLink?: CalendarLinkReader; onWarning?: (code: string) => void; networkExchange?: typeof exchangeNetworkPeer; selfCheckRoute?: HostRoutesOptions["selfCheckRoute"] }
 export class HubServer {
   private readonly relaySources: RelaySources;
   private readonly fragmentSockets = new WeakSet<WebSocket>();
@@ -303,6 +305,7 @@ export class HubServer {
   private readonly systemPushTimers = new Set<ReturnType<typeof setTimeout>>();
   readonly cloudflare: HubCloudflareTunnel;
   readonly weixin: HubWeixin;
+  private readonly ownRelay: HubOwnRelay;
   readonly botMessages: BotMessages;
   readonly agentBuses: HubAgentBuses;
   readonly teamworks: HubTeamworkWorkflows;
@@ -608,6 +611,11 @@ export class HubServer {
       connected: id => [...this.clients].some(client => client.session?.deviceId === id && client.readySent),
       changed: view => { for (const client of this.clients) if (client.isOwner && client.readySent) this.publishClient(client, { v: 1, type: APP_UPDATE_FRAME, view }); },
       ...options.appUpdate,
+    });
+    this.ownRelay = new HubOwnRelay({
+      stateDir: options.stateDir, publicKey: auth.publicKey, sources: this.relaySources,
+      listen: tls => this.relayListener(tls), onWarning: options.onWarning,
+      routes: { read: () => this.network.sharedRoutes(), replace: (expected, next) => this.network.replaceManagedRoutes(expected, next) }, ...options.ownRelay,
     });
     this.weixin = new HubWeixin({
       stateDir: options.stateDir, version: detectHostVersion, ...options.weixin,
@@ -1157,6 +1165,20 @@ export class HubServer {
       await this.bindListener(listener);
     }
   }
+  /** Loopback TLS listener behind the tunnel of the owner's own relay. */
+  private async relayListener(tls: SecureContextOptions): Promise<OwnRelayListener> {
+    const server = createTlsServer(tls);
+    this.attachListener(server, "127.0.0.1", 0, true, false, "private");
+    const listener = this.listeners.at(-1)!;
+    await this.bindListener(listener);
+    const address = server.address();
+    if (!address || typeof address === "string") throw new Error("own_relay_listener_unavailable");
+    return {
+      port: address.port,
+      update: next => server.setSecureContext(next),
+      close: () => { listener.retired = true; if (server.listening) server.close(() => {}); },
+    };
+  }
   /** Configured desktop-managed endpoints and whether each is actually bound;
    * `bindListener` tolerates an unavailable address, so configured ≠ reachable. */
   managedListeners(): ManagedListener[] {
@@ -1217,6 +1239,7 @@ export class HubServer {
       await hub.relayCertMonitor.hydrate();
       hub.relayCertMonitor.start();
       await hub.weixin.start();
+      await hub.ownRelay.start();
       hub.dispatch.start();
       hub.startNetworkSync();
       store.activityIndex.start();
@@ -1283,6 +1306,7 @@ export class HubServer {
     await errors.run("relay-cert-monitor.stop", () => this.relayCertMonitor.stop());
     await errors.run("push.stop", () => this.pushWorker.stop());
     await errors.run("weixin.close", () => this.weixin.close());
+    await errors.run("own-relay.close", () => this.ownRelay.close());
     await errors.run("cloudflare.close", () => this.cloudflare.close());
     await errors.run("outside-assistants.close", () => this.outsideAssistants.close());
     await errors.run("app-update.close", () => this.appUpdate.close());
@@ -1364,7 +1388,7 @@ export class HubServer {
       if (!address || typeof address === "string" || (address.address !== "127.0.0.1" && address.address !== "::1")) return [];
       return [new URL(`http://localhost:${address.port}`).origin];
     });
-    return [...this.urls, ...loopbackLocalhost, ...NATIVE_ORIGINS, ...(this.options.origins ?? [])].includes(origin) || this.cloudflare.isOriginAllowed(origin);
+    return [...this.urls, ...loopbackLocalhost, ...NATIVE_ORIGINS, ...(this.options.origins ?? [])].includes(origin) || origin === this.ownRelay.origin || this.cloudflare.isOriginAllowed(origin);
   }
   private requestSource(req: IncomingMessage, edgeProxy = false): string {
     if (edgeProxy) {
@@ -4301,6 +4325,21 @@ export class HubServer {
             JSON.stringify({ ...("botId" in command ? { botId: command.botId } : {}), ...(command.action === "select-folder" ? { folder: command.folder !== null } : {}), ...(command.action === "close-request" ? { outcome: command.outcome } : {}) })]);
         }));
         await reply(200, await this.weixin.view(true)); return;
+      }
+      if (route === OWN_RELAY_PATH && (req.method === "GET" || req.method === "POST")) {
+        // The line carries the key of the tunnel's server side, so even reading
+        // it is for the App on this computer only.
+        if (edgeProxy) throw new HubError("local_controller_required", 403);
+        messageControllerRequired = true; await requireOwner();
+        if (req.method === "POST") {
+          const { command, proof } = z.object({ command: ownRelayCommandSchema, proof: deviceActionProofSchema.optional() }).strict().parse(await this.jsonBody(req, 4096));
+          const target = hashSecret(ownRelayProofText(command));
+          await this.ownRelay.execute(command, () => this.store.db.transaction(async () => {
+            await this.auth.consumeNetworkAction(session, target, proof);
+            await this.store.db.run("INSERT INTO audit_log(at,actor,kind,detail_json) VALUES(?,?,?,?)", [Date.now(), session.deviceId, `own-relay.${command.action}`, JSON.stringify(command.action === "prepare" ? { address: command.address } : {})]);
+          }));
+        }
+        await reply(200, this.ownRelay.view()); return;
       }
       if (route === "/api/network/manage" && req.method === "POST") {
         await requireOwner();

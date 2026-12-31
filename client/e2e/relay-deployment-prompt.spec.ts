@@ -17,7 +17,8 @@ test("local VPS setup copies a deployment Bot prompt with both choices and separ
   const quick = await page.evaluate(() => navigator.clipboard.readText());
   expect(quick).toContain("https://github.com/cloveric/tarobird-relay/blob/main/docs/agent.md");
   expect(quick).toContain("等我确认后再切换");
-  expect(quick).not.toMatch(/ASUS|127\.0\.0\.1|100\.101\.102\.103/);
+  expect(quick).toContain("没放行的告诉我是哪一个");
+  expect(quick).not.toMatch(/ASUS|127\.0\.0\.1|100\.64\.0\.1/);
   await page.getByRole("button", { name: "添加 VPS 中转", exact: true }).click();
   await page.getByText("给部署 Bot 的 VPS 中转说明", { exact: true }).click();
   await page.getByRole("button", { name: "复制 VPS 中转部署说明" }).click();

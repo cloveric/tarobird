@@ -59,3 +59,45 @@
   .relay-art,.relay-choice > svg:first-child { display: none; }
   .relay-choice b { max-width: 32%; }
 }
+.own-relay { container: relay / inline-size; margin: 4px 0 14px; border: 1px solid var(--border); border-radius: 15px; background: var(--raised); color: var(--text); overflow: hidden; }
+.own-relay svg { flex: none; }
+.own-relay :is(p,small) { color: var(--muted); font-size: 13px; line-height: 1.55; }
+.own-relay .relay-banner { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 20px 22px; border-bottom: 1px solid var(--border); background: linear-gradient(110deg, color-mix(in srgb, #c9a274 5%, var(--raised)), color-mix(in srgb, #eeb85f 11%, var(--raised))); }
+.own-relay .relay-banner p { margin: 6px 0 0; }
+.own-relay button.relay-link { display: inline; min-height: 0; height: auto; padding: 0; border: 0; background: none; box-shadow: none; color: var(--text); font-size: inherit; font-weight: 500; text-decoration: underline; text-underline-offset: 3px; text-decoration-color: var(--border-strong, var(--border)); }
+.own-relay .relay-row { display: flex; gap: 10px; }
+.own-relay-address > label { display: block; margin-bottom: 7px; font-size: 13.5px; font-weight: 550; }
+.own-relay-address input { flex: 1; min-width: 0; font-family: var(--font-mono); font-size: 14px; }
+.own-relay .relay-row button, .own-relay-line button { flex: none; display: inline-flex; align-items: center; gap: 6px; }
+.own-relay-head { display: flex; align-items: center; gap: 12px; padding: 14px 18px; border-bottom: 1px solid var(--border); }
+.own-relay-head > svg { box-sizing: content-box; padding: 9px; border-radius: 10px; background: var(--surface); }
+.own-relay-head > span { flex: 1; min-width: 0; }
+.own-relay-head :is(strong,small) { display: block; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.own-relay-head strong { font-size: 14.5px; }
+.own-relay-head button.relay-link { font-size: 13px; }
+.own-relay .relay-tools { padding: 16px 18px; }
+.own-relay .relay-tools p { margin: 10px 0 0; }
+.own-relay .relay-tools p.own-relay-lead { margin: 0 0 9px; color: var(--text); font-size: 13.5px; }
+.own-relay-line { display: flex; align-items: center; gap: 10px; padding: 7px 7px 7px 13px; border: 1px solid var(--border); border-radius: 10px; background: var(--surface); }
+.own-relay-line code { flex: 1; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-family: var(--font-mono); font-size: 12.5px; background: none; padding: 0; }
+.own-relay .relay-tools p.own-relay-blocked { display: flex; gap: 8px; color: var(--danger); }
+.own-relay-blocked svg { margin-top: 2px; }
+.own-relay-steps { list-style: none; margin: 0; padding: 6px 18px; border-top: 1px solid var(--border); }
+.own-relay-steps li { display: grid; grid-template-columns: 18px auto minmax(0,1fr); align-items: start; gap: 10px; padding: 8px 0; color: var(--muted); font-size: 13.5px; line-height: 1.5; }
+.own-relay-steps li > svg { margin-top: 2px; }
+.own-relay-steps strong { font-weight: 550; }
+.own-relay-steps li:is(.now,.done) strong { color: var(--text); }
+.own-relay-steps li.done > svg, .own-relay-ready svg { color: #4f9a6b; }
+.own-relay-steps li:not(.now,.done) > svg { opacity: .35; }
+.own-relay p.own-relay-ready { display: flex; align-items: center; gap: 8px; margin: 0; padding: 13px 18px; }
+.own-relay-ask { padding: 14px 18px; border-bottom: 1px solid var(--border); background: var(--surface); }
+.own-relay-ask p { margin: 0 0 10px; }
+.own-relay-ask .relay-actions { display: flex; gap: 8px; justify-content: flex-end; }
+.own-relay > .error-text { margin: 0; padding: 0 18px 14px; color: var(--danger); }
+@container relay (max-width: 520px) {
+  .own-relay .relay-art { zoom: .74; }
+  .own-relay-head:has(button + button) { flex-wrap: wrap; row-gap: 10px; }
+  .own-relay-head:has(button + button) > span { flex-basis: calc(100% - 60px); }
+  .own-relay-head > button:first-of-type:not(:last-of-type) { margin-left: 49px; }
+}
+@container relay (max-width: 430px) { .own-relay .relay-art { display: none; } }
