@@ -83,9 +83,9 @@ export class SystemSecretVault implements SecretVault {
   }
   private async writeWindows(value: string, encoded: string): Promise<void> {
     const { code, stdout: sealed } = await this.protect("Protect", encoded);
-    if (code !== 0 || !sealed) throw new Error("system_keychain_write_failed");
+    // The second PowerShell can fail independently. Verify before replacing a working sign-in.
+    if (code !== 0 || !sealed || await this.unprotect(sealed) !== value) throw new Error("system_keychain_write_failed");
     try { await new JsonStore(this.file).write({ sealed }); } catch { throw new Error("system_keychain_write_failed"); }
-    this.opened = undefined;
-    if (await this.read() !== value) throw new Error("system_keychain_write_failed");
+    this.opened = { sealed, value: Promise.resolve(value) };
   }
 }

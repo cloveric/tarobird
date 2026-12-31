@@ -87,6 +87,7 @@ test("general settings authorizes only Docs and never opens Calendar login", asy
     await panel.getByRole("button", { name: "连接", exact: true }).click();
     await expect(dialog).toContainText("Google 文档");
     await expect(dialog).not.toContainText("日历");
+    await expect(dialog).toContainText("由操作系统保护。TaroBird 不经手你的 Google 密码。");
     const login = dialog.getByRole("button", { name: "用 Google 登录", exact: true });
     await expect(login).toBeEnabled();
     await dialog.screenshot({ path: info.outputPath("docs-login.png") });

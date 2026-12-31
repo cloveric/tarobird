@@ -100,6 +100,19 @@ describe("the Windows sign-in file", () => {
     expect(await vault("calendar", model).read()).toBe("two");
   });
 
+  it("keeps the previous sign-in if Windows cannot reopen a newly protected value", async () => {
+    const blockedRead: Run = async (file, args, input) => {
+      const script = Buffer.from(args.at(-1)!, "base64").toString("utf16le");
+      return script.includes("::Unprotect(") ? { code: 1, stdout: "" } : model(file, args, input);
+    };
+    await vault("calendar", model).write("previous");
+    await expect(vault("calendar", blockedRead).write("replacement")).rejects.toThrow("system_keychain_");
+    expect(await vault("calendar", model).read()).toBe("previous");
+    await expect(vault("docs", blockedRead).write("first")).rejects.toThrow("system_keychain_");
+    expect(await vault("docs", model).read()).toBeNull();
+    expect(await files()).toHaveLength(1);
+  });
+
   it("says that the computer could not keep the sign-in, not that Google refused", async () => {
     const blocked: Run = async () => ({ code: 1, stdout: "" }), google = new FakeGoogle(root), changed = vi.fn();
     const account = new HubGoogleAccount(async () => new GoogleCalendar(new GoogleAuthorization(DESKTOP_CLIENT.installed, vault("calendar", blocked), google.fetch), google.fetch), changed);

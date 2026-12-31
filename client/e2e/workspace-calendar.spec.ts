@@ -328,7 +328,7 @@ if (googleLogin) test("a Host whose keychain is closed opens on the month and sa
     const { page } = await device(browser, f, { welcome: true });
     await expect(rail(page).getByText("今天没有安排", { exact: true })).toBeVisible();
     await button(page, "添加日历账户").click();
-    await expect(rail(page).getByRole("alert")).toContainText("主机打不开系统钥匙串");
+    await expect(rail(page).getByRole("alert")).toContainText("主机无法读取或保存 Google 登录信息，请检查主机的安全存储权限后重试。");
     await button(page, "订阅日历链接").click(); await expect(field(page, "日历链接")).toBeVisible();
     expect(google.requests).toEqual([]);
   } finally { await closeHub(f); }

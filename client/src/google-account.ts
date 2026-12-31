@@ -142,7 +142,7 @@ export function googleErrorText(code: string): string {
     case "google_sign_in_unfinished": return t("上次登录没有完成，可以重新连接。");
     case "google_sign_in_failed": return t("Google 没有完成授权。请重新连接，并在 Google 页面上勾选要用的权限。");
     case "google_sign_in_expired": return t("Google 登录已失效，请重新连接。");
-    case "google_keychain_unavailable": return t("主机打不开系统钥匙串，请在主机上解锁后重试。");
+    case "google_keychain_unavailable": return t("主机无法读取或保存 Google 登录信息，请检查主机的安全存储权限后重试。");
     case "google_platform_unsupported": return t("这台主机的版本还不能保存 Google 登录，请更新主机后重试。");
     case "google_unreachable": return t("主机连不上 Google，请检查主机的网络后重试。");
     case "google_calendar_api_disabled": return t("这个 Google Cloud 项目还没有启用 Google Calendar API。启用后等一两分钟再重试。");

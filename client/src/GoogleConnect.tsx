@@ -82,7 +82,7 @@ export function GoogleDocsDialog({ connection, hostName, local, returnFocus, clo
             <p className="paper-note">{t("使用主机所有者配置的客户端。Google 将请求查看、创建、编辑和删除你的所有 Google 文档的权限。")}</p>
             <div className="paper-buttons"><GoogleButton google={google}/></div>
           </>}
-        <p className="paper-note">{t("登录信息只存在「{0}」的系统钥匙串里，TaroBird 不经手你的 Google 密码。", hostName)}</p>
+        <p className="paper-note">{t("登录信息只保存在「{0}」上，由操作系统保护。TaroBird 不经手你的 Google 密码。", hostName)}</p>
       </>}
     </div>
   </CreationDialog>;
