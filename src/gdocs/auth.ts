@@ -129,9 +129,11 @@ export class GoogleAuthorization {
         await this.vault.write(JSON.stringify({ refreshToken: token.refresh_token, scopes })); this.access = { token: token.access_token, until: Date.now() + token.expires_in * 1000, scopes };
         phase = "finished";
         respond(200, "TaroBird 已连接你的 Google 账号，可以关闭此窗口。\nTaroBird is connected to your Google account. You can close this window.", () => finish?.());
-      }).catch(() => {
+      }).catch((error: unknown) => {
         if (phase === "finished") return;
-        phase = "finished"; respond(500, "Authorization failed. Return to TaroBird and retry.", () => fail?.(new Error("google_authorization_failed")));
+        // Google agreed, this computer could not keep it: asking for more permissions would not help.
+        const reason = error instanceof Error && error.message.startsWith("system_keychain_") ? error.message : "google_authorization_failed";
+        phase = "finished"; respond(500, "Authorization failed. Return to TaroBird and retry.", () => fail?.(new Error(reason)));
       });
     });
     await new Promise<void>((resolve, reject) => { server.once("error", reject); server.listen(0, "127.0.0.1", () => { server.off("error", reject); resolve(); }); });

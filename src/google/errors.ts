@@ -1,4 +1,5 @@
 import { GoogleDocsError } from "../gdocs/errors.js";
+import { UNSUPPORTED } from "../gdocs/keychain.js";
 
 /** Public codes only: what Google answered, local paths and credentials stay on the Host. */
 export class GoogleError extends Error {
@@ -19,7 +20,7 @@ export function googleErrorCode(error: unknown): string {
   if (message === "google_authorization_failed") return "google_sign_in_failed";
   if (message === "google_stored_authorization_invalid" || /^google_oauth_http_4\d\d$/.test(message)) return "google_sign_in_expired";
   if (/^system_keychain_/.test(message)) return "google_keychain_unavailable";
-  if (/^Google Docs authorization requires /.test(message)) return "google_platform_unsupported";
+  if (message === UNSUPPORTED) return "google_platform_unsupported";
   if (error instanceof TypeError || error instanceof Error && ["TimeoutError", "AbortError"].includes(error.name) || /^google_oauth_http_5\d\d$/.test(message)) return "google_unreachable";
   return "google_failed";
 }

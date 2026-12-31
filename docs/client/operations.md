@@ -213,11 +213,13 @@ selecting a different host. An ambiguous old headless host requires explicit
 selection; identities are not merged. Explicit `--client-file` reads take
 precedence; otherwise the managed copy wins over legacy `config.gdocs.clientFile`
 and `<host>/google-oauth-client.json`. Existing legacy config remains readable.
-Managed imports belong to the host's private full backup; the credential vault
-is external and must be authorized separately on another computer.
+Managed imports belong to the host's private full backup; the saved sign-in works
+on this computer only and must be authorized separately on another one.
 
-Current authorization supports macOS Keychain and Linux Secret Service, not
-Windows hosts. `status` checks configuration and stored token structure without
+Authorization is kept in macOS Keychain or Linux Secret Service. A Windows host
+encrypts it with Windows data protection (DPAPI) for the current Windows user, in
+`<host>/gdocs/sign-in-*.json`: another user, or a backup restored on another
+computer, cannot open that file and signs in again. `status` checks configuration and stored token structure without
 contacting Google; a saved token is not proof of current Google access. Export
 reports missing config, invalid config, authorization and vault failures as
 distinct actionable errors instead of `internal_error`.
@@ -243,11 +245,11 @@ The calendar first opens with **Sign in with Google**, a link subscription and t
 way straight to the month. Later both are under **My calendars → Add a calendar
 account**. Google's page opens in the browser of the Host's computer, so sign in there; phones and
 other computers then show the same calendar. When Google ends the sign-in, **My
-calendars** offers it again. The Host needs a Mac or Linux with Secret Service to
-keep the sign-in and a client to sign in with. Released Mac, Windows and CLI
+calendars** offers it again. The Host needs a Mac, Windows or Linux with Secret Service
+to keep the sign-in and a client to sign in with. Released Mac, Windows and CLI
 packages contain TaroBird's; elsewhere the owner's own client from
-`tarobot google configure` is used. Without either, and on a Windows Host, the
-calendar opens on the month with **Subscribe by URL**.
+`tarobot google configure` is used. Without either the calendar opens on the
+month with **Subscribe by URL**.
 New Microsoft calendar sign-ins are hidden. Existing accounts and events remain
 available. Microsoft accounts show Reconnect only with a working desktop client;
 the desktop's read-only Google accounts cannot be reconnected. General → Google

@@ -126,7 +126,7 @@ export function useGoogleAccount(connection: HubConnection, purpose: GooglePurpo
 /** Google itself ended the sign-in. The Host still holds it, so only a reading of the calendar tells. */
 export const googleSignInEnded = (code?: string): boolean => code === "google_sign_in_expired" || code === "google_sign_in_required";
 /** Whether a new Google Calendar sign-in is shown for this Host. A Host that has no sign-in client (an older one, Docker or a
- * build from source) or cannot keep a sign-in (Windows) has nothing to offer; one that is offline or cannot read its setup says so. */
+ * build from source) or cannot keep a sign-in (an older one on Windows) has nothing to offer; one that is offline or cannot read its setup says so. */
 export function googleCalendarOffered(connection: Pick<HubConnection, "state">, { status, available }: { status?: GoogleAccountStatus; available: boolean }): boolean {
   if (!GOOGLE_CALENDAR_LOGIN) return false;
   if (!available) return connection.state.status !== "online";
@@ -143,7 +143,7 @@ export function googleErrorText(code: string): string {
     case "google_sign_in_failed": return t("Google 没有完成授权。请重新连接，并在 Google 页面上勾选要用的权限。");
     case "google_sign_in_expired": return t("Google 登录已失效，请重新连接。");
     case "google_keychain_unavailable": return t("主机打不开系统钥匙串，请在主机上解锁后重试。");
-    case "google_platform_unsupported": return t("这台主机不能安全保存 Google 登录。目前支持 Mac，以及带 Secret Service 的 Linux。");
+    case "google_platform_unsupported": return t("这台主机的版本还不能保存 Google 登录，请更新主机后重试。");
     case "google_unreachable": return t("主机连不上 Google，请检查主机的网络后重试。");
     case "google_calendar_api_disabled": return t("这个 Google Cloud 项目还没有启用 Google Calendar API。启用后等一两分钟再重试。");
     case "google_busy": return t("Google 暂时限制了请求次数，请稍后重试。");
