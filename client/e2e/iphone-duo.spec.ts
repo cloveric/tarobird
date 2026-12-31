@@ -216,8 +216,25 @@ test('expanded iPhone landscape keeps the scoped phone inbox and pins beside the
     }));
     expect(buttons.every(button => button.height >= 44)).toBe(true);
     expect(buttons[2].y).toBeGreaterThan(669 / 2);
-    expect(railBox.height).toBe(8 * 44 + 2 * 10 + 12);
+    expect(railBox.height).toBe(28 + 8 * 44 + 2 * 10 + 12);
     expect(railBox.y + railBox.height).toBeCloseTo(669 - 34, 0);
+    // The arrow leaves the kept pages and the open one, as in the phone's rail; the capsule keeps its foot.
+    const arrow = rail.locator('.mh-rail-reduce');
+    const shownPages = () => rail.locator('.mh-rail-item').evaluateAll(items => items.filter(item => getComputedStyle(item).visibility === 'visible').map(item => (item as HTMLElement).dataset.place));
+    await expect(arrow).toHaveAccessibleName('缩小图标');
+    await arrow.tap();
+    await expect.poll(shownPages).toEqual(['chats', 'byBot', 'recent', 'teamwork', 'me']);
+    await expect.poll(async () => (await rail.boundingBox())!.height).toBe(28 + 5 * 44 + 12);
+    await mobileNavItem(page, 'chats').tap();
+    await expect.poll(shownPages).toEqual(['chats', 'recent', 'teamwork', 'me']);
+    await expect.poll(async () => (await rail.boundingBox())!.height).toBe(28 + 4 * 44 + 12);
+    const small = (await rail.boundingBox())!;
+    expect(small.y + small.height).toBeCloseTo(669 - 34, 0);
+    expect(await rail.locator('.mh-rail-item:not([data-away])').evaluateAll(items => items.map(item => item.getBoundingClientRect().height))).toEqual([44, 44, 44, 44]);
+    await expect(arrow).toHaveAccessibleName('展开全部图标');
+    await arrow.tap();
+    await mobileNavItem(page, 'byBot').tap();
+    await expect.poll(async () => (await rail.boundingBox())!.height).toBe(railBox.height);
     await expect(rail).toHaveCSS('background-color', 'rgba(0, 0, 0, 0)');
     const filters = await home.locator('.mh-chip, .mh-list-more').evaluateAll(items => items.map(item => item.getBoundingClientRect().top));
     expect(filters).toHaveLength(5);

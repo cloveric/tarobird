@@ -251,9 +251,7 @@
   border-radius: 999px;
   background: var(--mh-rail-bg);
 }
-.duo-landscape .mobile-home .mh-rail-group { gap: 0; }
-.duo-landscape .mobile-home .mh-rail-group + .mh-rail-group { margin-top: 5px; padding-top: 5px; }
-.duo-landscape .mobile-home .mh-rail-group + .mh-rail-group::before { margin-top: -5px; }
+.duo-landscape .mobile-home .mh-rail-group { gap: 0; --divider-space: 5px; }
 .duo-landscape .mobile-home .mh-rail-icon > svg { width: 21px; height: 21px; }
 .duo-landscape .mobile-home .mh-rail-name { left: auto; right: calc(var(--duo-right-inset) + var(--duo-rail-space)); }
 :root[data-keyboard-open=true] .duo-landscape .mobile-home .mh-rail {
