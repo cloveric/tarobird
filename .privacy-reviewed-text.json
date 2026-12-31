@@ -1419,7 +1419,7 @@
     },
     {
       "path": "docs/client/operations.md",
-      "sha256": "d4c42a763d17c7a804421a5249fc3ed2fa367d84822ad418abedbf1d0156f442",
+      "sha256": "e8cc1a47bbd742188c41f791b43fc2cab2c1ff4a6ad333a728e5e3527516d72d",
       "reviewer": "codex",
       "note": "Reviewed documented synthetic names, API property names, version numbers and reserved network range examples; no real owner data.",
       "findings": [

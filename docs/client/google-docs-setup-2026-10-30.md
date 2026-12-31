@@ -31,8 +31,8 @@ did not retain the client file selection for subsequent App exports.
   explicit selection, environment selection and the existing identity-conflict
   checks. Legacy client-file config still works until explicitly superseded.
 - Stored authorization is structurally validated. It is described as saved,
-  not as verified Google access. macOS Keychain and Linux Secret Service remain
-  supported; Windows authorization is still unsupported. Existing credential
+  not as verified Google access. macOS Keychain and Linux Secret Service keep it; a Windows host encrypts it
+  for the current Windows user (since 2026-12-31). Existing credential
   item identifiers stay unchanged for compatibility.
 
 The existing message-version receipt remains authoritative. A completed export

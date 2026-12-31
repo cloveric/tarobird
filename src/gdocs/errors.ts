@@ -1,4 +1,5 @@
 import { GoogleDocumentWriteError } from "./client.js";
+import { UNSUPPORTED } from "./keychain.js";
 
 export class GoogleDocsError extends Error {
   constructor(readonly code: string) { super(code); }
@@ -13,7 +14,7 @@ export function googleDocsErrorCode(error: unknown): string {
   if (message === "google_stored_authorization_invalid") return "google_docs_authorization_invalid";
   if (/^google_oauth_http_\d+$/.test(message)) return "google_docs_authorization_failed";
   if (/^system_keychain_/.test(message)) return "google_docs_keychain_unavailable";
-  if (message === "Google Docs authorization requires a macOS Keychain or Linux Secret Service on the Hub") return "google_docs_platform_unsupported";
+  if (message === UNSUPPORTED) return "google_docs_platform_unsupported";
   if (/^google_docs_http_\d+$/.test(message)) return "google_docs_service_failed";
   return "google_docs_export_failed";
 }

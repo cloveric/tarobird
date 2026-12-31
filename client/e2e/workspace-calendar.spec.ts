@@ -3,6 +3,7 @@ import path from "node:path";
 import { HubServer } from "../../src/hub/server.js";
 import { isCalendarEvent } from "../../src/client-protocol/calendar.js";
 import { failed, FakeGoogle } from "../../tests/fixtures/fake-google.js";
+import { UNSUPPORTED } from "../../src/gdocs/keychain.js";
 import { CHINA, FakeLinks, vcalendar, vevent } from "../../tests/fixtures/ics.js";
 import { closeHub, makeHub, newPage, openConv, pair, setTheme, tr, type Fixture, type Locale } from "./fixtures/workspace-rail.js";
 
@@ -333,13 +334,13 @@ if (googleLogin) test("a Host whose keychain is closed opens on the month and sa
   } finally { await closeHub(f); }
 });
 
-// No client on the Host (Docker, built from source, an older version), a Host that cannot keep a sign-in (Windows), or a build without the entry.
+// No client on the Host (Docker, built from source, an older version), a Host that cannot keep a sign-in (an older one on Windows), or a build without the entry.
 for (const host of ["no-client", "unsupported", ...googleLogin ? [] : ["ready"]]) test(`without a usable Google sign-in the calendar opens on the month and offers only the link (${host})`, async ({ browser }, info) => {
   let google!: FakeGoogle;
   const f = await makeHub("zh", { google: dir => google = new FakeGoogle(dir) });
   try {
     google.builtIn = host !== "no-client";
-    if (host === "unsupported") google.vault.read = () => Promise.reject(new Error("Google Docs authorization requires a macOS Keychain or Linux Secret Service on the Hub"));
+    if (host === "unsupported") google.vault.read = () => Promise.reject(new Error(UNSUPPORTED));
     const { page } = await device(browser, f, { welcome: true });
     await expect(rail(page).locator(".calendar-month")).toBeVisible();
     await expect(rail(page).getByText(/Google|登录|添加日历账户/)).toHaveCount(0);

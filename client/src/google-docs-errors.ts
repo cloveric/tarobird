@@ -8,7 +8,7 @@ export function googleDocsErrorText(code: string): string {
     case "google_docs_authorization_required": return t("Google 文档尚未授权，请到「设置 → 通用 → Google 文档」连接。");
     case "google_docs_authorization_invalid": case "google_docs_authorization_failed": return t("Google 授权不可用，请到「设置 → 通用 → Google 文档」重新连接。");
     case "google_docs_keychain_unavailable": return t("无法访问主机的系统钥匙串，请在主机上检查访问权限。");
-    case "google_docs_platform_unsupported": return t("当前 Google 文档授权仅支持 Mac 或配有 Secret Service 的 Linux 主机。");
+    case "google_docs_platform_unsupported": return t("这台主机的版本还不能保存 Google 授权，请更新主机后重试。");
     case "google_docs_service_failed": return t("Google 文档服务暂时拒绝了请求，请检查 Docs API、授权和网络。");
     case "google_docs_partial_write": return t("Google 文档已创建，但内容尚未验证。请先在 Google 文档中核对，避免重复创建。");
     case "google_export_outcome_unknown_check_google_docs": return t("上次创建结果尚未确认，请先检查 Google 文档，避免重复创建。");
