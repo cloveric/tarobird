@@ -516,7 +516,7 @@ const MobileHomeContent = memo(function MobileHome(props: MobileHomeProps & { in
   return (
     <ListAvatarSize.Provider value={mobileListAvatarSizes[props.density ?? 'standard']}><div className="mobile-home" data-tab={tab} data-overview={overview || undefined} data-recent={recent || undefined} data-bulk={bulk?.active || undefined} data-rail={props.expanded ? 'right' : railOpen ? 'open' : 'collapsed'} data-duo-collapsed={props.expanded?.collapsed || undefined}>
       {(props.expanded ? railVisible : railOpen) && <MobileNavRail projects={offerProjects} place={place} go={go} disabled={!!bulk?.active} unread={totalUnread > 0 ? { content: badgeText(totalUnread), label: t('{0} 条未读', String(totalUnread)) } : undefined} teamwork={props.teamwork && { badge: workflowHint }}
-        reduce={props.expanded || !props.changeRailReduced ? undefined : { on: !!props.railReduced, kept: normalizeRailKept(props.railKept), change: props.changeRailReduced }}
+        reduce={!props.changeRailReduced ? undefined : { on: !!props.railReduced, kept: normalizeRailKept(props.railKept), change: props.changeRailReduced }}
         screen={props.openScreen && (() => props.openScreen?.(scoped ? botScope.hostId : tab === 'me' ? undefined : activeHostFilter || undefined))}
         pins={railPins.length > 0 && <MobileRailPins pins={railPins} list={railPinList} showHostName={totalHosts > 1} disabled={!!bulk?.active} openActions={openActions}/>}/>}
       {!props.expanded && props.changeRailCollapsed && !bulk?.active && <MobileRailToggle collapsed={!railOpen} aside={!props.railReduced} change={props.changeRailCollapsed}/>}
