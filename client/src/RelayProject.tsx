@@ -10,23 +10,8 @@ import { openDesktopUrl } from "./desktop-bridge.js";
 import { isDispatcher } from "./dispatcher.js";
 import { t, useLocale } from "./i18n.js";
 import { relayLinks, relaySetupPrompt } from "./relay-setup.js";
-import bird from "./assets/bot-mascots/pastel-phoenix.webp";
-import fox from "./assets/bot-mascots/pastel-fox.webp";
+import { RelayDiagram } from "./RelayDiagram.js";
 import "./relay-project.css";
-
-function RelayDiagram() {
-  return <div className="relay-art" aria-hidden="true">
-    <svg viewBox="0 0 246 102" width="246" height="102" fill="none" strokeLinecap="round" strokeLinejoin="round">
-    <g stroke="#d7d4ca" strokeWidth="1.3"><path d="M16 16v6m-3-3h6M207 13v8m-4-4h8M155 80v6m-3-3h6M71 88h-5"/><circle cx="164" cy="14" r="1.5"/><circle cx="68" cy="10" r="1.5"/></g>
-    <g stroke="#dc9954" strokeWidth="1.65" strokeDasharray="2.2 4"><path d="M53 50Q65 29 96 32M146 32Q164 30 178 49"/></g>
-    <g stroke="#9d978f" strokeWidth="1.45" fill="#fff"><rect x="20" y="30" width="36" height="60" rx="7"/><path d="M34 35h8M35 85h6"/><rect x="167" y="39" width="65" height="45" rx="5"/><path d="M162 83h75l-3 5h-69z"/><path d="M193 83h13" strokeWidth="2.6"/>
-    <path d="M111 52H96a13 13 0 0 1-1-26 20 20 0 0 1 38-3 15 15 0 1 1 6 29h-28z" fill="#fff8eb" stroke="#d2a26b"/></g>
-    <g fill="white" stroke="#b87938" strokeWidth="1.5"><rect x="101" y="32" width="34" height="12" rx="3.2"/><rect x="101" y="47" width="34" height="12" rx="3.2"/><path d="M107 38h5M107 53h5"/><circle cx="128" cy="38" r="1" fill="#c38544"/><circle cx="128" cy="53" r="1" fill="#c38544"/></g>
-    <path d="M27 94h21m129 0h45" stroke="#e6e0d8" strokeWidth="2"/></svg>
-    <img src={bird} width="29" height="29" alt=""/>
-    <img src={fox} width="33" height="33" alt=""/>
-  </div>;
-}
 
 function availableBots(connection: HubConnection) {
   const { state } = connection;
@@ -39,7 +24,9 @@ export type RelayDraftAttempt = {
   conversation?: Conversation; saved?: boolean;
 };
 
-export function RelayProject({ connection, initialBot, existing, enterAddress, openDraft, busyChange, attempt }: {
+export function RelayProject({ connection, initialBot, existing, ownSetup = false, enterAddress, openDraft, busyChange, attempt }: {
+  /** The one-line setup is on this page; asking a Bot is the other way. */
+  ownSetup?: boolean;
   attempt: RefObject<RelayDraftAttempt | undefined>;
   connection: HubConnection; initialBot?: string; existing: boolean; enterAddress: () => void;
   openDraft?: (id: string) => void; busyChange: (busy: boolean) => void;
@@ -48,7 +35,7 @@ export function RelayProject({ connection, initialBot, existing, enterAddress, o
   const bots = openDraft ? availableBots(connection) : [];
   const [choice, setChoice] = useState(() => attempt.current?.botId ?? initialBot ?? (bots.length === 1 ? bots[0].id : ""));
   const bot = bots.find(value => value.id === choice);
-  const [expanded, setExpanded] = useState(false);
+  const [expanded, setExpanded] = useState(!!attempt.current);
   const [busy, setBusy] = useState(false), [error, setError] = useState(""), [copied, setCopied] = useState(false);
   const submitting = useRef(false), mounted = useRef(false);
   useLayoutEffect(() => {
@@ -102,10 +89,11 @@ export function RelayProject({ connection, initialBot, existing, enterAddress, o
     catch { setError(t("复制失败，请重试。")); }
   }
   return <div className="relay-project">
-    {existing && <button className="relay-choice" type="button" aria-expanded={expanded} disabled={busy} onClick={() => setExpanded(!expanded)}>
-      <BookOpen size={19}/><span><strong>{t("部署与升级")}</strong><small>{t("查看 TaroBird Relay 项目，或让 Bot 协助配置。")}</small></span><ChevronRight size={16}/>
+    {(existing || ownSetup) && <button className="relay-choice" type="button" aria-expanded={expanded} disabled={busy} onClick={() => setExpanded(!expanded)}>
+      <BookOpen size={19}/>{ownSetup ? <span><strong>{t("让 Bot 帮你搭建")}</strong><small>{t("服务器上已有网站，或想自己决定端口和证书时用。")}</small></span>
+        : <span><strong>{t("部署与升级")}</strong><small>{t("查看 TaroBird Relay 项目，或让 Bot 协助配置。")}</small></span>}<ChevronRight size={16}/>
     </button>}
-    {(!existing || expanded) && <>
+    {(!existing && !ownSetup || expanded) && <>
       <div className="relay-heading"><strong>{t("让 Bot 帮你搭建")}</strong>
         <button type="button" className="relay-link" onClick={() => void external(links.guide)}>{t("手动部署指南")}<ArrowUpRight size={14}/></button>
       </div>

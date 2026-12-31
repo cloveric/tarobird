@@ -24,7 +24,7 @@ for (const platform of ["windows", "macos"]) test(`${platform} saves on the host
   await enter(page); await save(page);
   await expect(page.getByRole("status")).toContainText("中转入口已保存");
   expect(await page.evaluate(() => { const f = (window as any).localRelayFixture; return { writes: f.state.writes, updates: f.state.updates, routes: f.connection.identity.routes, native: [...new Set(f.state.native)] }; })).toEqual({
-    writes: [{ operation: "routes", networkId: "", routes: [{ name: "Tailscale", url: "https://100.101.102.103:8788" }, { name: "VPS", url: "https://relay.example.com:8445" }] }], updates: 0, routes: [{ name: "Direct", url: "http://127.0.0.1:8788" }], native: ["status"],
+    writes: [{ operation: "routes", networkId: "", routes: [{ name: "Tailscale", url: "https://100.64.0.1:8788" }, { name: "VPS", url: "https://relay.example.com:8445" }] }], updates: 0, routes: [{ name: "Direct", url: "http://127.0.0.1:8788" }], native: ["status"],
   });
   await backToComputer(page).click();
   await expect(routeRow(page, "server")).toContainText("已设置"); await openServer(page);
@@ -81,7 +81,7 @@ test("deleting the last relay does not probe it or remove the direct route", asy
   await page.getByRole("button", { name: "管理 VPS 中转", exact: true }).click();
   await page.getByRole("button", { name: "移除中转 1", exact: true }).click(); await save(page);
   await expect(page.getByRole("button", { name: "添加 VPS 中转", exact: true })).toBeVisible();
-  expect(await page.evaluate(() => { const f = (window as any).localRelayFixture; return { routes: f.state.writes[1].routes, probes: f.state.health.length, updates: f.state.updates }; })).toEqual({ routes: [{ name: "Tailscale", url: "https://100.101.102.103:8788" }], probes: 1, updates: 0 });
+  expect(await page.evaluate(() => { const f = (window as any).localRelayFixture; return { routes: f.state.writes[1].routes, probes: f.state.health.length, updates: f.state.updates }; })).toEqual({ routes: [{ name: "Tailscale", url: "https://100.64.0.1:8788" }], probes: 1, updates: 0 });
 });
 test("read failures retry and unsupported or offline hosts do not expose a live editor", async ({ page }) => {
   await page.evaluate(() => { (window as any).localRelayFixture.state.failRead = true; });

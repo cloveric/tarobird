@@ -1,5 +1,6 @@
 import { mockIPC } from "@tauri-apps/api/mocks";
 import { createRoot } from "react-dom/client";
+import { ownRelayAddress, type OwnRelayCommand, type OwnRelayView } from "../../../src/client-protocol/own-relay.js";
 import { cloudflareCommands, HOST_CLOUDFLARE_PATH, type CloudflareQuickAction, type CloudflareUpdate, type CloudflareView } from "../../../src/client-protocol/cloudflare.js";
 import { HubHttpError } from "../../src/http-error.js";
 import { RuntimeHostContext } from "../../src/RuntimeHost.js";
@@ -20,7 +21,7 @@ import "../../src/viewport.css";
 installFocusIntent();
 Object.assign(window, { isTauri: true });
 const key = `MCowBQYDK2VwAyEA${"a".repeat(43)}=`;
-const direct: Route = { name: "Tailscale", url: "https://100.101.102.103:8788" };
+const direct: Route = { name: "Tailscale", url: "https://100.64.0.1:8788" };
 const local: Route = { name: "Direct", url: "http://127.0.0.1:8788" };
 const listeners = new Set<() => void>();
 const invites = inviteApiFixture();
@@ -41,6 +42,7 @@ const state = {
   cloudflare: defaultCloudflare(),
   cloudflareReads: 0, cloudflareWrites: [] as unknown[], cloudflareQuickActions: [] as unknown[],
   cloudflare404: false, cloudflareFailQuick: "" as string,
+  own: { v: 1 } as OwnRelayView, ownCommands: [] as OwnRelayCommand[], ownFail: false,
 };
 const view = () => ({ host: { publicKey: key, routes: [direct] as Route[], name: "ASUS", state: "active" as const, revoked: false }, sync: "standalone" as const, lastSyncedAt: 0 });
 const connection = {
@@ -84,11 +86,28 @@ const connection = {
     }
     return structuredClone(state.cloudflare);
   },
+  ownRelay: async () => structuredClone(state.own),
+  ownRelayCommand: async (command: OwnRelayCommand) => {
+    if (state.ownFail) throw Error("fixture_own_relay_failure");
+    if (command.action === "prepare" && ownRelayAddress(command.address) !== command.address) throw Error("fixture_own_relay_address");
+    state.ownCommands.push(command);
+    if (command.action === "remove") { setRoutes(connection.state.network!.host.routes.filter(route => route.url !== state.own.relay?.url)); state.own = { v: 1 }; }
+    else state.own = { v: 1, relay: { address: command.address, step: "server", line: `curl -fsSL https://example.com/setup.sh | sh -s -- ${"H4sI".repeat(400)}`, ports: { public: 8443, tunnel: 7443 } } };
+    return structuredClone(state.own);
+  },
   subscribe: (listener: () => void) => { listeners.add(listener); return () => { listeners.delete(listener); }; },
-  refreshNetwork: async () => { state.reads++; if (state.failRead) throw Error("fixture_read_failure"); return connection.state.network; },
+  refreshNetwork: async () => { state.reads++; if (state.failRead) throw Error("fixture_read_failure"); listeners.forEach(listener => listener()); return connection.state.network; },
   networkCommand: async (command: { routes: Route[] }) => { state.writes.push(command); if (state.hold) await new Promise<void>(resolve => { state.release = resolve; }); if (state.failWrite) throw Error("fixture_write_failure"); connection.state = { ...connection.state, network: { ...connection.state.network, host: { ...connection.state.network.host, routes: command.routes } } }; listeners.forEach(listener => listener()); return { view: connection.state.network }; },
   updateRoutes: async () => { state.updates++; throw Error("local_routes_must_not_change"); },
 } as unknown as HubConnection;
+const setRoutes = (routes: Route[]) => { connection.state = { ...connection.state, network: { ...connection.state.network!, host: { ...connection.state.network!.host, routes } } }; };
+/** The Host got this far with the owner's own relay. A finished one is on the list. */
+const ownStep = (relay: Partial<NonNullable<OwnRelayView["relay"]>>) => {
+  state.own = { v: 1, relay: { ...state.own.relay!, problem: undefined, blocked: undefined, ...relay } };
+  const url = state.own.relay!.url;
+  if (relay.step === "ready" && url && !connection.state.network!.host.routes.some(route => route.url === url)) setRoutes([...connection.state.network!.host.routes, { name: "VPS", url }]);
+};
+const ownAvailable = () => { connection.state = { ...connection.state, ownRelayAvailable: true }; listeners.forEach(listener => listener()); };
 mockIPC((command, args) => { if (command === "desktop_host") { state.native.push(String(args?.action)); return { running: true, publicKey: key }; } throw Error("unexpected_native_operation"); });
 const fetchOriginal = window.fetch.bind(window);
 window.fetch = async (input, init) => {
@@ -98,5 +117,5 @@ window.fetch = async (input, init) => {
 };
 const root = createRoot(document.getElementById("root")!);
 const render = () => root.render(<RuntimeHostContext.Provider value="ASUS"><ComputerPage connection={connection} name="ASUS" localHostKey={key} close={() => root.render(null)}/></RuntimeHostContext.Provider>);
-Object.assign(window, { localRelayFixture: { state, connection, invites, render, setLocale, key, notify: () => listeners.forEach(listener => listener()) } });
+Object.assign(window, { localRelayFixture: { state, connection, invites, render, setLocale, key, ownAvailable, ownStep, notify: () => listeners.forEach(listener => listener()) } });
 render();

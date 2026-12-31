@@ -59,11 +59,13 @@ test("first chat opens the local relay once and prepares a separate unsent draft
     const shortcut = cards(page).getByRole("button", { name: /已有云服务器/ });
     await composer(page).fill("先保留这段文字");
     await shortcut.click();
-    const setup = page.locator(".relay-project");
+    const setup = page.locator(".relay-project"), botWay = setup.getByRole("button", { name: /让 Bot 帮你搭建/ });
+    await expect(page.getByLabel("服务器的公网 IP 或域名", { exact: true })).toBeVisible();
+    await botWay.click();
     await expect(setup.getByText("TaroBird Relay", { exact: true })).toBeVisible();
     await page.getByRole("button", { name: "返回对话", exact: true }).click();
     await expect(composer(page)).toHaveValue("先保留这段文字");
-    await shortcut.click();
+    await shortcut.click(); await botWay.click();
     await setup.getByRole("button", { name: "添加 VPS 中转", exact: true }).click();
     const address = page.getByLabel("中转地址", { exact: true });
     await address.fill("https://relay.example.com");
@@ -75,7 +77,7 @@ test("first chat opens the local relay once and prepares a separate unsent draft
     await page.getByRole("button", { name: "放弃修改", exact: true }).click();
     await expect(composer(page)).toHaveValue("先保留这段文字");
     expect(await local.store.conversations("owner")).toHaveLength(1);
-    await shortcut.click();
+    await shortcut.click(); await botWay.click();
     const [original] = await local.store.conversations("owner");
     await expect(setup.getByRole("combobox")).toHaveValue(original!.botIds[0]!);
     // A lost receipt unmounts the card while offline. Retrying even after
@@ -125,6 +127,7 @@ test("a relay draft respects unsaved settings and opens once in the active ADHD 
     await detail.getByRole("button", { name: "修改主机名称", exact: true }).click();
     await detail.getByRole("textbox", { name: "主机名称", exact: true }).fill("未保存的名称");
     await routeRow(page, "server").click();
+    await page.getByRole("button", { name: /让 Bot 帮你搭建/ }).click();
     const prepare = page.getByRole("button", { name: "生成部署草稿", exact: true });
     const confirm = page.getByRole("dialog", { name: "放弃未保存的修改？", exact: true });
     await prepare.click();
