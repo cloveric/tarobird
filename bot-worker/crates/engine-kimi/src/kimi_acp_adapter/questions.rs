@@ -110,6 +110,7 @@ fn elicitation_options(schema: &Value) -> Option<Vec<ElicitationOption>> {
 struct ElicitationField {
     key: String,
     answer_key: String,
+    other_key: Option<String>,
     multi_select: bool,
     required: bool,
     min_items: Option<f64>,
@@ -127,11 +128,30 @@ pub fn normalize_kimi_elicitation_form(request: &Value, raw_tool_input: Option<&
         return None;
     }
     let requested = request.prop("requestedSchema")?;
-    let entries = object_order::entries(requested.obj_prop("properties")?);
+    let properties = requested.obj_prop("properties")?;
+    let mut entries = object_order::entries(properties);
     if entries.is_empty() {
         return None;
     }
     let required: Vec<&str> = requested.arr_prop("required").into_iter().flatten().filter_map(Value::as_str).collect();
+    // Kimi Code 2.12 sends a separate, optional text property for each
+    // choice. Pair by key before indexing the original questions or message.
+    // Do not swallow standalone inputs or guess from a translated title.
+    let mut companions = HashMap::new();
+    entries.retain(|&(key, schema)| {
+        let Some(base) = key.strip_suffix("_other") else { return true };
+        if !re!(r"^q(0|[1-9][0-9]*)$").test(base)
+            || !properties.contains_key(base)
+            || required.contains(&key)
+            || required.contains(&base)
+            || schema.str_prop("type") != Some("string")
+            || !schema.as_object().is_some_and(|obj| obj.keys().all(|name| matches!(name.as_str(), "type" | "title" | "description")))
+        {
+            return true;
+        }
+        companions.insert(base, key);
+        false
+    });
     let mut answer_keys = IndexSet::new();
     let raw_questions = question_rows(raw_tool_input);
     let request_message = trim(request.str_prop("message").unwrap_or_default());
@@ -139,6 +159,7 @@ pub fn normalize_kimi_elicitation_form(request: &Value, raw_tool_input: Option<&
     let (mut questions, mut fields) = (Vec::new(), Vec::new());
     for (index, (key, schema)) in entries.iter().enumerate() {
         let options = elicitation_options(schema)?;
+        let other_key = companions.get(key).map(|key| (*key).to_owned());
         let raw = raw_questions.get(index).filter(|question| question.is_object());
         let raw_field = |field: &str| filled(raw.and_then(|question| question.get(field)));
         let header = raw_field("header")
@@ -166,6 +187,7 @@ pub fn normalize_kimi_elicitation_form(request: &Value, raw_tool_input: Option<&
             "header": header,
             "multi_select": multi_select,
             "required": required,
+            "otherField" ?: other_key.as_deref(),
             "min_selections" ?: schema.get("minItems").filter(|_| bound("minItems").is_some()),
             "max_selections" ?: schema.get("maxItems").filter(|_| bound("maxItems").is_some()),
             "options": rows,
@@ -173,6 +195,7 @@ pub fn normalize_kimi_elicitation_form(request: &Value, raw_tool_input: Option<&
         fields.push(ElicitationField {
             key: (*key).to_owned(),
             answer_key,
+            other_key,
             multi_select,
             required,
             min_items: bound("minItems"),
@@ -236,26 +259,55 @@ pub fn render_elicitation_response(form: &ElicitationForm, decision: &ApprovalDe
 
 fn accepted_content(form: &ElicitationForm, decision: &ApprovalDecision) -> Option<Map<String, Value>> {
     let ApprovalDecision::Allow { updated_input, .. } = decision else { return None };
-    let answers = approval_answers(updated_input.as_ref())?;
+    let input = updated_input.as_ref()?;
+    let answers = input.obj_prop("answers")?;
+    let selections = input.arr_prop("selections");
     let mut content = Map::new();
-    for field in &form.fields {
-        let raw = answers.get(&field.answer_key).filter(|answer| !answer.is_null()).or_else(|| answers.get(&field.key));
-        let Some(raw) = raw.filter(|answer| !answer.is_null() && answer.as_str() != Some("")) else {
-            if field.required {
+    for (index, field) in form.fields.iter().enumerate() {
+        let selected = if let (Some(other_key), Some(selections)) = (&field.other_key, selections) {
+            // Preserve option positions and literal text separately. A custom
+            // answer can contain commas or be identical to an option label.
+            let pick = selections.get(index)?;
+            if pick.str_prop("question")? != field.answer_key {
                 return None;
             }
-            continue;
+            let indices = pick.arr_prop("options")?;
+            let choices = indices.iter().map(|i| field.options.get(usize::try_from(i.as_u64()?).ok()?)).collect::<Option<Vec<_>>>()?;
+            if !field.multi_select && choices.len() > 1 {
+                return None;
+            }
+            if let Some(text) = filled(pick.get("text")) {
+                content.insert(other_key.clone(), text.into());
+                if !field.multi_select {
+                    continue;
+                }
+            }
+            if choices.is_empty() {
+                continue;
+            }
+            choices
+        } else {
+            // Older cards and workflow answers only carry option labels.
+            let raw = answers.get(&field.answer_key).filter(|answer| !answer.is_null()).or_else(|| answers.get(&field.key));
+            let Some(raw) = raw.filter(|answer| !answer.is_null() && answer.as_str() != Some("")) else {
+                if field.required {
+                    return None;
+                }
+                continue;
+            };
+            match raw {
+                Value::String(text) if !field.multi_select => vec![option_for_label(&field.options, text)?],
+                Value::Array(entries) if field.multi_select => {
+                    entries.iter().map(|entry| option_for_label(&field.options, entry.as_str()?)).collect::<Option<_>>()?
+                }
+                Value::String(text) => parse_joined_options(text, &field.options)?,
+                _ => return None,
+            }
         };
         if !field.multi_select {
-            let selected = option_for_label(&field.options, raw.as_str()?)?;
-            content.insert(field.key.clone(), selected.value.as_str().into());
+            content.insert(field.key.clone(), selected.first()?.value.as_str().into());
             continue;
         }
-        let selected: Vec<&ElicitationOption> = match raw {
-            Value::Array(entries) => entries.iter().map(|entry| option_for_label(&field.options, entry.as_str()?)).collect::<Option<_>>()?,
-            Value::String(text) => parse_joined_options(text, &field.options)?,
-            _ => return None,
-        };
         let distinct: IndexSet<&str> = selected.iter().map(|option| option.value.as_str()).collect();
         let count = selected.len() as f64;
         if distinct.len() != selected.len()
@@ -309,4 +361,79 @@ pub fn render_permission_response(request: &Value, tool_name: &str, decision: &A
 
 pub fn kimi_approval_scopes(request: &Value) -> ApprovalScopes {
     ApprovalScopes { once: option_for_kind(request, "allow_once").map(|_| "once"), session: option_for_kind(request, "allow_always").map(|_| "always") }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn answer(input: Value) -> ApprovalDecision {
+        ApprovalDecision::Allow { session: false, updated_input: Some(input), on_answer_progress: None }
+    }
+
+    #[test]
+    fn kimi_212_pairs_optional_other_fields_by_key_and_returns_literal_text() {
+        let request = json!({
+            "mode":"form", "sessionId":"demo", "message":"Color?\nCities?",
+            "requestedSchema":{"type":"object", "properties":{
+                "q0": {"type":"string", "oneOf":[{"const":"red", "title":"Red"}]},
+                "q1_other": {"type":"string","title":"其他", "description":"Add a city"},
+                "q1": {"type":"array", "items":{"anyOf":[{"const":"pair","title":"A, B"},{"const":"c","title":"C"}]}},
+                "q0_other": {"type":"string","title":"Other"}
+            }}
+        });
+        let form = normalize_kimi_elicitation_form(&request, None).unwrap();
+        assert_eq!(form.fields.len(), 2);
+        assert_eq!(form.tool_input["questions"][0]["otherField"], "q0_other");
+        assert_eq!(form.tool_input["questions"][1]["question"], "Cities?");
+        let reply = |selections: Value| render_elicitation_response(&form, &answer(json!({"answers":{}, "selections":selections})), false);
+        assert_eq!(
+            reply(json!([
+                {"question":"Color?","options":[0],"text":" Green "},
+                {"question":"Cities?","options":[0,1],"text":"D, E"}
+            ])),
+            json!({"action":"accept","content":{"q0_other":"Green","q1":["pair","c"],"q1_other":"D, E"}})
+        );
+        assert_eq!(
+            reply(json!([
+                {"question":"Color?","options":[0]},
+                {"question":"Cities?","options":[],"text":"C"}
+            ])),
+            json!({"action":"accept","content":{"q0":"red","q1_other":"C"}})
+        );
+        assert_eq!(
+            reply(json!([
+                {"question":"Color?","options":[]},
+                {"question":"Cities?","options":[1]}
+            ])),
+            json!({"action":"accept","content":{"q1":["c"]}})
+        );
+        assert_eq!(
+            reply(json!([
+                {"question":"Color?","options":[7]},
+                {"question":"Cities?","options":[]}
+            ]))["action"],
+            "decline"
+        );
+        assert_eq!(render_elicitation_response(&form, &ApprovalDecision::Deny, true)["action"], "cancel");
+    }
+
+    #[test]
+    fn kimi_legacy_choices_are_strict_and_unsupported_text_is_not_dropped() {
+        let mut request = json!({"sessionId":"demo", "mode":"form", "message":"Color?",
+            "requestedSchema":{"properties":{"q0":{"type":"string","enum":["Red","Blue"]}}, "required":["q0"]}});
+        let form = normalize_kimi_elicitation_form(&request, None).unwrap();
+        assert!(form.tool_input["questions"][0].get("otherField").is_none());
+        let respond = |value: &str| render_elicitation_response(&form, &answer(json!({"answers":{"Color?":value}})), false);
+        assert_eq!(respond("Blue"), json!({"action":"accept","content":{"q0":"Blue"}}));
+        assert_eq!(respond("Green")["action"], "decline");
+        request["requestedSchema"]["required"] = json!(["q0_other"]);
+        request["requestedSchema"]["properties"]["q0_other"] = json!({"type":"string"});
+        assert!(normalize_kimi_elicitation_form(&request, None).is_none());
+        request["requestedSchema"]["required"] = json!([]);
+        request["requestedSchema"]["properties"]["q0_other"]["pattern"] = "^a".into();
+        assert!(normalize_kimi_elicitation_form(&request, None).is_none());
+        request["requestedSchema"]["properties"] = json!({"q1_other":{"type":"string"}});
+        assert!(normalize_kimi_elicitation_form(&request, None).is_none());
+    }
 }

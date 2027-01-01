@@ -33,6 +33,8 @@ pub(super) struct Question {
     pub multi_select: bool,
     pub required: bool,
     pub allow_free_text: bool,
+    /// Kimi supplies a separate optional text field alongside this choice.
+    pub has_other_field: bool,
     pub input: Option<QuestionInput>,
     /// Any whole number of at least zero, as JavaScript sees it.
     pub min_selections: Option<f64>,
@@ -159,6 +161,7 @@ fn normalize_question(question: &Value, locale: Locale) -> Option<Question> {
         // elicitation marks optional schema properties explicitly false.
         required: !is("required", false),
         allow_free_text: !is("allowFreeText", false),
+        has_other_field: question.str_prop("otherField").is_some(),
         input: question.prop("input").and_then(normalize_input),
         min_selections: bound("minSelections", "min_selections"),
         max_selections: bound("maxSelections", "max_selections"),
@@ -239,12 +242,12 @@ fn only_match(question: &Question, matches: impl Fn(&str) -> bool) -> Option<usi
     found.next().is_none().then_some(index)
 }
 
-/// Antigravity elicitation selections: preserves explicit empty skips
+/// ACP elicitation selections: preserves explicit empty skips
 /// (`{ options: [] }`) while resolving both modern index values (`"0"`, `"1"`)
 /// and legacy label values (`"Blue"`, `"Yes"`). Non-empty values that match
 /// neither an index nor a unique option label yield `null` so the adapter can
 /// parse them via its collision-safe `answers` compatibility path.
-pub(super) fn antigravity_selections(questions: &[Question], form: &Map<String, Value>) -> Value {
+pub(super) fn elicitation_selections(questions: &[Question], engine: Engine, form: &Map<String, Value>) -> Value {
     let selection = |(index, question): (usize, &Question)| {
         let mut positions = Vec::new();
         for value in selected_values(form.get(&field_name(index))) {
@@ -261,7 +264,8 @@ pub(super) fn antigravity_selections(questions: &[Question], form: &Map<String, 
                 None => return Value::Null,
             }
         }
-        obj! { "question": question.question.as_str(), "options": positions, "text" ?: free_text(question, form, index) }
+        let text = if takes_free_text(question, Some(engine)) { free_text(question, form, index) } else { None };
+        obj! { "question": question.question.as_str(), "options": positions, "text" ?: text }
     };
     questions.iter().enumerate().map(selection).collect()
 }
@@ -285,7 +289,8 @@ fn join_labels(question: &Question, items: &[Value]) -> String {
 
 /// Engines whose form has no free-text field ignore one that arrives anyway.
 fn takes_free_text(question: &Question, engine: Option<Engine>) -> bool {
-    engine != Some(Engine::Kimi) && question.allow_free_text
+    // Kimi permission prompts and pre-2.12 forms only accept choices.
+    question.allow_free_text && (engine != Some(Engine::Kimi) || question.has_other_field)
 }
 
 /// How many options and texts were given for a question.
@@ -317,7 +322,7 @@ pub(super) fn answer_text(question: &Question, engine: Option<Engine>, form: &Ma
     if !other.is_empty() {
         // The answer is already resolved labels and the other is free text:
         // neither is an index, so join directly.
-        if answer.is_empty() {
+        if answer.is_empty() || (engine == Some(Engine::Kimi) && !question.multi_select) {
             answer = other.to_owned();
         } else if question.multi_select {
             answer = format!("{answer}, {other}");
@@ -499,8 +504,6 @@ fn push_question(form_elements: &mut Vec<Value>, input: &QuestionCard, question:
             "initial_option" ?: one,
         });
     }
-    // Kimi ACP only returns advertised option IDs. Claude and DeepSeek Harness
-    // both support a free-text custom answer, so preserve that UX.
     if takes_free_text(question, input.engine) {
         let own = question.input.as_ref();
         let raw_other = input.selections.and_then(|selections| selections.get(&other_field_name(index))).and_then(Value::as_str);
