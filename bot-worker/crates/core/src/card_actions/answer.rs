@@ -25,7 +25,7 @@ use super::choice::run_core_card_choice;
 use super::common::{ActionEvent, chat_type, object};
 use super::form_value::{FormInspection, inspect_core_card_action_form_value};
 use super::questions::{
-    Question, QuestionCard, answer_text, antigravity_selections, normalize_ask_user_questions, pi_selections, questions_value,
+    Question, QuestionCard, answer_text, elicitation_selections, normalize_ask_user_questions, pi_selections, questions_value,
     render_core_ask_user_question_card, render_core_ask_user_question_retry_sent_card, render_core_ask_user_question_submitted_card,
     render_core_pending_closed_card, selected_count, selected_values,
 };
@@ -203,7 +203,10 @@ impl Submit<'_> {
         root.insert("answers".to_owned(), Value::Object(answers.clone()));
         let selections = match self.pending.approval_engine {
             Some(Engine::Pi | Engine::Omp) => Some(pi_selections(&self.questions, &self.form.value)),
-            Some(Engine::Antigravity) => Some(antigravity_selections(&self.questions, &self.form.value)),
+            Some(Engine::Antigravity) => Some(elicitation_selections(&self.questions, Engine::Antigravity, &self.form.value)),
+            Some(Engine::Kimi) if self.questions.iter().any(|q| q.has_other_field) => {
+                Some(elicitation_selections(&self.questions, Engine::Kimi, &self.form.value))
+            }
             _ => None,
         };
         if let Some(selections) = selections {
